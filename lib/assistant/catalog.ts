@@ -21,6 +21,7 @@ export const COMMANDS = [
   'summarize_findings',
   'find_prospects',
   'research_prospect',
+  'current_time',
 ] as const
 export type CommandName = (typeof COMMANDS)[number]
 
@@ -60,6 +61,7 @@ export const commandSchema = z.discriminatedUnion('command', [
     params: z.strictObject({ market: text, industry: text, count: z.number().int().min(1).max(RUN_TARGET_COUNT_MAX) }),
   }),
   z.strictObject({ command: z.literal('research_prospect'), params: z.strictObject({ prospect: prospectRef }) }),
+  z.strictObject({ command: z.literal('current_time'), params: z.strictObject({}).default({}) }),
 ])
 export type Command = z.infer<typeof commandSchema>
 
@@ -75,6 +77,7 @@ export const COMMAND_LABELS: Record<CommandName, string> = {
   summarize_findings: 'Summarize open findings',
   find_prospects: 'Find new prospects',
   research_prospect: 'Research a prospect further',
+  current_time: 'Say the current date and time',
 }
 
 /** The quiet line above an answer: how the instruction was read, from the validated command only. */
@@ -97,6 +100,7 @@ export function understoodAs(command: Command): string {
 
 /** The empty state: example instructions. prefill fills the input; text is shown. */
 export const EXAMPLES: readonly { text: string; prefill: string }[] = [
+  { text: 'What needs my attention today?', prefill: 'What needs my attention today?' },
   { text: 'Summarize the latest briefing', prefill: 'Summarize the latest briefing' },
   { text: 'Explain the score for a prospect, by name or domain', prefill: 'Explain the score for ' },
   { text: 'Compare two to five prospects', prefill: 'Compare ' },
@@ -107,4 +111,4 @@ export const EXAMPLES: readonly { text: string; prefill: string }[] = [
 ]
 
 export const UNSUPPORTED_MESSAGE =
-  'This page answers from data the dashboard already stores. It can summarize the latest briefing, explain a prospect score, compare two to five prospects, review open inbound inquiries, and summarize open findings. It can also queue research, after you confirm: to find new prospects, given a number, an industry and a market, or to research one saved prospect again.'
+  'This page answers from data the dashboard already stores. It can summarize the latest briefing, explain a prospect score, compare two to five prospects, review open inbound inquiries, summarize open findings, and tell you the current date and time. It can also queue research, after you confirm: to find new prospects, given a number, an industry and a market, or to research one saved prospect again.'

@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState, useTransition } from 'react'
+import { useEffect, useRef, useState, useTransition } from 'react'
 import Link from 'next/link'
 
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,8 @@ import { Panel } from '@/app/intel/_components/ui/Panel'
 import { TextAction } from '@/app/intel/_components/ui/TextAction'
 import { EXAMPLES, INSTRUCTION_MAX } from '@/lib/assistant/catalog'
 import type { RecordLink } from '@/lib/assistant/context'
+import { historyFrom, type FinishedTurn } from '@/lib/assistant/history'
+import type { Switches } from '@/lib/assistant/policy'
 import { PICKUP_NOTE, type ResearchRequestsResult } from '@/lib/assistant/research'
 import type { ProspectCandidate } from '@/lib/assistant/resolve'
 import type { AssistantReply, PendingCommand } from '@/lib/assistant/run'
@@ -24,6 +26,21 @@ type Entry = { id: number; asked: string; reply: AssistantReply; chosen: string 
 
 const UNREACHABLE = 'The assistant could not be reached, so nothing was answered. Try again shortly.'
 const REQUESTS_UNREADABLE = 'Research requests could not be loaded just now. Try Refresh shortly.'
+
+const ASSISTANT_OFF_NOTE = 'The assistant is switched off on this server. It will not answer until it is switched back on. The rest of the dashboard works as usual.'
+const ACTIONS_OFF_NOTE = 'Queueing research from this page is switched off on this server. Read-only answers still work.'
+
+/** A finished entry as conversation context for a follow-up. Failed entries carry nothing forward. */
+function finishedTurn(entry: Entry): FinishedTurn | null {
+  const { reply } = entry
+  if (!reply.ok) return null
+  return {
+    asked: entry.asked,
+    understoodAs: reply.understoodAs,
+    reply: reply.kind === 'answer' ? reply.answer : reply.message,
+    records: 'links' in reply ? reply.links.map((link) => link.label) : [],
+  }
+}
 
 function candidateLabel(candidate: ProspectCandidate): string {
   return [candidate.name, candidate.domain, candidate.market, candidate.industry].filter(Boolean).join(' · ')
@@ -95,7 +112,7 @@ function EntryView({
 
         {reply.ok && reply.kind === 'confirm' ? (
           entry.decision === 'confirmed' ? (
-            <p className="intel-secondary text-meta">Confirmed. The result is above.</p>
+            <p className="intel-secondary text-meta">Confirmed. The result is below.</p>
           ) : entry.decision === 'cancelled' ? (
             <p className="intel-secondary text-meta">Cancelled. Nothing was queued.</p>
           ) : (
@@ -156,11 +173,14 @@ function ResearchRequests({ result, pending, onRefresh }: { result: ResearchRequ
 }
 
 /**
- * The command center: one instruction at a time, answered from stored data.
- * The conversation lives in page state only and is gone on reload. Research
+ * The assistant: a conversation, oldest turn first, answered from stored data.
+ * Each instruction goes with the last few turns so a follow-up ("and the
+ * second one?") can be read in context; the server treats those turns as
+ * untrusted text and still validates, gates and loads everything itself. The
+ * conversation lives in page state only and is gone on reload. Research
  * requests are read from the stored runs, so that panel survives a reload.
  */
-export function AssistantConsole({ initialRequests }: { initialRequests: ResearchRequestsResult }) {
+export function AssistantConsole({ initialRequests, switches }: { initialRequests: ResearchRequestsResult; switches: Switches }) {
   const [instruction, setInstruction] = useState('')
   const [entries, setEntries] = useState<Entry[]>([])
   const [requests, setRequests] = useState<ResearchRequestsResult>(initialRequests)
@@ -168,6 +188,17 @@ export function AssistantConsole({ initialRequests }: { initialRequests: Researc
   const [refreshing, startRefresh] = useTransition()
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const nextId = useRef(1)
+  const latestRef = useRef<HTMLDivElement>(null)
+
+  // Keep the newest turn in view as the conversation grows.
+  useEffect(() => {
+    if (entries.length > 0) latestRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [entries.length, pending])
+
+  /** The earlier turns sent with a new instruction. */
+  function history() {
+    return historyFrom(entries.flatMap((entry) => finishedTurn(entry) ?? []))
+  }
 
   function refresh() {
     startRefresh(async () => {
@@ -187,7 +218,7 @@ export function AssistantConsole({ initialRequests }: { initialRequests: Researc
       } catch {
         reply = { ok: false, error: UNREACHABLE, understoodAs: null }
       }
-      setEntries((current) => [{ id: nextId.current++, asked, reply, chosen: null, decision: null }, ...current])
+      setEntries((current) => [...current, { id: nextId.current++, asked, reply, chosen: null, decision: null }])
       if (reply.ok && reply.kind === 'queued') refresh()
     })
   }
@@ -196,7 +227,7 @@ export function AssistantConsole({ initialRequests }: { initialRequests: Researc
     const text = instruction.trim()
     if (text.length === 0 || pending) return
     setInstruction('')
-    add(text, { kind: 'instruction', instruction: text })
+    add(text, { kind: 'instruction', instruction: text, history: history() })
   }
 
   function choose(entry: Entry, candidate: ProspectCandidate) {
@@ -207,6 +238,7 @@ export function AssistantConsole({ initialRequests }: { initialRequests: Researc
       kind: 'continue',
       instruction: waiting.instruction,
       command: waiting.command,
+      history: history(),
       selections: { ...waiting.selections, [ref]: candidate.id },
     })
   }
@@ -225,6 +257,37 @@ export function AssistantConsole({ initialRequests }: { initialRequests: Researc
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
+      {!switches.assistant ? (
+        <p className="intel-body text-warning-severe" role="status">
+          {ASSISTANT_OFF_NOTE}
+        </p>
+      ) : !switches.actions ? (
+        <p className="intel-secondary text-meta" role="status">
+          {ACTIONS_OFF_NOTE}
+        </p>
+      ) : null}
+
+      {entries.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+          <p className="intel-secondary text-meta">Follow-up questions are read with the last few turns of this conversation. It is not saved.</p>
+          <TextAction disabled={pending} onClick={() => setEntries([])}>
+            New conversation
+          </TextAction>
+        </div>
+      ) : null}
+
+      {entries.map((entry) => (
+        <EntryView key={entry.id} entry={entry} pending={pending} onChoose={choose} onConfirm={confirm} onCancel={(item) => decide(item, 'cancelled')} />
+      ))}
+
+      {pending ? (
+        <p className="intel-secondary text-meta" role="status">
+          Working on it. This can take up to a minute.
+        </p>
+      ) : null}
+
+      <div ref={latestRef} aria-hidden="true" />
+
       <Panel>
         <form
           className="flex min-w-0 flex-col gap-2"
@@ -243,7 +306,7 @@ export function AssistantConsole({ initialRequests }: { initialRequests: Researc
             value={instruction}
             rows={2}
             maxLength={INSTRUCTION_MAX}
-            placeholder="For example: Which inquiries should I follow up first?"
+            placeholder={entries.length === 0 ? 'For example: What needs my attention today?' : 'Ask a follow-up, or something new'}
             onChange={(event) => setInstruction(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
@@ -291,16 +354,6 @@ export function AssistantConsole({ initialRequests }: { initialRequests: Researc
           </div>
         </Panel>
       ) : null}
-
-      {pending ? (
-        <p className="intel-secondary text-meta" role="status">
-          Working on it. This can take up to a minute.
-        </p>
-      ) : null}
-
-      {entries.map((entry) => (
-        <EntryView key={entry.id} entry={entry} pending={pending} onChoose={choose} onConfirm={confirm} onCancel={(item) => decide(item, 'cancelled')} />
-      ))}
 
       <ResearchRequests result={requests} pending={refreshing} onRefresh={refresh} />
     </div>

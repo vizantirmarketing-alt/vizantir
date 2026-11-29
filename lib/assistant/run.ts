@@ -5,8 +5,14 @@
  * confirms a research request, one queued prospect run.
  *
  *   0. authorize (requireIntelUser in production; signed out never gets past it)
+ *      then the owner's switches (policy.ts): with the assistant switched off
+ *      nothing below runs. Once a command is known it passes the policy gate
+ *      before anything is loaded, proposed or queued, and every gate decision
+ *      is written to the audit line
  *   1. validate the request (length and shape), then the hourly cap
- *   2. interpret: one model call to one catalog command, or unsupported
+ *   2. interpret: one model call to one catalog command, or unsupported.
+ *      Earlier turns sent by the page (history.ts) only help it read a
+ *      follow-up; they are untrusted text and grant nothing
  *   3. find_prospects: a confirmation showing exactly what would be queued,
  *      with nothing queued (research.ts); the owner's click comes back as a
  *      separate "confirm" request, validated again, and only that queues one
@@ -28,6 +34,7 @@ import { normalizeDomain } from '@/lib/prospects/domain'
 import { isUuid } from '@/lib/prospects/params'
 
 import { writeAnswer, type AnswerFailure } from '@/lib/assistant/answer'
+import { currentTimeLine } from '@/lib/assistant/clock'
 import {
   ASSISTANT_MAX_PER_HOUR,
   ASSISTANT_RATE_LIMIT_KEY,
@@ -51,7 +58,9 @@ import {
   type Loaded,
   type RecordLink,
 } from '@/lib/assistant/context'
+import { historySchema, type HistoryTurn } from '@/lib/assistant/history'
 import { interpretInstruction } from '@/lib/assistant/interpret'
+import { TOOL_REGISTRY, decide, type AuditEntry, type DenyReason, type PolicyPhase, type Switches } from '@/lib/assistant/policy'
 import { resolveProspect, type ProspectCandidate } from '@/lib/assistant/resolve'
 import {
   checkResearchLimits,
@@ -89,12 +98,17 @@ export const FAILURE_REASONS = [
   'answer_too_long',
   'answer_invalid_url',
   'answer_unsupported_absolute',
+  'answer_wrong_time_of_day',
+  'answer_unsupported_figure',
   'research_check_error',
   'research_daily_limit',
   'research_duplicate',
   'confirmation_invalid',
   'queue_error',
   'target_unusable',
+  'assistant_off',
+  'actions_off',
+  'policy_denied',
   'unexpected_error',
 ] as const satisfies readonly (string | AnswerFailure)[]
 export type FailureReason = (typeof FAILURE_REASONS)[number]
@@ -125,6 +139,10 @@ export type AssistantDeps = {
   now: () => Date
   /** One server-side line per failure. */
   log: (entry: AssistantLog) => void
+  /** The owner's switches, read on every request. */
+  switches: () => Switches
+  /** One line per policy decision and per completed write. */
+  audit: (entry: AuditEntry) => void
 }
 
 /** A command waiting for the owner to pick a prospect: sent back with the pick, validated again. */
@@ -155,11 +173,12 @@ export type Confirmation = { command: FindCommand; issuedAt: string; token: stri
 
 const instruction = z.string().trim().min(1).max(INSTRUCTION_MAX)
 const requestSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('instruction'), instruction }),
+  z.strictObject({ kind: z.literal('instruction'), instruction, history: historySchema.optional() }),
   z.strictObject({
     kind: z.literal('continue'),
     instruction,
     command: z.unknown(),
+    history: historySchema.optional(),
     selections: z.record(z.string().max(500), z.string().refine(isUuid)).refine((value) => Object.keys(value).length <= COMPARE_MAX),
   }),
   z.strictObject({
@@ -189,6 +208,10 @@ export const TARGET_UNUSABLE =
   "This prospect's saved record has no valid domain, market or industry, so it cannot be researched again from here. Nothing was queued. Use Prospect Research."
 export const RESEARCH_CHECK_FAILED = 'The research limits could not be checked just now, so nothing was queued. Try again shortly.'
 export const CONFIRMATION_INVALID = 'That confirmation is no longer valid, so nothing was queued. Ask again to get a new confirmation.'
+export const ASSISTANT_OFF = 'The assistant is switched off on this server, so nothing was answered. The rest of the dashboard works as usual.'
+export const ACTIONS_OFF =
+  'Queueing research from the assistant is switched off on this server, so nothing was queued. Read-only answers still work, and research can still be requested on Prospect Research.'
+export const POLICY_DENIED = 'That is not something the assistant is allowed to do, so nothing ran.'
 export const QUEUE_FAILED = 'The research request could not be queued just now, so nothing was queued. Try again shortly.'
 
 export function noMatchMessage(ref: string): string {
@@ -234,6 +257,8 @@ export function messageFor(reason: FailureReason): string {
     case 'answer_too_long':
     case 'answer_invalid_url':
     case 'answer_unsupported_absolute':
+    case 'answer_wrong_time_of_day':
+    case 'answer_unsupported_figure':
       return ANSWER_REFUSED
     case 'research_check_error':
       return RESEARCH_CHECK_FAILED
@@ -243,6 +268,12 @@ export function messageFor(reason: FailureReason): string {
       return QUEUE_FAILED
     case 'target_unusable':
       return TARGET_UNUSABLE
+    case 'assistant_off':
+      return ASSISTANT_OFF
+    case 'actions_off':
+      return ACTIONS_OFF
+    case 'policy_denied':
+      return POLICY_DENIED
     case 'research_daily_limit':
     case 'research_duplicate':
       // Refusals are replies with their own message; this is never shown.
@@ -276,10 +307,17 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
 
   const request = requestSchema.safeParse(raw)
   if (!request.success) return fail('invalid_request')
+  // The owner's switches, before the rate limit row, any model call or any read.
+  const switches = deps.switches()
+  if (!switches.assistant) {
+    deps.audit({ actor: user.id, tool: 'none', actionClass: 'none', phase: request.data.kind === 'confirm' ? 'execute' : 'read', outcome: 'denied', reason: 'assistant_off' })
+    return fail('assistant_off')
+  }
   if (!(await deps.allow(user.id))) return fail('rate_limited')
+  const gate = (tool: string, phase: PolicyPhase): AssistantReply | null => gateCommand(deps, user.id, tool, phase, switches, fail)
   if (request.data.kind === 'confirm') {
     try {
-      return await confirmResearch(deps, user, request.data, fail, (name, value) => {
+      return await confirmResearch(deps, user, request.data, fail, gate, (name, value) => {
         commandName = name
         label = value
       })
@@ -294,8 +332,9 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
   try {
     let command: Command
     let selections: Record<string, string> = {}
+    const history: readonly HistoryTurn[] = request.data.history ?? []
     if (request.data.kind === 'instruction') {
-      const interpreted = await interpretInstruction(callModel, request.data.instruction)
+      const interpreted = await interpretInstruction(callModel, request.data.instruction, history)
       if (!interpreted.ok) return fail('model_error', { stage: 'interpret' })
       if (interpreted.interpretation.command === 'unsupported') {
         // A malformed reply is still answered as unsupported, but logged so it can be told apart.
@@ -312,6 +351,15 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     }
     commandName = command.command
     label = understoodAs(command)
+
+    // The policy gate, before any lookup, load, proposal or model answer.
+    const denied = gate(command.command, TOOL_REGISTRY[command.command].effect === null ? 'read' : 'propose')
+    if (denied !== null) return denied
+
+    if (command.command === 'current_time') {
+      // From the server clock, in code. No data is loaded and no answer is written by the model.
+      return { ok: true, kind: 'reply', command: 'current_time', understoodAs: label, message: currentTimeLine(deps.now()), links: [] }
+    }
 
     if (command.command === 'find_prospects') {
       // Nothing is queued here: the owner sees exactly what would be, and confirms or cancels.
@@ -410,12 +458,39 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
       return fail(loaded.reason === 'not_found' ? 'prospect_not_found' : loaded.reason === 'too_large' ? 'context_too_large' : 'load_error')
     }
 
-    const answer = await writeAnswer(callModel, command.command, request.data.instruction, loaded.data, loaded.claims)
+    const answer = await writeAnswer(callModel, command.command, request.data.instruction, loaded.data, loaded.claims, history, deps.now())
     if (!answer.ok) return fail(answer.reason, { stage: 'answer', attempts: answer.attempts })
     return { ok: true, kind: 'answer', command: command.command, understoodAs: label, answer: answer.answer, links: loaded.links }
   } catch {
     return fail('unexpected_error')
   }
+}
+
+/**
+ * One command through the policy gate (policy.ts). Every decision is audited.
+ * Returns the refusal to send back, or null when the command may go on.
+ */
+function gateCommand(
+  deps: AssistantDeps,
+  actor: string,
+  tool: string,
+  phase: PolicyPhase,
+  switches: Switches,
+  fail: (reason: FailureReason) => AssistantReply,
+): AssistantReply | null {
+  const decision = decide(tool, phase, switches)
+  if (decision.allowed) {
+    deps.audit({ actor, tool, actionClass: decision.policy.actionClass, phase, outcome: 'allowed' })
+    return null
+  }
+  deps.audit({ actor, tool, actionClass: 'none', phase, outcome: 'denied', reason: decision.reason })
+  return fail(failureFor(decision.reason))
+}
+
+function failureFor(reason: DenyReason): FailureReason {
+  if (reason === 'assistant_off') return 'assistant_off'
+  if (reason === 'actions_off') return 'actions_off'
+  return 'policy_denied'
 }
 
 /** The command as it is shown and signed: the parameters after the run request rules. */
@@ -466,6 +541,7 @@ async function confirmResearch(
   user: { id: string; email: string },
   data: { command: unknown; prospectId?: string; issuedAt: string; token: string },
   fail: (reason: FailureReason) => AssistantReply,
+  gate: (tool: string, phase: PolicyPhase) => AssistantReply | null,
   setCommand: (name: CommandName, label: string) => void,
 ): Promise<AssistantReply> {
   const parsed = commandSchema.safeParse(data.command)
@@ -476,6 +552,11 @@ async function confirmResearch(
   if ((command.command === 'find_prospects') !== (data.prospectId === undefined)) return fail('invalid_request')
   const label = understoodAs(command)
   setCommand(command.command, label)
+
+  // The gate again at the only step that writes: a confirmation issued before
+  // a switch was turned off queues nothing.
+  const denied = gate(command.command, 'execute')
+  if (denied !== null) return denied
 
   let request: FindRequest | TargetRequest
   if (command.command === 'find_prospects') {
@@ -499,6 +580,7 @@ async function confirmResearch(
   if ('domain' in request) {
     const queued = await deps.research.queueTargetedRun(request, user.email)
     if (queued === null) return fail('queue_error')
+    deps.audit({ actor: user.id, tool: 'research_prospect', actionClass: TOOL_REGISTRY.research_prospect.actionClass, phase: 'execute', outcome: 'queued', runId: queued.id })
     return {
       ok: true,
       kind: 'queued',
@@ -511,6 +593,7 @@ async function confirmResearch(
   }
   const queued = await deps.research.queueRun(request, user.email)
   if (queued === null) return fail('queue_error')
+  deps.audit({ actor: user.id, tool: 'find_prospects', actionClass: TOOL_REGISTRY.find_prospects.actionClass, phase: 'execute', outcome: 'queued', runId: queued.id })
   return {
     ok: true,
     kind: 'queued',

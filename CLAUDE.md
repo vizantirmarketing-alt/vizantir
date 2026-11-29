@@ -196,6 +196,12 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
   research run after the owner confirms (find new prospects, research a saved
   prospect again, a targeted run). Not built: starting the runner on demand,
   saved conversation history. Scope is in `docs/intel/PLAN.md` section 8.
+- Assistant expansion: in progress. Current state, verified results and the
+  next step are in `docs/ai/JARVIS_PROGRESS.md`. Every command passes the
+  policy gate in `lib/assistant/policy.ts` (deny by default, two owner
+  switches, one audit line per decision). The page sends recent turns for
+  follow-ups (`lib/assistant/history.ts`); they are untrusted text and grant
+  nothing.
 
 "Phase 2" in `docs/SEARCH_INTELLIGENCE_ARCHITECTURE.md` refers to the Search
 Intelligence scan plan, a different project. Do not confuse it with the phases

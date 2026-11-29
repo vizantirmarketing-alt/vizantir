@@ -40,7 +40,18 @@ import {
   type ScoreBreakdown,
 } from '@/lib/prospects/rubric'
 
-import { buildComparison, claimFactsFor, comparedLabels, displayedPriority, ratingCounts, ratingCountsLine, type ClaimFacts, type ComparedProspect } from '@/lib/assistant/comparison'
+import {
+  RATING_MEANINGS,
+  buildComparison,
+  claimFactsFor,
+  comparedLabels,
+  displayedPriority,
+  pointsNotEarned,
+  ratingCounts,
+  ratingCountsLine,
+  type ClaimFacts,
+  type ComparedProspect,
+} from '@/lib/assistant/comparison'
 import type { ProspectSearch } from '@/lib/assistant/resolve'
 
 /** Largest context sent to the answering call, in characters of JSON. Over it, nothing is answered. */
@@ -187,10 +198,22 @@ function researchConfidence(value: string) {
 }
 
 const RUBRIC_NOTE =
-  'maxPoints is the most a factor can add to its score; pointsEarned is what its recorded rating gives (Strong full points, Weak half, None and Unknown nothing). scoreUnderCurrentRubric is null when more than half of a score\'s weight is rated Unknown.'
+  'maxPoints is the most a factor can add to its score; pointsEarned is what its recorded rating gives (Strong full points, Weak half, None and Unknown nothing) and pointsNotEarned is maxPoints less pointsEarned. ratingMeaning says, in code, what the rating means for this kind of score. scoreUnderCurrentRubric is null when more than half of a score\'s weight is rated Unknown.'
+
+const NOT_EARNED_NOTE =
+  'Computed in code from the current rubric. Points this score did not earn: total, and split by the rating that left them unearned. Unknown earns nothing, exactly like None; the score is not rescaled for Unknown ratings. scoreUnderCurrentRubric is rounded to a whole number, so it and total can differ from totalMaxPoints by half a point. Use these figures for what a rating cost; do not add or subtract points yourself.'
+
+const NOT_EARNED_NO_SCORE_NOTE =
+  'No total is given: more than half of this score\'s weight is rated Unknown, so there is no score under the current rubric to have lost points from. Each factor\'s pointsNotEarned still holds.'
+
+function notEarned(score: ScoreBreakdown) {
+  const { total, byRating } = pointsNotEarned(score)
+  return total === null || byRating === null ? { note: NOT_EARNED_NO_SCORE_NOTE, total: null } : { note: NOT_EARNED_NOTE, total, byRating }
+}
 
 function breakdown(score: ScoreBreakdown, kind: 'fit' | 'opportunity') {
   const tally = ratingCounts(score)
+  const perFactor = pointsNotEarned(score).factors
   return {
     scoreUnderCurrentRubric: score.score,
     ratingCounts: {
@@ -201,11 +224,14 @@ function breakdown(score: ScoreBreakdown, kind: 'fit' | 'opportunity') {
     },
     ratedMaxPoints: score.knownWeight,
     totalMaxPoints: score.totalWeight,
-    factors: score.factors.map((factor) => ({
+    pointsNotEarned: notEarned(score),
+    factors: score.factors.map((factor, index) => ({
       factor: factor.label,
       maxPoints: factor.weight,
       rating: PROSPECT_RATING_LABELS[factor.rating],
+      ratingMeaning: RATING_MEANINGS[kind][factor.rating],
       pointsEarned: Math.round(factor.points * 10) / 10,
+      pointsNotEarned: perFactor[index],
     })),
   }
 }

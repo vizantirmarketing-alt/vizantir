@@ -8,9 +8,14 @@
  *     which prospect earned more, or that they are tied; and an overall line
  *     naming who leads on each of the three scores. No overall winner is ever
  *     computed beyond those three scores.
+ *   - pointsNotEarned and RATING_MEANINGS: what each factor and score did not
+ *     earn, and what each rating means for its score kind
  *   - checkAbsoluteClaims: after the answer is written, refuses a narrow set
  *     of absolute phrases ("all four fit factors", "every dimension", "across
  *     the board") that the supplied counts do not make literally true.
+ *   - checkPointFigures: refuses a "cost / lost / not earned N points" figure
+ *     that is not a supplied pointsNotEarned figure, and "worst possible" or
+ *     "best possible".
  */
 
 import { priorityScore } from '@/lib/prospects/params'
@@ -43,6 +48,60 @@ export function ratingCountsLine(tally: RatingCounts, kind: ScoreKind): string {
   return `${RATING_LABELS_IN_ORDER.map((label) => `${tally.counts[label] ?? 0} ${label}`).join(', ')}, of ${tally.factorCount} ${kind} factors`
 }
 
+/* ---------- Points not earned and what each rating means ---------- */
+
+const oneDecimal = (value: number) => Math.round(value * 10) / 10
+
+export type NotEarned = {
+  /** Per factor, in the score's factor order: maxPoints less pointsEarned. */
+  factors: number[]
+  /** Null when the score itself is null (more than half its weight Unknown). */
+  total: number | null
+  byRating: { Weak: number; None: number; Unknown: number } | null
+}
+
+/**
+ * Points a score did not earn. computeScore adds factor points with no
+ * rescaling (Unknown earns 0, like None), so the total is the total weight
+ * less the unrounded sum. With no score, no total or split is given.
+ */
+export function pointsNotEarned(score: ScoreBreakdown): NotEarned {
+  const factors = score.factors.map((factor) => oneDecimal(factor.weight - factor.points))
+  if (score.score === null) return { factors, total: null, byRating: null }
+  const by = (rating: ProspectRating) => oneDecimal(score.factors.filter((factor) => factor.rating === rating).reduce((sum, factor) => sum + factor.weight - factor.points, 0))
+  return {
+    factors,
+    total: oneDecimal(score.totalWeight - score.factors.reduce((sum, factor) => sum + factor.points, 0)),
+    byRating: { Weak: by('weak'), None: by('none'), Unknown: by('unknown') },
+  }
+}
+
+/** Every not-earned figure supplied for a score: each factor's, the total and the split. */
+export function notEarnedFigures(score: ScoreBreakdown): number[] {
+  const { factors, total, byRating } = pointsNotEarned(score)
+  return [...factors, ...(total === null ? [] : [total]), ...(byRating === null ? [] : Object.values(byRating))]
+}
+
+/**
+ * What a rating says, per score kind, from the rubric's rating map (Strong
+ * full points, Weak half, None and Unknown nothing) and its factor
+ * descriptions. On opportunity factors a problem found earns points, so the
+ * direction is spelled out here and never left to the model.
+ */
+export const RATING_MEANINGS: Record<ScoreKind, Record<ProspectRating, string>> = {
+  fit: {
+    strong: 'Strong, the highest rating: a clear match on this factor, so it earned its full points.',
+    weak: 'Weak: a partial match on this factor, so it earned half its points.',
+    none: 'None: looked and found no match on this factor, so it earned no points.',
+    unknown: 'Unknown: the research could not rate this factor, so it earned no points. This says nothing either way about the business.',
+  },
+  opportunity: {
+    strong: 'Strong, the highest rating: clear problems or gaps were found on the site for this factor, so it earned its full opportunity points.',
+    weak: 'Weak: some problems or gaps were found on the site for this factor, so it earned half its opportunity points.',
+    none: 'None: looked and found no problem on the site for this factor, so it earned no opportunity points. Here the site did well.',
+    unknown: 'Unknown: the research could not rate this factor, so it earned no points. This says nothing either way about the site.',
+  },
+}
 
 /* ---------- Comparing prospects ---------- */
 
@@ -125,7 +184,8 @@ export function comparedLabels(prospects: readonly { name: string; domain: strin
 
 /** What the check knows: each prospect's counts, and (compare only) who leads on each factor and score. */
 export type ClaimFacts = {
-  prospects: { label: string; fit: RatingCounts; opportunity: RatingCounts }[]
+  /** notEarned: every pointsNotEarned figure supplied for this prospect, both scores. */
+  prospects: { label: string; fit: RatingCounts; opportunity: RatingCounts; notEarned: number[] }[]
   /** Compare only: the "leads" value of each fit and opportunity factor and of fit, opportunity and priority. */
   leads: { fit: string[]; opportunity: string[]; scores: string[] } | null
 }
@@ -140,7 +200,10 @@ export function claimFactsFor(prospects: readonly ComparedProspect[], compare: b
       scores: comparison.scores.map((s) => s.leads),
     }
   }
-  return { prospects: prospects.map((p) => ({ label: p.label, fit: ratingCounts(p.fit), opportunity: ratingCounts(p.opportunity) })), leads }
+  return {
+    prospects: prospects.map((p) => ({ label: p.label, fit: ratingCounts(p.fit), opportunity: ratingCounts(p.opportunity), notEarned: [...notEarnedFigures(p.fit), ...notEarnedFigures(p.opportunity)] })),
+    leads,
+  }
 }
 
 /** Whether one prospect (one named in the sentence, if any is) leads on everything in the list. */
@@ -295,4 +358,36 @@ export function checkAbsoluteClaims(answer: string, facts: ClaimFacts, compare: 
     }
   }
   return found
+}
+
+/* ---------- The point-figure check ---------- */
+
+const NUMBER = String.raw`(\d+(?:\.\d+)?)`
+/** "cost 20 points", "costs the score 25 points", "lost it 17.5 points": a cost verb, up to four plain words, then N point(s). */
+const COST_FIGURE = new RegExp(String.raw`\b(?:cost|costs|costing|lost|lose|loses|losing)\b(?:\s+[A-Za-z'’]+){0,4}?\s+${NUMBER}\s*(?:-\s*)?points?\b`, 'gi')
+/** "25 points not earned", "25 points left unearned", "12.5 unearned points". */
+const NOT_EARNED_FIGURE = new RegExp(String.raw`\b${NUMBER}\s+(?:points?\s+(?:(?:were|was|went|left|are|is)\s+)?(?:not\s+earned|unearned)|unearned\s+points?)\b`, 'gi')
+const POSSIBLE = /\b(worst|best)[\s-]+possible\b/gi
+
+export type FigureProblem = { phrase: string; reason: string }
+
+/**
+ * Point figures the answer states that the data does not supply. N must be one
+ * of the supplied pointsNotEarned figures of a prospect in the data (any of
+ * them, since the sentence may not name the prospect). "worst possible" and
+ * "best possible" are refused outright; "maximum" and "minimum" are not.
+ */
+export function checkPointFigures(answer: string, facts: ClaimFacts): FigureProblem[] {
+  const supplied = facts.prospects.flatMap((p) => p.notEarned)
+  const problems: FigureProblem[] = []
+  for (const pattern of [COST_FIGURE, NOT_EARNED_FIGURE]) {
+    for (const match of answer.matchAll(pattern)) {
+      const value = Number(match[1])
+      if (!supplied.some((figure) => Math.abs(figure - value) < 1e-9)) {
+        problems.push({ phrase: match[0], reason: `${match[1]} is not a supplied pointsNotEarned figure` })
+      }
+    }
+  }
+  for (const match of answer.matchAll(POSSIBLE)) problems.push({ phrase: match[0], reason: 'nothing in the data says a result is the worst or best possible' })
+  return problems
 }
