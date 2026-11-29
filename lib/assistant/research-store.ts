@@ -7,7 +7,7 @@ import 'server-only'
  * "assistant": queueRun, of the same shape the Prospect Research form
  * inserts, or queueTargetedRun, the same with targetCount 1 and the target
  * domain from the stored prospect. Nothing else is written; every other
- * function here selects.
+ * function here selects (runsCancelledBySwitch reads assistant_audit, 0037).
  *
  * The signer keys an HMAC with the existing RATE_LIMIT_SALT (which the
  * assistant's hourly cap already requires), under its own prefix so the two
@@ -134,6 +134,21 @@ export function createResearchQueue(): ResearchQueue {
         if (error) return null
         const rows = z.array(z.object({ id: z.string(), canonical_name: z.string(), domain: z.string() })).safeParse(data ?? [])
         return rows.success ? new Map(rows.data.map((row) => [row.domain, { id: row.id, name: row.canonical_name }])) : null
+      } catch {
+        return null
+      }
+    },
+    async runsCancelledBySwitch(runIds) {
+      try {
+        const { data, error } = await createSupabaseServiceRole()
+          .from('assistant_audit')
+          .select('run_id')
+          .eq('outcome', 'cancelled')
+          .eq('reason', 'actions_switched_off')
+          .in('run_id', [...runIds])
+        if (error) return null
+        const rows = z.array(z.object({ run_id: z.string() })).safeParse(data ?? [])
+        return rows.success ? new Set(rows.data.map((row) => row.run_id)) : null
       } catch {
         return null
       }

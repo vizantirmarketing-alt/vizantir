@@ -11,14 +11,19 @@
  * Nothing above A2 is exposed to the assistant: it cannot send, publish,
  * delete, buy, deploy or change a record.
  *
- * Two owner-controlled switches, read from the server environment on every
- * request (deps.ts), sit above the registry:
- *   INTEL_ASSISTANT_ENABLED          off: the assistant answers nothing
- *   INTEL_ASSISTANT_ACTIONS_ENABLED  off: read-only answers still work, but
- *                                    no research can be proposed or queued,
- *                                    including a confirmation issued earlier
- * Unset means on, which is how the page ran before these existed. Any value
- * other than a recognised "on" turns the switch off, so a typo fails closed.
+ * Two owner-controlled switches sit above the registry, read on every request
+ * (deps.ts) from two places, the server environment and the assistant_settings
+ * row (0037), which the owner changes from /intel/ai:
+ *   assistant  off: the assistant answers nothing
+ *   actions    off: read-only answers still work, but no research can be
+ *              proposed or queued, including a confirmation issued earlier
+ * A switch is on only when both say on (combineSwitches). In the environment,
+ * INTEL_ASSISTANT_ENABLED and INTEL_ASSISTANT_ACTIONS_ENABLED unset means on,
+ * and any value other than a recognised "on" is off, so a typo fails closed.
+ * When the settings row cannot be read, actions are off (writes fail closed)
+ * and read-only answers still follow the environment.
+ * The switch control itself is not a tool: it is a server action on the page
+ * (lib/assistant/controls.ts), and nothing here or in run.ts can reach it.
  * The rest of the dashboard does not read either switch.
  */
 
@@ -49,7 +54,21 @@ export const TOOL_REGISTRY: Record<CommandName, ToolPolicy> = {
   current_time: READ,
 }
 
-export type Switches = { assistant: boolean; actions: boolean }
+/** settingsUnreadable: the stored row could not be read, so actions are off whatever it says. */
+export type Switches = { assistant: boolean; actions: boolean; settingsUnreadable?: boolean }
+
+/** The switches as stored in assistant_settings, or null when the row could not be read. */
+export type StoredSwitches = { assistant: boolean; actions: boolean } | null
+
+/**
+ * The effective switches: on only when the environment and the stored row both
+ * say on. An unreadable row leaves read-only answers to the environment and
+ * turns actions off.
+ */
+export function combineSwitches(env: Switches, stored: StoredSwitches): Switches {
+  if (stored === null) return { assistant: env.assistant, actions: false, settingsUnreadable: true }
+  return { assistant: env.assistant && stored.assistant, actions: env.actions && stored.actions }
+}
 
 export const SWITCH_ENV = { assistant: 'INTEL_ASSISTANT_ENABLED', actions: 'INTEL_ASSISTANT_ACTIONS_ENABLED' } as const
 
@@ -71,7 +90,7 @@ export function readSwitches(env: Record<string, string | undefined>): Switches 
  * only step that writes).
  */
 export type PolicyPhase = 'read' | 'propose' | 'execute'
-export type DenyReason = 'assistant_off' | 'actions_off' | 'unknown_tool' | 'phase_mismatch'
+export type DenyReason = 'assistant_off' | 'actions_off' | 'settings_unreadable' | 'unknown_tool' | 'phase_mismatch'
 export type PolicyDecision = { allowed: true; tool: CommandName; policy: ToolPolicy } | { allowed: false; reason: DenyReason }
 
 function isTool(tool: string): tool is CommandName {
@@ -84,20 +103,23 @@ export function decide(tool: string, phase: PolicyPhase, switches: Switches): Po
   const policy = TOOL_REGISTRY[tool]
   // A read never runs through the propose or execute steps, and the reverse.
   if ((policy.effect === null) !== (phase === 'read')) return { allowed: false, reason: 'phase_mismatch' }
-  if (policy.actionClass !== 'A0' && !switches.actions) return { allowed: false, reason: 'actions_off' }
+  if (policy.actionClass !== 'A0' && !switches.actions) return { allowed: false, reason: switches.settingsUnreadable === true ? 'settings_unreadable' : 'actions_off' }
   return { allowed: true, tool, policy }
 }
 
 /**
- * One line per gate decision and per completed write. Identifiers and codes
- * only: no instruction text, no answer, no record content.
+ * One entry per gate decision, per completed write and per switch change,
+ * written as a log line and as an assistant_audit row. Identifiers and codes
+ * only: no instruction text, no answer, no record content. The log line
+ * carries the actor id; the row also keeps the signed-in email so the
+ * activity view can say who.
  */
 export type AuditEntry = {
   actor: string
   tool: string
-  actionClass: ActionClass | 'none'
-  phase: PolicyPhase
-  outcome: 'allowed' | 'denied' | 'queued'
+  actionClass: ActionClass | 'none' | 'owner'
+  phase: PolicyPhase | 'control'
+  outcome: 'allowed' | 'denied' | 'queued' | 'switched_on' | 'switched_off'
   reason?: DenyReason
   runId?: string
 }

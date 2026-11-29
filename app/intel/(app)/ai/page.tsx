@@ -1,6 +1,9 @@
 import type { Metadata } from 'next'
 
 import { AssistantConsole } from '@/app/intel/_components/assistant/AssistantConsole'
+import { AssistantActivity, AssistantControls } from '@/app/intel/_components/assistant/AssistantControls'
+import { ACTIVITY_LIMIT, activityLines, controlsView } from '@/lib/assistant/controls'
+import { createControlsStore } from '@/lib/assistant/controls-store'
 import { listResearchRequests } from '@/lib/assistant/research'
 import { readSwitches } from '@/lib/assistant/policy'
 import { createResearchQueue } from '@/lib/assistant/research-store'
@@ -19,7 +22,13 @@ export const metadata: Metadata = {
 
 export default async function IntelAssistantPage() {
   await requireIntelUser()
-  const requests = await listResearchRequests(createResearchQueue())
+  const controls = createControlsStore()
+  const [requests, settings, audit] = await Promise.all([
+    listResearchRequests(createResearchQueue()),
+    controls.readSettings(),
+    controls.recentAudit(ACTIVITY_LIMIT),
+  ])
+  const view = controlsView(readSwitches(process.env), settings)
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -31,7 +40,9 @@ export default async function IntelAssistantPage() {
           only after you confirm it. It does nothing else, and the conversation is not saved.
         </p>
       </div>
-      <AssistantConsole initialRequests={requests} switches={readSwitches(process.env)} />
+      <AssistantConsole initialRequests={requests} switches={view.effective} />
+      <AssistantControls view={view} />
+      <AssistantActivity lines={audit === null ? null : activityLines(audit)} />
     </div>
   )
 }

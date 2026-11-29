@@ -29,6 +29,7 @@ const REQUESTS_UNREADABLE = 'Research requests could not be loaded just now. Try
 
 const ASSISTANT_OFF_NOTE = 'The assistant is switched off on this server. It will not answer until it is switched back on. The rest of the dashboard works as usual.'
 const ACTIONS_OFF_NOTE = 'Queueing research from this page is switched off on this server. Read-only answers still work.'
+const SETTINGS_UNREADABLE_NOTE = "Queueing research from this page is refused for now: the assistant's settings could not be read. Read-only answers still work."
 
 /** A finished entry as conversation context for a follow-up. Failed entries carry nothing forward. */
 function finishedTurn(entry: Entry): FinishedTurn | null {
@@ -263,7 +264,7 @@ export function AssistantConsole({ initialRequests, switches }: { initialRequest
         </p>
       ) : !switches.actions ? (
         <p className="intel-secondary text-meta" role="status">
-          {ACTIONS_OFF_NOTE}
+          {switches.settingsUnreadable === true ? SETTINGS_UNREADABLE_NOTE : ACTIONS_OFF_NOTE}
         </p>
       ) : null}
 

@@ -7,6 +7,18 @@ this file and the code disagree, the code is right and this file gets fixed.
 Keep business records (prospect names, drafts, inquiry details) out of this
 file. The repository is public.
 
+## Deployed, 2026-11-28
+
+`main` is at `afd0476` and was deployed to production on 2026-11-28; the
+Vercel build passed. It carries slice 1, slice 1b and the three fixes below.
+
+Verified by the owner in the browser and on the live site: the conversation
+thread, follow-ups, the server clock, score explanations, the briefing
+summary and the phone layout.
+
+Still unverified: both kill switches on a running server, and a research
+request confirmed from a conversation.
+
 ## Baseline, verified 2026-11-28
 
 Checked against `main` at `ac9185a` (the deployment the build summary names).
@@ -197,15 +209,131 @@ made up a ranking and stated it as fact.
 
 Assistant tests after this fix: 126 passed, 0 failed (6 new).
 
+## Slice 2, implemented, not deployed: instant switches and a durable audit
+
+Branch `jarvis/j2-controls`, from `main` at `afd0476`. Uncommitted. Migration
+`0037` is written and NOT applied. No new dependency, no new secret, no new
+environment variable.
+
+What the owner sees on `/intel/ai`, below the conversation:
+
+- Controls: the assistant switch and the research requests switch, each with
+  its state in one sentence and a Turn off / Turn on action, and who last
+  changed a switch and when. A switch turned off in the environment says so,
+  and offers no Turn on.
+- Activity: the 30 newest audit rows, read-only: what was allowed, refused
+  (with why) or queued (with the run id), switch changes, who and when. No
+  instruction or answer text.
+
+How it works:
+
+- `supabase/migrations/0037_assistant_controls.sql`: `assistant_settings`
+  (one row, both switches on, plus who changed them and when),
+  `assistant_audit` (actor id and email, tool, action class, phase, outcome,
+  reason, run id, created at) and `set_assistant_switch`, which changes one
+  switch and writes its audit row in one transaction (as `update_lead_status`
+  in 0015), and cancels waiting assistant runs when research requests are
+  turned off (below). Check constraints hold every audit text column to a
+  short code, so free text cannot be stored.
+- Append-only at the database level: UPDATE, DELETE and TRUNCATE on
+  `assistant_audit` are revoked from service_role, authenticated and anon
+  (service_role gets SELECT and INSERT only, a deliberate narrowing of the
+  usual CLAUDE.md grant), and triggers raise on any UPDATE, DELETE or
+  TRUNCATE whoever runs it. The table owner or a superuser could drop the
+  triggers; either way that is a schema change. anon has no privileges on
+  either table, authenticated may only SELECT (RLS then shows it nothing),
+  and the function's EXECUTE is revoked from PUBLIC, anon and authenticated.
+- Switches (`combineSwitches` in `policy.ts`): on only when the environment
+  and the stored row both say on. Unset environment variables still mean on.
+  If the row cannot be read, research requests are refused with their own
+  message (`settings_unreadable`) and read-only answers follow the
+  environment.
+- The control is a server action on the page (`setAssistantSwitch` in
+  `app/intel/(app)/ai/actions.ts`, `changeSwitch` in
+  `lib/assistant/controls.ts`) behind `requireIntelUser`. It is not a catalog
+  command or a registry tool; `run.ts` does not import it and
+  `AssistantDeps` has no way to change a setting.
+- Audit (`deps.ts`, `controls-store.ts`): every policy decision and queued
+  run is a log line, as before, and an `assistant_audit` row. An allowed
+  execute step queues nothing unless its row was written
+  (`audit_unavailable`). Read and propose rows, denials and the row naming
+  the queued run id are best effort: the run is already inserted by then.
+
+Tests: 18 new in `lib/assistant/assistant.test.ts` (stored switch off,
+unreadable settings, environment off wins, the durable audit gating the
+execute step, the switch control and its audit row, the page states, no
+path from the model to the control, and the cancel: waiting assistant runs
+cancelled and audited, claimed and other-source runs untouched, nothing
+revived, the panels' wording, and a check that the migration's update
+matches `cancelProspectRun` column for column). The in-memory store mirrors
+the SQL; the SQL itself was checked against a local Postgres (below).
+Assistant tests: 144 passed, 0 failed. Full suite: 1,162 passed, 0 failed.
+Typecheck clean; lint clean on the changed folders. Not checked in a
+browser; the migration is not applied to the project.
+
+### Go-live order for slice 2
+
+1. Apply `0037` in the Supabase SQL editor and check every column of its
+   final SELECT. The code in production (`afd0476`) does not read these
+   tables, so this changes nothing live.
+2. Then merge and deploy `jarvis/j2-controls`.
+3. Then on `/intel/ai`: both switches On, Activity fills after one
+   instruction, turn research requests off and on once and see both rows
+   (and one cancelled row per assistant request that was still waiting).
+
+If the code went live first it would fail closed, not break: read-only
+answers work, every research request from the assistant is refused
+("settings could not be read"), the controls say they cannot be read, and
+Activity cannot load. Rolling back the code leaves the tables harmless.
+
+### Research requests off cancels waiting assistant runs (owner's decision)
+
+The runner's claim path is not changed. Instead, turning research requests
+off cancels the assistant's runs that are still waiting:
+
+- `set_assistant_switch('actions', false, ...)` also updates, in the same
+  transaction, every `prospect_runs` row with source `assistant` in state
+  `requested`, setting exactly what the Prospect Research cancel sets
+  (`cancelProspectRun`: state `cancelled`, `finished_at` and `updated_at`
+  now), and writes one audit row per run (outcome `cancelled`, reason
+  `actions_switched_off`, its run id, tool `find_prospects` or
+  `research_prospect`). It returns how many it cancelled.
+- That cancel is one conditional column update with no other effect in the
+  database (no triggers on `prospect_runs`); its only application step is
+  refreshing `/intel/prospects`, which the switch action also does.
+- Claimed runs finish normally. Runs from any other source are never
+  touched. Turning research requests back on revives nothing. The assistant
+  switch cancels nothing.
+- A runner racing the cancel loses cleanly: its claim is conditional on
+  state `requested`.
+- The Controls panel says before the click that turning research requests
+  off cancels any still waiting; the result line says how many. The
+  Research requests panel shows such a run as Cancelled "when research
+  requests from the assistant were switched off" (from its audit row), and
+  Activity lists one line per cancelled run.
+
+The SQL was run against a throwaway local Postgres 16 with Supabase's roles
+stubbed (and Supabase-style default grants on new tables), never against the
+project: the proof row came out as its comment says; turning actions off
+cancelled only the two waiting assistant runs and wrote a row for each; a
+claimed assistant run and dashboard and schedule runs were untouched; a
+conditional claim of a cancelled run got nothing; turning it back on
+revived nothing; UPDATE, DELETE and TRUNCATE on the audit table failed for
+service_role (permission) and for the table owner (trigger); free text was
+refused by the checks; anon and authenticated were refused; and re-running
+the whole file kept the rows and the settings.
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a
   redeploy to take effect, so this is a real switch but not an instant one.
+  (Slice 2 adds the instant, stored switch.)
 - The switches gate the assistant only. A run already queued is still
-  claimed by the runner. Claim-time refusal of assistant-queued runs is not
-  built.
+  claimed by the runner. (Slice 2: turning research requests off cancels
+  the assistant's waiting runs instead; the claim path is unchanged.)
 - The audit line goes to the server log, which Vercel does not keep for long.
-  It is not yet a durable, owner-readable activity history.
+  (Slice 2 adds the durable table and the activity view. It has no
+  retention limit yet; it grows by a few rows per instruction.)
 - No per-run cost tracking or budget beyond the existing caps (30
   instructions an hour, 3 research requests a day, bounded context and
   answer length, one retry).
@@ -214,24 +342,20 @@ Assistant tests after this fix: 126 passed, 0 failed (6 new).
 
 ## Next, in order
 
-1. Owner checks slice 1 in a preview deployment: a follow-up conversation on
-   desktop and phone, then each switch.
-2. Slice 2 (needs one migration, applied by hand, owner approval first):
-   an `assistant_settings` row for an instant, database-backed switch with a
-   control on the page; an append-only `assistant_audit` table with an
-   activity view; refusal at claim time of assistant-queued runs while
-   actions are off. Write the migration with its verifying SELECT and the
-   grants `CLAUDE.md` requires.
-3. Read tools that are still missing for the owner's examples: research
+1. Owner reviews slice 2, approves `0037`, applies it, then deploys the
+   branch, in the go-live order above. Then checks both switches on the
+   running server, which also covers the two items still unverified from
+   slice 1.
+2. Read tools that are still missing for the owner's examples: research
    request status in conversation, outreach counts, client Intel summary
    (read-only adapters over existing loaders, no measurement changes).
-4. J3: saved conversations and owner-controlled memory.
-5. Latest against earlier evidence after a research rerun, since it affects
+3. J3: saved conversations and owner-controlled memory.
+4. Latest against earlier evidence after a research rerun, since it affects
    score explanations.
 
 ## Owner decisions waiting
 
-- Approve applying a migration for slice 2 (settings and audit tables).
+- Approve applying `0037` for slice 2 (settings and audit tables).
 - GitHub: this session could read the repository but not push. Installing the
   Claude GitHub App on the repository would let a session push a branch.
 - Whether to fix the Gmail timing test.

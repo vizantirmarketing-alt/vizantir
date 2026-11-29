@@ -5,12 +5,18 @@ import 'server-only'
  * form's rate limit helper under its own key, the briefing's model client (no
  * tools), the read-only sources, the research queue (its one write is a
  * confirmed prospect run) with the confirmation signer, and one log line per
- * failure (reason code and command only), plus the owner's switches read from
- * the environment on every request and one audit line per policy decision
- * (policy.ts).
+ * failure (reason code and command only). The owner's switches are read on
+ * every request from the environment and the assistant_settings row, combined
+ * (policy.ts). Every policy decision is audited twice: the log line as
+ * before, and an assistant_audit row (controls-store.ts).
+ *
+ * Built once per request (actions.ts), so the signed-in user captured by
+ * authorize is the one every audit row of this request names.
  */
 
-import { formatAuditEntry, readSwitches } from '@/lib/assistant/policy'
+import { createControlsStore } from '@/lib/assistant/controls-store'
+import { storedSwitches } from '@/lib/assistant/controls'
+import { combineSwitches, formatAuditEntry, readSwitches } from '@/lib/assistant/policy'
 import { assistantRateLimit, formatAssistantLog, type AssistantDeps } from '@/lib/assistant/run'
 import { createConfirmationSigner, createResearchQueue } from '@/lib/assistant/research-store'
 import { assistantSources } from '@/lib/assistant/sources'
@@ -19,8 +25,13 @@ import { createBriefingModel } from '@/lib/briefing/model'
 import { checkRateLimit } from '@/lib/forms/rate-limit'
 
 export function createAssistantDeps(): AssistantDeps {
+  const controls = createControlsStore()
+  let signedIn: { id: string; email: string } | null = null
   return {
-    authorize: requireIntelUser,
+    authorize: async () => {
+      signedIn = await requireIntelUser()
+      return signedIn
+    },
     allow: assistantRateLimit(checkRateLimit),
     callModel: createBriefingModel(),
     sources: assistantSources,
@@ -28,7 +39,12 @@ export function createAssistantDeps(): AssistantDeps {
     signer: createConfirmationSigner(),
     now: () => new Date(),
     log: (entry) => console.warn(formatAssistantLog(entry)),
-    switches: () => readSwitches(process.env),
-    audit: (entry) => console.info(formatAuditEntry(entry)),
+    switches: async () => combineSwitches(readSwitches(process.env), storedSwitches(await controls.readSettings())),
+    audit: async (entry) => {
+      console.info(formatAuditEntry(entry))
+      const written = await controls.writeAudit(entry, signedIn !== null && signedIn.id === entry.actor ? signedIn.email : null)
+      if (!written) console.warn(`[assistant-audit] row not written: tool=${entry.tool} phase=${entry.phase} outcome=${entry.outcome}`)
+      return written
+    },
   }
 }

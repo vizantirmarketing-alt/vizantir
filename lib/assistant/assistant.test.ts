@@ -18,7 +18,9 @@ import { ASSISTANT_MAX_PER_HOUR, ASSISTANT_RATE_LIMIT_KEY, COMMANDS, INSTRUCTION
 import { CONTEXT_MAX_CHARS, FINDINGS_NOTE, OUTSIDE_TEXT_NOTE, laTime, localizeInstants, type AssistantSources, type InquiryRow, type InquiryStatusRead, type StoredBriefingRead } from './context'
 import { ANSWER_HISTORY_REPLY_CHARS, HISTORY_ASKED_MAX, HISTORY_MAX_TURNS, HISTORY_REPLY_MAX, historyFrom, historySchema, type HistoryTurn } from './history'
 import { INTERPRET_CONVERSATION_RULES, INTERPRET_SYSTEM_PROMPT, parseInterpretation } from './interpret'
-import { TOOL_REGISTRY, decide, formatAuditEntry, readSwitches, type AuditEntry, type Switches } from './policy'
+import { TOOL_REGISTRY, combineSwitches, decide, formatAuditEntry, readSwitches, type AuditEntry, type StoredSwitches, type Switches } from './policy'
+import { ACTIONS_OFF_NOTE as ACTIONS_SWITCH_OFF_NOTE, CHANGE_FAILED, CHANGE_INVALID, activityLines, changeMessage, changeSwitch, controlsView, type AuditRow, type ControlsStore, type StoredSettings } from './controls'
+import { readFileSync } from 'node:fs'
 import { currentTime, currentTimeLine, partOfDay, wrongGreeting } from './clock'
 import { searchTerm, type ProspectCandidate } from './resolve'
 import {
@@ -26,6 +28,8 @@ import {
   ANSWER_REFUSED,
   FAILURE_REASONS,
   ASSISTANT_OFF,
+  AUDIT_UNAVAILABLE,
+  SETTINGS_UNREADABLE,
   CONFIRMATION_INVALID,
   INVALID_REQUEST,
   LOAD_FAILED,
@@ -51,6 +55,7 @@ import { createHmac } from 'node:crypto'
 import { abandonedReasonLine } from '@/lib/prospects/claim'
 import { buildComparison, checkAbsoluteClaims, checkPointFigures, claimFactsFor, displayedPriority, leader, ratingCounts, ratingCountsLine, type ComparedProspect } from './comparison'
 import {
+  CANCELLED_BY_SWITCH_DETAIL,
   PICKUP_NOTE,
   RESEARCH_REQUESTS_PER_DAY,
   confirmationPayload,
@@ -229,6 +234,8 @@ function memoryResearch(initial: ResearchRunRecord[] = []) {
   const runs: (ResearchRunRecord & { source: string; requestedBy: string | null })[] = initial.map((run) => ({ ...run, source: 'assistant', requestedBy: 'owner@example.com' }))
   const inserts: { request: FindRequest; requestedBy: string }[] = []
   const targetedInserts: { request: TargetRequest; requestedBy: string }[] = []
+  /** Run ids with a "cancelled, actions_switched_off" audit row. */
+  const cancelledBySwitch = new Set<string>()
   let failReads = false
   const queue: ResearchQueue = {
     async countRequestedSince(requestedBy, sinceIso) {
@@ -278,8 +285,11 @@ function memoryResearch(initial: ResearchRunRecord[] = []) {
     async prospectsByDomain(domains) {
       return new Map(Object.values(PROSPECTS).filter(({ prospect: p }) => domains.includes(p.domain)).map(({ prospect: p }) => [p.domain, { id: p.id, name: p.name }]))
     },
+    async runsCancelledBySwitch(runIds) {
+      return failReads ? null : new Set(runIds.filter((id) => cancelledBySwitch.has(id)))
+    },
   }
-  return { queue, runs, inserts, targetedInserts, failReads: () => (failReads = true) }
+  return { queue, runs, inserts, targetedInserts, cancelledBySwitch, failReads: () => (failReads = true) }
 }
 
 /** A test signer: an HMAC under a fixed key, as research-store.ts signs in production. */
@@ -308,7 +318,10 @@ function deps(replies: (object | string | null)[], overrides: Partial<AssistantD
     now: () => FIXTURE_NOW,
     log: (entry) => logs.push(entry),
     switches: () => ({ assistant: true, actions: true }),
-    audit: (entry) => audits.push(entry),
+    audit: (entry) => {
+      audits.push(entry)
+      return true
+    },
     ...overrides,
   }
   return { deps: d, calls: model.calls, counts, allowed, logs, audits, research }
@@ -869,8 +882,8 @@ describe('find_prospects: confirm before anything is queued', () => {
     assert.deepEqual(Object.keys(run!.config!).sort(), ['exclusions', 'industry', 'market', 'targetCount'])
     assert.equal('campaignId' in run!.config!, false)
     assert.deepEqual(t.research.targetedInserts, [])
-    // The research queue has no campaign operation at all: its only writes queue one run.
-    assert.deepEqual(Object.keys(t.research.queue).sort(), ['countRequestedSince', 'listAssistantRuns', 'openRuns', 'prospectsByDomain', 'queueRun', 'queueTargetedRun'])
+    // The research queue has no campaign operation at all: its only writes queue one run (runsCancelledBySwitch is a read).
+    assert.deepEqual(Object.keys(t.research.queue).sort(), ['countRequestedSince', 'listAssistantRuns', 'openRuns', 'prospectsByDomain', 'queueRun', 'queueTargetedRun', 'runsCancelledBySwitch'])
   })
 
   it('a tampered confirmation is refused and queues nothing: changed count, changed or invalid industry, extra fields, another command, expired, another user', async () => {
@@ -1909,5 +1922,298 @@ describe('briefing summary: facts in the body, a judgment only in a marked Sugge
     assert.equal(answered(await handleAssistantRequest(t.deps, ask('Which inquiries first?'))).answer, text)
     assert.equal(t.calls.length, 2)
     assert.doesNotMatch(t.calls[1]!.system, /Rules for the briefing summary/)
+  })
+})
+
+/* ---------- Slice 2: stored switches, a durable audit and the owner's control ---------- */
+
+describe('stored switches, combined with the environment', () => {
+  const FIND = { command: 'find_prospects', params: { market: 'Henderson', industry: 'Dentists', count: 10 } }
+  const ON: Switches = { assistant: true, actions: true }
+  /** The production combination, with the stored row as given (null: unreadable). */
+  const stored = (env: Switches, row: StoredSwitches): Partial<AssistantDeps> => ({ switches: async () => combineSwitches(env, row) })
+
+  it('a switch is on only when the environment and the stored row both say on; an unreadable row turns actions off only', () => {
+    assert.deepEqual(combineSwitches(ON, { assistant: true, actions: true }), { assistant: true, actions: true })
+    assert.deepEqual(combineSwitches(ON, { assistant: true, actions: false }), { assistant: true, actions: false })
+    assert.deepEqual(combineSwitches(ON, { assistant: false, actions: true }), { assistant: false, actions: true })
+    assert.deepEqual(combineSwitches({ assistant: false, actions: false }, { assistant: true, actions: true }), { assistant: false, actions: false })
+    assert.deepEqual(combineSwitches(ON, null), { assistant: true, actions: false, settingsUnreadable: true })
+    assert.deepEqual(combineSwitches({ assistant: false, actions: true }, null), { assistant: false, actions: false, settingsUnreadable: true })
+  })
+
+  it('database actions off: research is refused, read-only answers still work', async () => {
+    const t = deps([{ command: 'summarize_briefing', params: {} }, ANSWER, FIND], stored(ON, { assistant: true, actions: false }))
+    answered(await handleAssistantRequest(t.deps, ask('Summarize the latest briefing')))
+    assert.deepEqual(await handleAssistantRequest(t.deps, ask('Find 10 dentists in Henderson')), { ok: false, error: ACTIONS_OFF, understoodAs: 'Find new prospects: 10 Dentists in Henderson' })
+    assert.deepEqual(t.research.inserts, [])
+    assert.deepEqual(t.audits.map((e) => `${e.tool}:${e.outcome}:${e.reason}`), ['summarize_briefing:allowed:undefined', 'find_prospects:denied:actions_off'])
+  })
+
+  it('database assistant off: nothing is answered', async () => {
+    const t = deps([{ command: 'summarize_briefing', params: {} }, ANSWER], stored(ON, { assistant: false, actions: true }))
+    assert.deepEqual(await handleAssistantRequest(t.deps, ask('Summarize the latest briefing')), { ok: false, error: ASSISTANT_OFF, understoodAs: null })
+    assert.equal(t.calls.length, 0)
+  })
+
+  it('unreadable settings: research is refused with its own message, even a confirmation issued earlier; reads still work', async () => {
+    const live = deps([FIND])
+    const shown = await handleAssistantRequest(live.deps, ask('Find 10 dentists in Henderson'))
+    assert.ok(shown.ok && shown.kind === 'confirm')
+
+    const t = deps([{ command: 'summarize_briefing', params: {} }, ANSWER, FIND], stored(ON, null))
+    answered(await handleAssistantRequest(t.deps, ask('Summarize the latest briefing')))
+    assert.deepEqual(await handleAssistantRequest(t.deps, ask('Find 10 dentists in Henderson')), { ok: false, error: SETTINGS_UNREADABLE, understoodAs: 'Find new prospects: 10 Dentists in Henderson' })
+    const click = await handleAssistantRequest(t.deps, { kind: 'confirm', ...shown.confirmation })
+    assert.ok(!click.ok && click.error === SETTINGS_UNREADABLE)
+    assert.deepEqual(t.research.inserts, [])
+    assert.deepEqual(t.logs.map((e) => e.reason), ['settings_unreadable', 'settings_unreadable'])
+  })
+
+  it('the environment off wins over the database on, for each switch', async () => {
+    const a = deps([{ command: 'summarize_briefing', params: {} }, ANSWER], stored({ assistant: false, actions: true }, { assistant: true, actions: true }))
+    assert.deepEqual(await handleAssistantRequest(a.deps, ask('Summarize the latest briefing')), { ok: false, error: ASSISTANT_OFF, understoodAs: null })
+    const b = deps([FIND], stored({ assistant: true, actions: false }, { assistant: true, actions: true }))
+    const find = await handleAssistantRequest(b.deps, ask('Find 10 dentists in Henderson'))
+    assert.ok(!find.ok && find.error === ACTIONS_OFF)
+  })
+})
+
+describe('the durable audit', () => {
+  const FIND = { command: 'find_prospects', params: { market: 'Henderson', industry: 'Dentists', count: 10 } }
+
+  it('an execute step whose audit row cannot be written queues nothing', async () => {
+    for (const failure of ['false', 'throws'] as const) {
+      const t = deps([FIND], {
+        audit: (entry) => {
+          if (entry.phase !== 'execute') return true
+          if (failure === 'throws') throw new Error('insert failed')
+          return false
+        },
+      })
+      const shown = await handleAssistantRequest(t.deps, ask('Find 10 dentists in Henderson'))
+      assert.ok(shown.ok && shown.kind === 'confirm')
+      const click = await handleAssistantRequest(t.deps, { kind: 'confirm', ...shown.confirmation })
+      assert.deepEqual(click, { ok: false, error: AUDIT_UNAVAILABLE, understoodAs: 'Find new prospects: 10 Dentists in Henderson' })
+      assert.deepEqual(t.research.inserts, [], failure)
+      assert.deepEqual(t.logs.map((e) => e.reason), ['audit_unavailable'])
+    }
+  })
+
+  it('a read step whose audit row cannot be written still answers (best effort)', async () => {
+    const t = deps([{ command: 'summarize_briefing', params: {} }, ANSWER], { audit: () => false })
+    assert.equal(answered(await handleAssistantRequest(t.deps, ask('Summarize the latest briefing'))).answer, ANSWER.answer)
+    const u = deps([FIND], { audit: async () => false })
+    const shown = await handleAssistantRequest(u.deps, ask('Find 10 dentists in Henderson'))
+    assert.ok(shown.ok && shown.kind === 'confirm')
+  })
+})
+
+/**
+ * An in-memory controls store that behaves as set_assistant_switch (0037)
+ * does: the change and its audit row land together, and turning actions off
+ * cancels assistant runs still requested, with one row each. The SQL itself
+ * was run against a local Postgres; see docs/ai/JARVIS_PROGRESS.md.
+ */
+function memoryControls(options: { initial?: StoredSettings | null; fail?: boolean; research?: ReturnType<typeof memoryResearch> } = {}) {
+  let settings = options.initial === undefined ? { assistant: true, actions: true, updatedAt: null, updatedByEmail: null } : options.initial
+  const rows: AuditRow[] = []
+  const calls: string[] = []
+  const at = '2026-11-29T04:17:00.000Z'
+  const store: ControlsStore = {
+    async readSettings() {
+      return settings
+    },
+    async setSwitch(name, on, actor) {
+      calls.push(`set:${name}:${on}`)
+      if (options.fail === true || settings === null) return null
+      settings = { ...settings, [name]: on, updatedAt: at, updatedByEmail: actor.email }
+      rows.push({ createdAt: at, actorEmail: actor.email, tool: `switch:${name}`, actionClass: 'owner', phase: 'control', outcome: on ? 'switched_on' : 'switched_off', reason: null, runId: null })
+      let cancelled = 0
+      if (name === 'actions' && !on && options.research !== undefined) {
+        for (const run of options.research.runs) {
+          if (run.source !== 'assistant' || run.state !== 'requested') continue
+          run.state = 'cancelled'
+          run.finishedAt = at
+          cancelled++
+          options.research.cancelledBySwitch.add(run.id)
+          const tool = run.config?.targetDomain === undefined ? 'find_prospects' : 'research_prospect'
+          rows.push({ createdAt: at, actorEmail: actor.email, tool, actionClass: 'owner', phase: 'control', outcome: 'cancelled', reason: 'actions_switched_off', runId: run.id })
+        }
+      }
+      return { cancelled }
+    },
+    async writeAudit() {
+      calls.push('writeAudit')
+      return true
+    },
+    async recentAudit() {
+      return [...rows].reverse()
+    },
+  }
+  return { store, rows, calls, settings: () => settings }
+}
+
+describe("the owner's switch control", () => {
+  const owner = async () => ({ id: 'user-1', email: 'owner@example.com' })
+
+  it('a change is applied and audited with who and when, and shown on the page', async () => {
+    const c = memoryControls()
+    const logs: string[] = []
+    assert.deepEqual(await changeSwitch({ authorize: owner, store: c.store, log: (line) => logs.push(line) }, { switch: 'actions', on: false }), { ok: true, message: 'Research requests from the assistant are switched off. None were waiting, so none were cancelled.' })
+    assert.deepEqual(c.rows.map((r) => [r.tool, r.phase, r.outcome, r.actorEmail]), [['switch:actions', 'control', 'switched_off', 'owner@example.com']])
+    assert.deepEqual(logs, ['[assistant-audit] actor=user-1 tool=switch:actions class=owner phase=control outcome=switched_off'])
+
+    const view = controlsView({ assistant: true, actions: true }, c.settings())
+    assert.deepEqual(view.effective, { assistant: true, actions: false })
+    assert.equal(view.switches[1]!.status, 'Off: turned off here.')
+    assert.equal(view.lastChanged, 'Last changed by owner@example.com on Nov 28, 2026, 8:17 PM PST (Los Angeles time)')
+    const [line] = activityLines(await c.store.recentAudit(10) ?? [])
+    assert.deepEqual([line!.what, line!.outcome, line!.who], ['Research requests switch (Switch)', 'Switched off', 'owner@example.com'])
+  })
+
+  it('a malformed change, a failed write or a signed-out caller changes nothing', async () => {
+    const c = memoryControls()
+    for (const bad of [{ switch: 'everything', on: false }, { switch: 'actions', on: 'no' }, { switch: 'actions', on: false, extra: 1 }, null]) {
+      assert.deepEqual(await changeSwitch({ authorize: owner, store: c.store, log: () => {} }, bad), { ok: false, error: CHANGE_INVALID })
+    }
+    assert.deepEqual(c.calls, [])
+    const failing = memoryControls({ fail: true })
+    assert.deepEqual(await changeSwitch({ authorize: owner, store: failing.store, log: () => {} }, { switch: 'actions', on: false }), { ok: false, error: CHANGE_FAILED })
+    assert.deepEqual(failing.rows, [])
+    await assert.rejects(changeSwitch({ authorize: async () => { throw new Error('NEXT_REDIRECT') }, store: c.store, log: () => {} }, { switch: 'actions', on: false }))
+    assert.deepEqual(c.calls, [])
+  })
+
+  it('the page explains each state: environment off cannot be turned on here; an unreadable row refuses research', () => {
+    const env = controlsView({ assistant: true, actions: false }, { assistant: true, actions: true, updatedAt: null, updatedByEmail: null })
+    assert.equal(env.switches[1]!.status, 'Off: turned off in the server environment. The switch here cannot turn it on.')
+    const unread = controlsView({ assistant: true, actions: true }, null)
+    assert.deepEqual([unread.readable, unread.lastChanged, unread.effective.actions], [false, null, false])
+    assert.match(unread.switches[1]!.status, /research requests are refused/)
+  })
+
+  it('the model cannot reach the control: no command, forged tool name or request kind gets to it', async () => {
+    const c = memoryControls()
+    for (const forged of ['switch:actions', 'switch:assistant', 'set_switch', 'setAssistantSwitch', 'assistant_settings']) {
+      assert.deepEqual(decide(forged, 'execute', { assistant: true, actions: true }), { allowed: false, reason: 'unknown_tool' })
+      assert.equal((COMMANDS as readonly string[]).includes(forged), false)
+      // From the model: read as unsupported.
+      const t = deps([{ command: forged, params: { switch: 'actions', on: false } }])
+      const reply = await handleAssistantRequest(t.deps, ask('Turn off research requests'))
+      assert.ok(reply.ok && reply.kind === 'reply' && reply.command === 'unsupported')
+      // From a forged page request: refused as invalid.
+      for (const kind of ['continue', 'confirm'] as const) {
+        const forgedRequest = kind === 'continue'
+          ? { kind, instruction: 'x', command: { command: forged, params: {} }, selections: {} }
+          : { kind, command: { command: forged, params: {} }, issuedAt: FIXTURE_NOW.toISOString(), token: 'x' }
+        const refused = await handleAssistantRequest(t.deps, forgedRequest)
+        assert.deepEqual(refused, { ok: false, error: INVALID_REQUEST, understoodAs: null })
+      }
+    }
+    assert.deepEqual(c.calls, [])
+    // And no path in code: the assistant's entry point never imports the controls.
+    const run = readFileSync(new URL('./run.ts', import.meta.url), 'utf8')
+    for (const name of ['controls', 'setSwitch', 'set_assistant_switch', 'assistant_settings']) assert.equal(run.includes(name), false, name)
+  })
+})
+
+describe('turning research requests off cancels waiting assistant runs', () => {
+  const owner = async () => ({ id: 'user-1', email: 'owner@example.com' })
+  const run = (n: number, state: ResearchRunRecord['state'], targetDomain?: string): ResearchRunRecord => ({
+    id: `00000000-0000-4000-8000-00000000000${n}`,
+    state,
+    config: { market: 'Henderson', industry: 'Dentists', targetCount: targetDomain === undefined ? 5 : 1, exclusions: [], ...(targetDomain === undefined ? {} : { targetDomain }) },
+    counts: { saved: 0, rejected: 0 },
+    errorSummary: null,
+    requestedAt: `2026-11-2${n}T18:00:00.000Z`,
+    claimedAt: state === 'requested' ? null : `2026-11-2${n}T18:05:00.000Z`,
+    finishedAt: null,
+  })
+  function setup() {
+    const research = memoryResearch([run(1, 'requested'), run(2, 'requested', 'halcyon-dental.example'), run(3, 'claimed'), run(4, 'completed')])
+    research.runs.push({ ...run(5, 'requested'), source: 'dashboard', requestedBy: 'owner@example.com' }, { ...run(6, 'requested'), source: 'schedule', requestedBy: null })
+    const c = memoryControls({ research })
+    return { research, c, change: (on: boolean) => changeSwitch({ authorize: owner, store: c.store, log: () => {} }, { switch: 'actions', on }) }
+  }
+  const states = (research: ReturnType<typeof memoryResearch>) => research.runs.map((r) => `${r.id.slice(-1)}:${r.source}:${r.state}`)
+
+  it('cancels requested assistant runs and audits each with its run id; claimed assistant runs and other sources are untouched', async () => {
+    const { research, c, change } = setup()
+    assert.deepEqual(await change(false), { ok: true, message: 'Research requests from the assistant are switched off. 2 waiting requests were cancelled.' })
+    assert.deepEqual(states(research), ['1:assistant:cancelled', '2:assistant:cancelled', '3:assistant:claimed', '4:assistant:completed', '5:dashboard:requested', '6:schedule:requested'])
+    assert.deepEqual(
+      c.rows.filter((r) => r.outcome === 'cancelled').map((r) => [r.tool, r.reason, r.runId?.slice(-1)]),
+      [['find_prospects', 'actions_switched_off', '1'], ['research_prospect', 'actions_switched_off', '2']],
+    )
+    const lines = activityLines((await c.store.recentAudit(10)) ?? [])
+    assert.deepEqual(lines.filter((l) => l.runId !== null).map((l) => `${l.what}: ${l.outcome}`), [
+      'Research a prospect further (from the assistant): Cancelled a waiting research request: research requests were switched off',
+      'Find new prospects (from the assistant): Cancelled a waiting research request: research requests were switched off',
+    ])
+  })
+
+  it('the Research requests panel says plainly which runs the switch cancelled', async () => {
+    const { research, change } = setup()
+    await change(false)
+    const listed = await listResearchRequests(research.queue)
+    assert.ok(listed.ok)
+    const byId = new Map(listed.requests.map((r) => [r.id.slice(-1), r]))
+    assert.deepEqual([byId.get('1')!.stateLabel, byId.get('1')!.detail], ['Cancelled', CANCELLED_BY_SWITCH_DETAIL])
+    assert.equal(byId.get('2')!.detail, CANCELLED_BY_SWITCH_DETAIL)
+    assert.equal(byId.get('3')!.stateLabel, 'Being researched')
+    // A run cancelled on Prospect Research keeps the ordinary wording; so does any run when the audit cannot be read.
+    research.runs.push({ ...run(7, 'cancelled'), source: 'assistant', requestedBy: 'owner@example.com' })
+    const again = await listResearchRequests(research.queue)
+    assert.ok(again.ok)
+    assert.equal(again.requests.find((r) => r.id.endsWith('7'))!.detail, 'Cancelled before it finished.')
+    research.failReads()
+    research.queue.listAssistantRuns = async () => research.runs.filter((r) => r.source === 'assistant')
+    const unread = await listResearchRequests(research.queue)
+    assert.ok(unread.ok)
+    assert.equal(unread.requests.find((r) => r.id.endsWith('1'))!.detail, 'Cancelled before it finished.')
+  })
+
+  it('turning research requests back on revives nothing, and a second off cancels only what is newly waiting', async () => {
+    const { research, c, change } = setup()
+    await change(false)
+    assert.deepEqual(await change(true), { ok: true, message: 'Research requests from the assistant are switched on. Requests cancelled earlier stay cancelled.' })
+    assert.deepEqual(states(research).slice(0, 2), ['1:assistant:cancelled', '2:assistant:cancelled'])
+    assert.deepEqual(await change(false), { ok: true, message: 'Research requests from the assistant are switched off. None were waiting, so none were cancelled.' })
+    assert.equal(c.rows.filter((r) => r.outcome === 'cancelled').length, 2)
+  })
+
+  it('turning the assistant switch off cancels nothing', async () => {
+    const { research, c } = setup()
+    assert.deepEqual(await changeSwitch({ authorize: owner, store: c.store, log: () => {} }, { switch: 'assistant', on: false }), { ok: true, message: 'The assistant is switched off.' })
+    assert.deepEqual(states(research).slice(0, 2), ['1:assistant:requested', '2:assistant:requested'])
+  })
+
+  it('a count the database could not report is said to be unknown, never none', () => {
+    assert.equal(changeMessage('actions', false, null), 'Research requests from the assistant are switched off. Any that were waiting were cancelled; Activity lists them.')
+  })
+
+  it('the Controls panel says before the click that turning research requests off cancels waiting ones', () => {
+    const view = controlsView({ assistant: true, actions: true }, { assistant: true, actions: true, updatedAt: null, updatedByEmail: null })
+    assert.equal(view.switches[0]!.offNote, null)
+    assert.equal(view.switches[1]!.offNote, ACTIONS_SWITCH_OFF_NOTE)
+    assert.match(ACTIONS_SWITCH_OFF_NOTE, /cancels every research request from the assistant that is still waiting/)
+  })
+
+  it('the migration cancels exactly as the Prospect Research cancel does, and only waiting assistant runs', () => {
+    const sql = readFileSync(new URL('../../supabase/migrations/0037_assistant_controls.sql', import.meta.url), 'utf8')
+    const cancelAction = readFileSync(new URL('../../app/intel/(app)/prospects/actions.ts', import.meta.url), 'utf8')
+    // The app's cancel sets these three columns and nothing else.
+    assert.match(cancelAction, /\.update\(\{ state: 'cancelled', finished_at: now, updated_at: now \}\)/)
+    const update = /update public\.prospect_runs\s+set([\s\S]*?)where([\s\S]*?)returning/.exec(sql)
+    assert.ok(update !== null)
+    assert.deepEqual(
+      update[1]!.split(',').map((part) => part.trim().split(/\s*=\s*/)),
+      [['state', "'cancelled'"], ['finished_at', 'now()'], ['updated_at', 'now()']],
+    )
+    assert.deepEqual(update[2]!.trim().split(/\s+and\s+/), ["source = 'assistant'", "state = 'requested'"])
+    assert.match(sql, /if p_switch = 'actions' and not p_on then/)
+    // No "held" runs: the claim path is not changed.
+    assert.doesNotMatch(sql, /\bheld\b/i)
   })
 })

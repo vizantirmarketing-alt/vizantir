@@ -68,6 +68,8 @@ export type ResearchRunRecord = {
   requestedAt: string
   claimedAt: string | null
   finishedAt: string | null
+  /** Set by listResearchRequests: cancelled because research requests were switched off (its audit row says so). */
+  cancelledBySwitch?: boolean
 }
 
 /** Every read and the one write research requests make. Reads return null when they fail. */
@@ -84,6 +86,8 @@ export type ResearchQueue = {
   listAssistantRuns: (limit: number) => Promise<ResearchRunRecord[] | null>
   /** Saved prospects by domain, for naming and linking targeted runs. */
   prospectsByDomain: (domains: readonly string[]) => Promise<Map<string, { id: string; name: string }> | null>
+  /** Of these run ids, the ones cancelled when research requests were switched off (from assistant_audit). Null when unreadable. */
+  runsCancelledBySwitch: (runIds: readonly string[]) => Promise<Set<string> | null>
 }
 
 export type ConfirmationSigner = { sign: (payload: string) => string; verify: (payload: string, signature: string) => boolean }
@@ -221,6 +225,12 @@ function firstReasonOrNote(run: ResearchRunRecord): string | null {
 }
 
 const QUEUED_DETAIL = 'Waiting for the next scheduled research pass, or for the research runner to be started by hand.'
+export const CANCELLED_BY_SWITCH_DETAIL =
+  'Cancelled when research requests from the assistant were switched off, before the research runner picked it up. Nothing was researched. Switching them back on does not restore it.'
+
+function cancelledDetail(run: ResearchRunRecord): string {
+  return run.cancelledBySwitch === true ? CANCELLED_BY_SWITCH_DETAIL : 'Cancelled before it finished.'
+}
 const CLAIMED_DETAIL = 'The research runner has picked it up.'
 
 /** A targeted run in plain words, named and linked from its saved prospect when it can be found. */
@@ -244,7 +254,7 @@ function describeTargetedRun(run: ResearchRunRecord, domain: string, prospect: {
       return { ...base, stateLabel: 'Failed', detail: reason === null ? 'Failed. No reason was recorded.' : `Failed: ${reason}` }
     }
     case 'cancelled':
-      return { ...base, stateLabel: 'Cancelled', detail: 'Cancelled before it finished.' }
+      return { ...base, stateLabel: 'Cancelled', detail: cancelledDetail(run) }
   }
 }
 
@@ -278,7 +288,7 @@ export function describeRun(run: ResearchRunRecord, prospects: ReadonlyMap<strin
       return { ...base, stateLabel: 'Failed', detail: reason === null ? 'Failed. No reason was recorded.' : `Failed: ${reason}`, link: RECENT_RUNS_LINK }
     }
     case 'cancelled':
-      return { ...base, stateLabel: 'Cancelled', detail: 'Cancelled before it finished.', link: RECENT_RUNS_LINK }
+      return { ...base, stateLabel: 'Cancelled', detail: cancelledDetail(run), link: RECENT_RUNS_LINK }
   }
 }
 
@@ -286,8 +296,12 @@ export type ResearchRequestsResult = { ok: true; requests: ResearchRequestView[]
 
 /** The panel's rows, newest first, read from the stored runs so they survive a reload. */
 export async function listResearchRequests(queue: ResearchQueue): Promise<ResearchRequestsResult> {
-  const runs = await queue.listAssistantRuns(RESEARCH_REQUESTS_LISTED)
-  if (runs === null) return { ok: false }
+  const listed = await queue.listAssistantRuns(RESEARCH_REQUESTS_LISTED)
+  if (listed === null) return { ok: false }
+  const cancelledIds = listed.filter((run) => run.state === 'cancelled').map((run) => run.id)
+  // Without the audit rows a cancelled run still reads correctly, as cancelled.
+  const bySwitch = (cancelledIds.length === 0 ? null : await queue.runsCancelledBySwitch(cancelledIds)) ?? new Set<string>()
+  const runs = listed.map((run) => (bySwitch.has(run.id) ? { ...run, cancelledBySwitch: true } : run))
   const domains = [...new Set(runs.flatMap((run) => (run.config?.targetDomain === undefined ? [] : [run.config.targetDomain])))]
   // Without names the rows still read correctly, by domain.
   const prospects = (domains.length === 0 ? null : await queue.prospectsByDomain(domains)) ?? new Map<string, { id: string; name: string }>()

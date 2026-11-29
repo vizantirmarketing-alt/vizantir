@@ -5,10 +5,12 @@
  * confirms a research request, one queued prospect run.
  *
  *   0. authorize (requireIntelUser in production; signed out never gets past it)
- *      then the owner's switches (policy.ts): with the assistant switched off
- *      nothing below runs. Once a command is known it passes the policy gate
- *      before anything is loaded, proposed or queued, and every gate decision
- *      is written to the audit line
+ *      then the owner's switches (policy.ts, from the environment and the
+ *      stored settings row): with the assistant switched off nothing below
+ *      runs. Once a command is known it passes the policy gate before anything
+ *      is loaded, proposed or queued, and every gate decision is audited (a
+ *      log line and an assistant_audit row). At the execute step the row must
+ *      be written before anything is queued; elsewhere it is best effort
  *   1. validate the request (length and shape), then the hourly cap
  *   2. interpret: one model call to one catalog command, or unsupported.
  *      Earlier turns sent by the page (history.ts) only help it read a
@@ -109,6 +111,8 @@ export const FAILURE_REASONS = [
   'target_unusable',
   'assistant_off',
   'actions_off',
+  'settings_unreadable',
+  'audit_unavailable',
   'policy_denied',
   'unexpected_error',
 ] as const satisfies readonly (string | AnswerFailure)[]
@@ -140,10 +144,14 @@ export type AssistantDeps = {
   now: () => Date
   /** One server-side line per failure. */
   log: (entry: AssistantLog) => void
-  /** The owner's switches, read on every request. */
-  switches: () => Switches
-  /** One line per policy decision and per completed write. */
-  audit: (entry: AuditEntry) => void
+  /** The owner's switches, read on every request: the environment and the stored row, combined (combineSwitches). */
+  switches: () => Switches | Promise<Switches>
+  /**
+   * One entry per policy decision and per completed write: a log line, and a
+   * durable row. Returns true only when the row was written. The execute step
+   * queues nothing unless it gets true.
+   */
+  audit: (entry: AuditEntry) => boolean | Promise<boolean>
 }
 
 /** A command waiting for the owner to pick a prospect: sent back with the pick, validated again. */
@@ -213,6 +221,9 @@ export const ASSISTANT_OFF = 'The assistant is switched off on this server, so n
 export const ACTIONS_OFF =
   'Queueing research from the assistant is switched off on this server, so nothing was queued. Read-only answers still work, and research can still be requested on Prospect Research.'
 export const POLICY_DENIED = 'That is not something the assistant is allowed to do, so nothing ran.'
+export const SETTINGS_UNREADABLE =
+  "The assistant's settings could not be read just now, so nothing was queued. Read-only answers still work, and research can still be requested on Prospect Research."
+export const AUDIT_UNAVAILABLE = 'The activity record could not be written just now, so nothing was queued. Try again shortly.'
 export const QUEUE_FAILED = 'The research request could not be queued just now, so nothing was queued. Try again shortly.'
 
 export function noMatchMessage(ref: string): string {
@@ -276,6 +287,10 @@ export function messageFor(reason: FailureReason): string {
       return ACTIONS_OFF
     case 'policy_denied':
       return POLICY_DENIED
+    case 'settings_unreadable':
+      return SETTINGS_UNREADABLE
+    case 'audit_unavailable':
+      return AUDIT_UNAVAILABLE
     case 'research_daily_limit':
     case 'research_duplicate':
       // Refusals are replies with their own message; this is never shown.
@@ -310,13 +325,13 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
   const request = requestSchema.safeParse(raw)
   if (!request.success) return fail('invalid_request')
   // The owner's switches, before the rate limit row, any model call or any read.
-  const switches = deps.switches()
+  const switches = await deps.switches()
   if (!switches.assistant) {
-    deps.audit({ actor: user.id, tool: 'none', actionClass: 'none', phase: request.data.kind === 'confirm' ? 'execute' : 'read', outcome: 'denied', reason: 'assistant_off' })
+    await record(deps, { actor: user.id, tool: 'none', actionClass: 'none', phase: request.data.kind === 'confirm' ? 'execute' : 'read', outcome: 'denied', reason: 'assistant_off' })
     return fail('assistant_off')
   }
   if (!(await deps.allow(user.id))) return fail('rate_limited')
-  const gate = (tool: string, phase: PolicyPhase): AssistantReply | null => gateCommand(deps, user.id, tool, phase, switches, fail)
+  const gate = (tool: string, phase: PolicyPhase): Promise<AssistantReply | null> => gateCommand(deps, user.id, tool, phase, switches, fail)
   if (request.data.kind === 'confirm') {
     try {
       return await confirmResearch(deps, user, request.data, fail, gate, (name, value) => {
@@ -355,7 +370,7 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     label = understoodAs(command)
 
     // The policy gate, before any lookup, load, proposal or model answer.
-    const denied = gate(command.command, TOOL_REGISTRY[command.command].effect === null ? 'read' : 'propose')
+    const denied = await gate(command.command, TOOL_REGISTRY[command.command].effect === null ? 'read' : 'propose')
     if (denied !== null) return denied
 
     if (command.command === 'current_time') {
@@ -468,30 +483,43 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
   }
 }
 
+/** One audit entry. True only when its durable row was written; a throw counts as not written. */
+async function record(deps: AssistantDeps, entry: AuditEntry): Promise<boolean> {
+  try {
+    return (await deps.audit(entry)) === true
+  } catch {
+    return false
+  }
+}
+
 /**
  * One command through the policy gate (policy.ts). Every decision is audited.
+ * An allowed execute step (the only one that writes) goes on only when its
+ * audit row was written; read and propose rows are best effort.
  * Returns the refusal to send back, or null when the command may go on.
  */
-function gateCommand(
+async function gateCommand(
   deps: AssistantDeps,
   actor: string,
   tool: string,
   phase: PolicyPhase,
   switches: Switches,
   fail: (reason: FailureReason) => AssistantReply,
-): AssistantReply | null {
+): Promise<AssistantReply | null> {
   const decision = decide(tool, phase, switches)
   if (decision.allowed) {
-    deps.audit({ actor, tool, actionClass: decision.policy.actionClass, phase, outcome: 'allowed' })
+    const written = await record(deps, { actor, tool, actionClass: decision.policy.actionClass, phase, outcome: 'allowed' })
+    if (phase === 'execute' && !written) return fail('audit_unavailable')
     return null
   }
-  deps.audit({ actor, tool, actionClass: 'none', phase, outcome: 'denied', reason: decision.reason })
+  await record(deps, { actor, tool, actionClass: 'none', phase, outcome: 'denied', reason: decision.reason })
   return fail(failureFor(decision.reason))
 }
 
 function failureFor(reason: DenyReason): FailureReason {
   if (reason === 'assistant_off') return 'assistant_off'
   if (reason === 'actions_off') return 'actions_off'
+  if (reason === 'settings_unreadable') return 'settings_unreadable'
   return 'policy_denied'
 }
 
@@ -543,7 +571,7 @@ async function confirmResearch(
   user: { id: string; email: string },
   data: { command: unknown; prospectId?: string; issuedAt: string; token: string },
   fail: (reason: FailureReason) => AssistantReply,
-  gate: (tool: string, phase: PolicyPhase) => AssistantReply | null,
+  gate: (tool: string, phase: PolicyPhase) => Promise<AssistantReply | null>,
   setCommand: (name: CommandName, label: string) => void,
 ): Promise<AssistantReply> {
   const parsed = commandSchema.safeParse(data.command)
@@ -557,7 +585,7 @@ async function confirmResearch(
 
   // The gate again at the only step that writes: a confirmation issued before
   // a switch was turned off queues nothing.
-  const denied = gate(command.command, 'execute')
+  const denied = await gate(command.command, 'execute')
   if (denied !== null) return denied
 
   let request: FindRequest | TargetRequest
@@ -582,7 +610,8 @@ async function confirmResearch(
   if ('domain' in request) {
     const queued = await deps.research.queueTargetedRun(request, user.email)
     if (queued === null) return fail('queue_error')
-    deps.audit({ actor: user.id, tool: 'research_prospect', actionClass: TOOL_REGISTRY.research_prospect.actionClass, phase: 'execute', outcome: 'queued', runId: queued.id })
+    // The run exists now; its row is best effort (the execute row above was required).
+    await record(deps, { actor: user.id, tool: 'research_prospect', actionClass: TOOL_REGISTRY.research_prospect.actionClass, phase: 'execute', outcome: 'queued', runId: queued.id })
     return {
       ok: true,
       kind: 'queued',
@@ -595,7 +624,7 @@ async function confirmResearch(
   }
   const queued = await deps.research.queueRun(request, user.email)
   if (queued === null) return fail('queue_error')
-  deps.audit({ actor: user.id, tool: 'find_prospects', actionClass: TOOL_REGISTRY.find_prospects.actionClass, phase: 'execute', outcome: 'queued', runId: queued.id })
+  await record(deps, { actor: user.id, tool: 'find_prospects', actionClass: TOOL_REGISTRY.find_prospects.actionClass, phase: 'execute', outcome: 'queued', runId: queued.id })
   return {
     ok: true,
     kind: 'queued',
