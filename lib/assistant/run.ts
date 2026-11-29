@@ -100,6 +100,7 @@ export const FAILURE_REASONS = [
   'answer_unsupported_absolute',
   'answer_wrong_time_of_day',
   'answer_unsupported_figure',
+  'answer_unsupported_ranking',
   'research_check_error',
   'research_daily_limit',
   'research_duplicate',
@@ -259,6 +260,7 @@ export function messageFor(reason: FailureReason): string {
     case 'answer_unsupported_absolute':
     case 'answer_wrong_time_of_day':
     case 'answer_unsupported_figure':
+    case 'answer_unsupported_ranking':
       return ANSWER_REFUSED
     case 'research_check_error':
       return RESEARCH_CHECK_FAILED

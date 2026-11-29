@@ -13,7 +13,7 @@ import type { LeadListRow } from '@/lib/intel/lead-params'
 import type { ProspectDetail, ProspectEvidenceRow } from '@/lib/prospects/load'
 import { scoreProspect, type FactorRatings } from '@/lib/prospects/rubric'
 
-import { ANSWER_CONVERSATION_RULES, ANSWER_LENGTHS, ANSWER_MAX_WORDS, ANSWER_SYSTEM_PROMPT, escapeRawControls, validateAnswer, writesLink } from './answer'
+import { ANSWER_CONVERSATION_RULES, ANSWER_LENGTHS, ANSWER_MAX_WORDS, ANSWER_SYSTEM_PROMPT, escapeRawControls, rankingPhrases, validateAnswer, writesLink } from './answer'
 import { ASSISTANT_MAX_PER_HOUR, ASSISTANT_RATE_LIMIT_KEY, COMMANDS, INSTRUCTION_MAX, UNSUPPORTED_MESSAGE } from './catalog'
 import { CONTEXT_MAX_CHARS, FINDINGS_NOTE, OUTSIDE_TEXT_NOTE, laTime, localizeInstants, type AssistantSources, type InquiryRow, type InquiryStatusRead, type StoredBriefingRead } from './context'
 import { ANSWER_HISTORY_REPLY_CHARS, HISTORY_ASKED_MAX, HISTORY_MAX_TURNS, HISTORY_REPLY_MAX, historyFrom, historySchema, type HistoryTurn } from './history'
@@ -1857,5 +1857,57 @@ describe('rating direction and point figures, supplied and checked in code', () 
     const t = deps([{ command: 'summarize_briefing', params: {} }, { answer: text }])
     assert.equal(answered(await handleAssistantRequest(t.deps, ask('Summarize the briefing'))).answer, text)
     assert.equal(t.calls.length, 2)
+  })
+})
+
+describe('briefing summary: facts in the body, a judgment only in a marked Suggestion', () => {
+  const SUMMARIZE = { command: 'summarize_briefing', params: {} }
+  const summarize = async (answers: object[]) => {
+    const t = deps([SUMMARIZE, ...answers])
+    return { t, reply: await handleAssistantRequest(t.deps, ask('Summarize the briefing')) }
+  }
+
+  it('the task and rules ask for no ranking, with an optional final Suggestion paragraph', async () => {
+    const { t } = await summarize([ANSWER])
+    assert.doesNotMatch(JSON.parse(t.calls[1]!.user).task, /most needs attention/)
+    assert.match(t.calls[1]!.system, /The briefing records items; it does not rank them/)
+    assert.match(t.calls[1]!.system, /begins exactly "Suggestion:"/)
+  })
+
+  it('a ranking phrase in the body is refused, retried with the reason, and the corrected answer shown', async () => {
+    const ranked = { answer: 'Outreach is the most time-sensitive item. One inquiry is still marked New; a response today would be timely.' }
+    const fixed = { answer: 'One inquiry is still marked New. Two outreach drafts need review.\n\nSuggestion: start with the inquiry marked New, since it was received 2 days ago.' }
+    const { t, reply } = await summarize([ranked, fixed])
+    assert.equal(answered(reply).answer, fixed.answer)
+    assert.equal(t.calls.length, 3)
+    assert.match(t.calls[2]!.system, /ranked items outside the Suggestion paragraph: "most time-sensitive", "timely"/)
+  })
+
+  it('the same phrase inside the Suggestion paragraph passes; so does an answer with no Suggestion', async () => {
+    const suggested = 'One inquiry is still marked New.\n\nSuggestion: the inquiry looks the most time-sensitive item, since it is 2 days old.'
+    assert.deepEqual(rankingPhrases(suggested), [])
+    assert.deepEqual(rankingPhrases('One inquiry is still marked New. Two drafts need review. The highest priority new prospect scores 72.'), [])
+    const { reply } = await summarize([{ answer: suggested }])
+    assert.equal(answered(reply).answer, suggested)
+  })
+
+  it('"Suggestion:" only counts at the start of a line; inline, the ranking before it is still refused', () => {
+    assert.deepEqual(rankingPhrases('The inquiry is top priority. Suggestion: reply.'), ['top priority'])
+    assert.deepEqual(rankingPhrases('Overdue? No. Suggestion: none.\nSuggestion: the most urgent thing is the inquiry.'), ['Overdue'])
+  })
+
+  it('two ranked answers fail with the new reason and the usual refusal message', async () => {
+    const ranked = { answer: 'The most pressing item is an open inquiry.' }
+    const { reply } = await summarize([ranked, ranked])
+    assert.deepEqual([reply.ok, reply.ok ? null : reply.error], [false, ANSWER_REFUSED])
+    assert.ok(FAILURE_REASONS.includes('answer_unsupported_ranking'))
+  })
+
+  it('other commands are unaffected', async () => {
+    const text = 'The most urgent open inquiry is the newest one, 2 days old.'
+    const t = deps([{ command: 'review_inquiries', params: {} }, { answer: text }])
+    assert.equal(answered(await handleAssistantRequest(t.deps, ask('Which inquiries first?'))).answer, text)
+    assert.equal(t.calls.length, 2)
+    assert.doesNotMatch(t.calls[1]!.system, /Rules for the briefing summary/)
   })
 })

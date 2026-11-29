@@ -174,6 +174,29 @@ factors site problems earn points.
 
 Assistant tests after this fix: 120 passed, 0 failed (7 new).
 
+## Fix, implemented: briefing summary separates facts from a suggestion
+
+Found in the owner's browser check: two summaries of the same stored briefing
+put different items first ("Outreach is the most time-sensitive item", then
+"The most pressing item is an open inquiry"). The task asked for "what most
+needs attention", but nothing in the briefing ranks urgency, so the model
+made up a ranking and stated it as fact.
+
+- The `summarize_briefing` task now asks for what the briefing records,
+  without ranking. `BRIEFING_ANSWER_RULES` allow one final paragraph, on its
+  own line, beginning exactly "Suggestion:", for the assistant's own view of
+  what to look at first. It must cite only facts in the data.
+- Enforced in `validateAnswer` for `summarize_briefing` only
+  (`rankingPhrases` in `answer.ts`): before the Suggestion paragraph,
+  "most pressing / urgent / time-sensitive / important / critical", "top /
+  first / biggest priority", "urgent(ly)", "time-sensitive", "timely" and
+  "overdue" are refused, retried once with the phrases named, then fail as
+  `answer_unsupported_ranking`. "highest priority" is allowed: the briefing
+  lists prospects by priority score.
+- `lib/briefing/` and stored briefings are unchanged.
+
+Assistant tests after this fix: 126 passed, 0 failed (6 new).
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a
