@@ -190,16 +190,25 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
 - Phase 1, Prospect Research: live. `/intel/prospects`, `lib/prospects/`.
 - Phase 2, scheduled research and daily briefing: live. `/intel/briefing`,
   `lib/briefing/`, run by the daily `/api/cron/briefing` (`vercel.json`).
-- Phase 3, command center at `/intel/ai`: live. `lib/assistant/`. All seven
-  commands run: five read-only answers (briefing summary, score explanation,
-  prospect comparison, inquiry review, findings summary) and two that queue a
-  research run after the owner confirms (find new prospects, research a saved
-  prospect again, a targeted run). Not built: starting the runner on demand,
-  saved conversation history. Scope is in `docs/intel/PLAN.md` section 8.
+- Phase 3, command center at `/intel/ai`: live. `lib/assistant/`. Eleven
+  commands (`lib/assistant/catalog.ts`): seven read-only answers written by
+  the model from data loaded in code (briefing summary, score explanation,
+  prospect comparison, inquiry review, findings summary, outreach status, top
+  prospects), two read-only replies written in code (current time, research
+  request status), and two that queue a research run after the owner
+  confirms (find new prospects; research a saved prospect again, including a
+  targeted run). Not built: starting the runner on demand, saved
+  conversation history. Scope is in `docs/intel/PLAN.md` section 8.
 - Assistant expansion: in progress. Current state, verified results and the
   next step are in `docs/ai/JARVIS_PROGRESS.md`. Every command passes the
   policy gate in `lib/assistant/policy.ts` (deny by default, two owner
-  switches, one audit line per decision). The page sends recent turns for
+  switches from the environment and the stored row, audited per decision).
+  Below the conversation, Controls turns the assistant and its research
+  requests off or on, and Activity shows the audit record. Both use migration
+  `0037` (`assistant_settings`, append-only `assistant_audit`,
+  `set_assistant_switch`). Model-written answers state only what the data
+  records; any judgment goes in one final paragraph beginning "Suggestion:",
+  checked in code (`lib/assistant/answer.ts`). The page sends recent turns for
   follow-ups (`lib/assistant/history.ts`); they are untrusted text and grant
   nothing.
 

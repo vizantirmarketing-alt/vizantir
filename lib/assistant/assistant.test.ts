@@ -13,7 +13,7 @@ import type { LeadListRow } from '@/lib/intel/lead-params'
 import type { ProspectDetail, ProspectEvidenceRow } from '@/lib/prospects/load'
 import { scoreProspect, type FactorRatings } from '@/lib/prospects/rubric'
 
-import { ANSWER_CONVERSATION_RULES, ANSWER_LENGTHS, ANSWER_MAX_WORDS, ANSWER_SYSTEM_PROMPT, FACTS_COMMANDS, escapeRawControls, rankingPhrases, validateAnswer, writesLink } from './answer'
+import { ANSWER_CONVERSATION_RULES, ANSWER_LENGTHS, ANSWER_MAX_WORDS, ANSWER_SYSTEM_PROMPT, FACTS_COMMANDS, escapeRawControls, rankingPhrases, rawFieldNames, validateAnswer, writesLink } from './answer'
 import { ASSISTANT_MAX_PER_HOUR, ASSISTANT_RATE_LIMIT_KEY, COMMANDS, EXAMPLES, INSTRUCTION_MAX, TOP_PROSPECTS_MAX, UNSUPPORTED_MESSAGE } from './catalog'
 import { CONTEXT_MAX_CHARS, FINDINGS_NOTE, OUTREACH_LINK, OUTSIDE_TEXT_NOTE, laTime, localizeInstants, type AssistantSources, type InquiryRow, type InquiryStatusRead, type StoredBriefingRead } from './context'
 import { ANSWER_HISTORY_REPLY_CHARS, HISTORY_ASKED_MAX, HISTORY_MAX_TURNS, HISTORY_REPLY_MAX, historyFrom, historySchema, type HistoryTurn } from './history'
@@ -75,6 +75,7 @@ import {
   type ResearchRunRecord,
   type TargetRequest,
 } from './research'
+import { FINDING_NO_LONGER_OPEN, INQUIRY_DELETED, PROSPECT_REMOVED, notCheckedStatement } from './since-briefing'
 
 const HALCYON = '0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a'
 const BLOOM_LAW = '0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b'
@@ -192,7 +193,7 @@ const BRIEFING: StoredBriefingRead = {
   content: { ...assembleBriefingContent(fixtureInputs(), { now: FIXTURE_NOW, windows: FIXTURE_WINDOWS }), outreach: OUTREACH },
 }
 
-type Counts = { briefing: number; detail: number; search: number; inquiries: number; findings: number; outreach: number; top: number }
+type Counts = { briefing: number; detail: number; search: number; inquiries: number; findings: number; outreach: number; top: number; count: number; inquiryIds: number; prospectIds: number }
 
 /* Raw outreach reads, as the Outreach page's loaders return them, with personal data planted: none of it may reach the model. */
 const PII = ['jane@acme.example', 'bob@bravo.example', 'hello@delta.example', 'fox@foxtrot.example', '702-555-0101', '702-555-0199', 'Jane Contact', 'SECRET SUBJECT', 'SECRET BODY', 'SECRET FOOTER', 'mailbox refused']
@@ -266,7 +267,7 @@ const OUTREACH_INPUTS: Omit<OutreachInputs, 'now'> = {
 }
 
 function memorySources(overrides: Partial<AssistantSources> = {}): { sources: AssistantSources; counts: Counts } {
-  const counts: Counts = { briefing: 0, detail: 0, search: 0, inquiries: 0, findings: 0, outreach: 0, top: 0 }
+  const counts: Counts = { briefing: 0, detail: 0, search: 0, inquiries: 0, findings: 0, outreach: 0, top: 0, count: 0, inquiryIds: 0, prospectIds: 0 }
   const candidates: ProspectCandidate[] = Object.values(PROSPECTS).map(({ prospect: p }) => ({ id: p.id, name: p.name, domain: p.domain, market: p.market, industry: p.industry }))
   const sources: AssistantSources = {
     async latestBriefing() {
@@ -303,6 +304,19 @@ function memorySources(overrides: Partial<AssistantSources> = {}): { sources: As
         .filter((p) => p.reviewStatus === review)
         .sort((a, b) => b.fitScore - a.fitScore)
       return { total: rows.length + (review === 'unreviewed' ? 9 : 0), rows: rows.slice(0, limit) }
+    },
+    async prospectCount(review) {
+      counts.count++
+      return Object.values(PROSPECTS).filter(({ prospect: p }) => p.reviewStatus === review).length + (review === 'unreviewed' ? 9 : 0)
+    },
+    async inquiryStatuses(ids) {
+      counts.inquiryIds++
+      const stored = new Map(INQUIRIES.flatMap((read) => read.rows).map((row) => [row.id, row.status as string]))
+      return new Map(ids.flatMap((id) => (stored.has(id) ? [[id, stored.get(id)!] as const] : [])))
+    },
+    async prospectStatuses(ids) {
+      counts.prospectIds++
+      return new Map(ids.flatMap((id) => (PROSPECTS[id] ? [[id, PROSPECTS[id]!.prospect.reviewStatus as string] as const] : [])))
     },
     ...overrides,
   }
@@ -893,10 +907,10 @@ describe('labelled data', () => {
     answered(await handleAssistantRequest(t.deps, ask('Summarize the latest briefing')))
     const outreach = (data(t.calls[1]!).briefing as { outreach: Record<string, { count: number; meaning: string }> }).outreach
     assert.deepEqual(
-      Object.fromEntries(Object.entries(outreach).filter(([key]) => key !== 'note').map(([key, value]) => [key, value.count])),
+      Object.fromEntries(Object.entries(outreach).filter(([key]) => key !== 'note' && key !== 'liveCheck').map(([key, value]) => [key, value.count])),
       { draftsNeedingReview: 2, approvedEmailsNotSent: 1, leadsToCall: 1, acceptedLeadsWaitingForEmail: 3, emailsSentYesterday: 4 },
     )
-    for (const [key, value] of Object.entries(outreach)) if (key !== 'note') assert.ok(value.meaning.length > 0, key)
+    for (const [key, value] of Object.entries(outreach)) if (key !== 'note' && key !== 'liveCheck') assert.ok(value.meaning.length > 0, key)
     assert.match(outreach.leadsToCall!.meaning, /^Accepted leads with no email address, reachable by phone\. Nothing is scheduled/)
     assert.match(outreach.draftsNeedingReview!.meaning, /drafts waiting for the owner to review/)
     assert.match(ANSWER_SYSTEM_PROMPT, /Use the names given for each number and value\. Do not rename a count, merge two counts, or add qualifiers that are not in the data, for example "scheduled", "urgent", "overdue"/)
@@ -911,7 +925,8 @@ describe('labelled data', () => {
 
     // The briefing's stored findings, as the owner saw them ("opportunity, medium, new").
     const medium = { ...BRIEFING.content, findings: { openCount: 1, items: [{ findingKey: 'k', title: 'Buried demand', category: 'opportunity', confidence: 'medium', status: 'new' }] } }
-    const b = deps([{ command: 'summarize_briefing', params: {} }, ANSWER], {}, { latestBriefing: async () => ({ ok: true, briefing: { ...BRIEFING, content: medium } }) })
+    // Still open in the live feed, so it stays listed.
+    const b = deps([{ command: 'summarize_briefing', params: {} }, ANSWER], {}, { latestBriefing: async () => ({ ok: true, briefing: { ...BRIEFING, content: medium } }), findings: async () => [finding('k', 'Buried demand')] })
     answered(await handleAssistantRequest(b.deps, ask('Summarize the latest briefing')))
     const listed = (data(b.calls[1]!).briefing as { findings: { listed: Record<string, unknown>[] } }).findings.listed
     assert.deepEqual(listed[0], { findingKey: 'k', title: 'Buried demand', category: 'Opportunity', confidence: 'Medium confidence', status: 'New' })
@@ -2312,6 +2327,247 @@ describe('turning research requests off cancels waiting assistant runs', () => {
   })
 })
 
+/* ---------- J4: the briefing checked against live state ---------- */
+
+describe('summarize_briefing: the morning briefing checked against live state in code', () => {
+  const SUMMARIZE = { command: 'summarize_briefing', params: {} }
+  const ID = { a: '33333333-3333-4333-8333-333333333333', b: '35353535-3535-4353-8353-353535353535', c: '36363636-3636-4363-8363-363636363636', d: '37373737-3737-4373-8373-373737373737', e: '38383838-3838-4383-8383-383838383838' }
+  const TOP = '22222222-2222-4222-8222-222222222222'
+  const MESA = '12121212-1212-4121-8121-121212121212'
+  const STORED_KEYS = BRIEFING.content.findings.items.map((item) => item.findingKey)
+
+  const named = (name: string) => [...BRIEFING.content.topUnreviewed, ...BRIEFING.content.newProspects].find((p) => p.name === name)!.id
+  const HARBOR = named('Fictional Harbor Legal Group')
+  const NULL_SCORE = named('Fictional Null Score Partners')
+  const statuses = (entries: Record<string, string>) => async (ids: readonly string[]) => new Map(ids.flatMap((id) => (entries[id] === undefined ? [] : [[id, entries[id]!] as const])))
+
+  /**
+   * A live world after the briefing: inquiry a was deleted, c moved to Reviewing, Harbor was accepted and
+   * Null Score removed; the other named records are as the briefing recorded them, and so are findings and outreach.
+   */
+  const LIVE: Partial<AssistantSources> = {
+    inquiryStatuses: statuses({ [ID.b]: 'new', [ID.c]: 'reviewing', [ID.d]: 'new', [ID.e]: 'new' }),
+    prospectStatuses: statuses({ [TOP]: 'unreviewed', [MESA]: 'unreviewed', [HARBOR]: 'accepted' }),
+    prospectCount: async () => 2,
+    openInquiries: async () => [
+      { status: 'new', total: 3, rows: [leadRow(ID.b, 'new', 'Fictional Two', '2026-11-08T18:00:00.000Z'), leadRow(ID.d, 'new', 'Fictional Four', '2026-10-30T18:00:00.000Z'), leadRow(ID.e, 'new', 'Fictional Five', '2026-10-20T18:00:00.000Z')] },
+      { status: 'reviewing', total: 1, rows: [leadRow(ID.c, 'reviewing', 'Fictional Three', '2026-11-05T18:00:00.000Z')] },
+      { status: 'contacted', total: 0, rows: [] },
+      { status: 'discovery_scheduled', total: 0, rows: [] },
+      { status: 'proposal_sent', total: 0, rows: [] },
+    ],
+    findings: async () => [...STORED_KEYS.map((key) => finding(key, key)), finding('extra-1', 'Extra one'), finding('extra-2', 'Extra two')],
+    outreach: async (now) => ({ ...outreachStatusFrom({ ...OUTREACH_INPUTS, now }), counts: { ...OUTREACH } }),
+  }
+  type Sent = {
+    briefingDay: { isToday: boolean; statement: string }
+    sinceBriefing: {
+      sections: Record<string, { checked: boolean; changed?: boolean; figures?: { name: string; atBriefing: number | null; now: number; changed: boolean }[]; statement: string }>
+      changedSinceBriefing: { listed: { kind: string; name: string; inBriefingAs: string; now: string }[] }
+      notConfirmed: { listed: { kind: string; name: string }[] }
+    }
+    briefing: {
+      inquiries: { liveCheck: string; recent: { listedCount: number; listed: { id: string }[] } }
+      unreviewedProspects: { listed: { id: string }[] }
+      newProspects: { listed: { id: string }[] }
+      findings: { liveCheck: string; listed: { findingKey: string }[] }
+    }
+  }
+  const summarize = async (sources: Partial<AssistantSources> = LIVE, overrides: Partial<AssistantDeps> = {}) => {
+    const t = deps([SUMMARIZE, ANSWER], overrides, sources)
+    const reply = answered(await handleAssistantRequest(t.deps, ask('What needs my attention today?')))
+    return { t, reply, sent: data(t.calls[1]!) as unknown as Sent }
+  }
+
+  it('an inquiry gone from the live list is not in the waiting list sent to the model, and is listed as changed', async () => {
+    const { sent } = await summarize()
+    assert.deepEqual(sent.briefing.inquiries.recent.listed.map((row) => row.id), [ID.b, ID.d, ID.e])
+    assert.equal(sent.briefing.inquiries.recent.listedCount, 3)
+    assert.equal(sent.briefing.inquiries.liveCheck.startsWith('Checked live'), true)
+    const inquiries = sent.sinceBriefing.changedSinceBriefing.listed.filter((row) => row.kind === 'Inquiry')
+    assert.deepEqual(inquiries, [
+      { kind: 'Inquiry', name: 'Inquiry from Fictional Canyon Ridge Realty', inBriefingAs: 'Marked New', now: INQUIRY_DELETED },
+      { kind: 'Inquiry', name: 'Inquiry from Fictional Three', inBriefingAs: 'Marked New', now: 'Now marked Reviewing' },
+    ])
+    const user = JSON.stringify(sent.briefing)
+    assert.equal(user.includes(ID.a), false, 'the gone inquiry is nowhere in the briefing lists')
+  })
+
+  it('a changed count carries the briefing figure and the live figure', async () => {
+    const { sent } = await summarize()
+    const inquiries = sent.sinceBriefing.sections.inquiries!
+    assert.deepEqual([inquiries.checked, inquiries.changed], [true, true])
+    assert.deepEqual(inquiries.figures, [{ name: 'Inquiries marked New', meaning: 'Contact form inquiries with status New, any age.', atBriefing: 8, now: 3, changed: true }])
+    assert.equal(inquiries.statement, 'Inquiries: changed since the briefing. Inquiries marked New: 8 at the briefing, 3 now. 2 records the briefing named have changed since.')
+    const prospects = sent.sinceBriefing.sections.prospects!
+    // The fixture briefing predates list totals, so it recorded no unreviewed total: said so, never guessed.
+    assert.match(prospects.statement, /^Prospects: changed since the briefing\. Unreviewed prospects: not recorded in the briefing, 2 now\./)
+    assert.deepEqual(sent.briefing.unreviewedProspects.listed.map((p) => p.id), [TOP])
+    assert.deepEqual(sent.briefing.newProspects.listed.map((p) => p.id), [MESA])
+    assert.deepEqual(
+      sent.sinceBriefing.changedSinceBriefing.listed.filter((row) => row.kind === 'Prospect').map((row) => [row.name, row.now]),
+      [['Fictional Harbor Legal Group', 'Now Accepted'], ['Fictional Null Score Partners', PROSPECT_REMOVED]],
+    )
+  })
+
+  it('unchanged sections say so, with both figures equal', async () => {
+    const { sent } = await summarize()
+    const { outreach, findings } = sent.sinceBriefing.sections
+    assert.deepEqual([outreach!.checked, outreach!.changed, findings!.checked, findings!.changed], [true, false, true, false])
+    assert.match(outreach!.statement, /^Outreach: no change since the briefing\. Drafts needing review: 2 at the briefing, 2 now\./)
+    assert.equal(findings!.statement, 'Findings: no change since the briefing. Open findings: 7 at the briefing, 7 now.')
+    assert.deepEqual(sent.briefing.findings.listed.map((item) => item.findingKey), STORED_KEYS)
+  })
+
+  it('a finding completed or moved on since the briefing leaves the list', async () => {
+    const moved = { ...finding(STORED_KEYS[1]!, 'x'), status: 'seen' } as DecisionFeedItem
+    const { sent } = await summarize({ ...LIVE, findings: async () => [finding(STORED_KEYS[0]!, 'x'), moved] })
+    assert.deepEqual(sent.briefing.findings.listed.map((item) => item.findingKey), [STORED_KEYS[0]])
+    const changed = sent.sinceBriefing.changedSinceBriefing.listed.filter((row) => row.kind === 'Finding')
+    assert.deepEqual(changed.map((row) => row.now), ['Now Seen', FINDING_NO_LONGER_OPEN, FINDING_NO_LONGER_OPEN, FINDING_NO_LONGER_OPEN])
+    assert.match(sent.sinceBriefing.sections.findings!.statement, /Open findings: 7 at the briefing, 2 now\./)
+  })
+
+  it('regression: a named prospect outside the first page of unreviewed is confirmed by id, not reported as unconfirmed', async () => {
+    // Hiltz Commercial Group: saved by the morning run with a low priority, so it is not on page 1 of 25 by priority.
+    const lookedUp: string[][] = []
+    const firstPage = async () => ({ total: 40, rows: [prospect(TOP, 'Fictional Desert Bloom Dental', 'desertbloomdental.example')] })
+    const { sent, t } = await summarize({
+      ...LIVE,
+      topProspects: firstPage,
+      prospectCount: async () => 40,
+      prospectStatuses: async (ids) => {
+        lookedUp.push([...ids])
+        return statuses({ [TOP]: 'unreviewed', [MESA]: 'unreviewed', [HARBOR]: 'unreviewed', [NULL_SCORE]: 'unreviewed' })(ids)
+      },
+    })
+    assert.equal(lookedUp.length, 1, 'one lookup')
+    assert.deepEqual(new Set(lookedUp[0]), new Set([TOP, MESA, HARBOR, NULL_SCORE]), 'exactly the ids the briefing names')
+    assert.equal(t.counts.top, 0, 'no page of the list is read for the check')
+    assert.ok(sent.briefing.newProspects.listed.some((p) => p.id === MESA), 'the low-priority new prospect is still listed as waiting')
+    assert.deepEqual(sent.sinceBriefing.notConfirmed.listed, [])
+    assert.equal(sent.sinceBriefing.changedSinceBriefing.listed.some((row) => row.kind === 'Prospect'), false)
+    assert.match(sent.sinceBriefing.sections.prospects!.statement, /Unreviewed prospects: not recorded in the briefing, 40 now\./)
+  })
+
+  it('a prospect accepted since the briefing is reported as no longer unreviewed, with its review status now', async () => {
+    const { sent } = await summarize({ ...LIVE, prospectStatuses: statuses({ [TOP]: 'unreviewed', [MESA]: 'accepted', [HARBOR]: 'unreviewed', [NULL_SCORE]: 'unreviewed' }) })
+    assert.equal(sent.briefing.newProspects.listed.some((p) => p.id === MESA), false)
+    assert.equal(sent.briefing.unreviewedProspects.listed.some((p) => p.id === MESA), false)
+    assert.deepEqual(
+      sent.sinceBriefing.changedSinceBriefing.listed.filter((row) => row.kind === 'Prospect'),
+      [{ kind: 'Prospect', name: 'Fictional Mesa Dental', inBriefingAs: BRIEFING.content.topUnreviewed.some((p) => p.id === MESA) ? 'Listed as unreviewed' : 'New prospect, unreviewed', now: 'Now Accepted' }],
+    )
+  })
+
+  it('an inquiry past the first page of its status is looked up by id too, and one marked Spam says so', async () => {
+    // Page 1 of New holds none of the briefing's inquiries; the lookup by id still finds each one.
+    const { sent } = await summarize({
+      ...LIVE,
+      openInquiries: async () => [{ status: 'new', total: 60, rows: [] }],
+      inquiryStatuses: statuses({ [ID.a]: 'spam', [ID.b]: 'new', [ID.c]: 'new', [ID.d]: 'new', [ID.e]: 'new' }),
+    })
+    assert.deepEqual(sent.briefing.inquiries.recent.listed.map((row) => row.id), [ID.b, ID.c, ID.d, ID.e])
+    assert.deepEqual(sent.sinceBriefing.changedSinceBriefing.listed.filter((row) => row.kind === 'Inquiry').map((row) => row.now), ['Now marked Spam'])
+    assert.deepEqual(sent.sinceBriefing.notConfirmed.listed, [])
+  })
+
+  it('"not confirmed" is kept for a status the lookup could not read, never presented as waiting', async () => {
+    const { sent } = await summarize({ ...LIVE, prospectStatuses: statuses({ [TOP]: 'unreviewed', [MESA]: 'something_new', [HARBOR]: 'unreviewed', [NULL_SCORE]: 'unreviewed' }) })
+    assert.deepEqual(sent.sinceBriefing.notConfirmed.listed.map((row) => row.name), ['Fictional Mesa Dental'])
+    assert.equal(sent.briefing.newProspects.listed.some((p) => p.id === MESA), false)
+  })
+
+  it('a failed id lookup marks its section not checked and still answers', async () => {
+    const { reply, sent } = await summarize({
+      ...LIVE,
+      prospectStatuses: async () => null,
+      inquiryStatuses: async () => {
+        throw new Error('lookup failed')
+      },
+    })
+    assert.equal(reply.answer, ANSWER.answer)
+    const { prospects, inquiries, findings } = sent.sinceBriefing.sections
+    assert.deepEqual([prospects!.checked, inquiries!.checked, findings!.checked], [false, false, true])
+    assert.equal(prospects!.statement, notCheckedStatement('prospects', 'Nov 10, 2026, 8:00 AM PST'))
+    assert.deepEqual(sent.sinceBriefing.notConfirmed.listed, [], 'a failed read is "not checked", not a list of unconfirmed records')
+    assert.ok(sent.briefing.newProspects.listed.length > 0, 'the lists are kept, as of the briefing only')
+  })
+
+  it('a failed live read marks that section not checked, keeps its lists as of the briefing only, and still answers', async () => {
+    const { reply, sent, t } = await summarize({
+      ...LIVE,
+      findings: async () => null,
+      openInquiries: async () => {
+        throw new Error('leads read failed')
+      },
+    })
+    assert.equal(reply.answer, ANSWER.answer)
+    const { inquiries, findings, outreach } = sent.sinceBriefing.sections
+    assert.deepEqual([inquiries!.checked, findings!.checked, outreach!.checked], [false, false, true])
+    assert.equal(findings!.statement, notCheckedStatement('findings', 'Nov 10, 2026, 8:00 AM PST'))
+    assert.equal(findings!.statement, 'Findings: the live state could not be checked just now. Its figures are as of the briefing (Nov 10, 2026, 8:00 AM PST) only.')
+    assert.equal('figures' in findings!, false, 'no live figure is made up for an unchecked section')
+    assert.equal(sent.briefing.findings.listed.length, 5)
+    assert.equal(sent.briefing.findings.liveCheck, 'As of the briefing only: the live state of this section could not be checked.')
+    assert.equal(sent.briefing.inquiries.recent.listed.length, 5)
+    assert.equal(sent.sinceBriefing.changedSinceBriefing.listed.some((row) => row.kind === 'Inquiry' || row.kind === 'Finding'), false)
+    assert.match(t.calls[1]!.system, /For a section whose checked is false, say that its live state could not be checked/)
+  })
+
+  it('a briefing from an earlier day is flagged in code; today\'s is not', async () => {
+    const today = await summarize()
+    assert.deepEqual(today.sent.briefingDay, { isToday: true, statement: "This is today's briefing, generated at Nov 10, 2026, 8:00 AM PST." })
+    const evening = await summarize(LIVE, { now: () => new Date('2026-11-12T04:17:00.000Z') })
+    assert.deepEqual(evening.sent.briefingDay, {
+      isToday: false,
+      statement: 'This briefing is from Tuesday, November 10, 2026, not today. No briefing has been generated today (Wednesday, November 11, 2026).',
+    })
+    const early = await summarize(LIVE, { now: () => new Date('2026-11-12T13:00:00.000Z') })
+    assert.match(early.sent.briefingDay.statement, /No briefing has been generated today \(Thursday, November 12, 2026\)\. Today's briefing is generated at 7:00 AM Los Angeles time\.$/)
+    assert.match(evening.t.calls[1]!.system, /When briefingDay\.isToday is false, say plainly/)
+  })
+
+  it('the rules say live figures are current and nothing is waiting unless the live data lists it, beside the facts rule', async () => {
+    const { t } = await summarize()
+    assert.match(t.calls[1]!.system, /"sinceBriefing" was read live when this instruction was given and is the current state/)
+    assert.match(t.calls[1]!.system, /Never present a record from changedSinceBriefing or notConfirmed as waiting/)
+    assert.match(t.calls[1]!.system, /Rules for facts and suggestions/)
+    assert.match(JSON.parse(t.calls[1]!.user).task, /against the live state in sinceBriefing/)
+  })
+
+  it('nothing but reads happens: one read per section, no write, no research queued, no prospect lookups', async () => {
+    const { t } = await summarize({})
+    assert.deepEqual(t.counts, { briefing: 1, detail: 0, search: 0, inquiries: 1, findings: 1, outreach: 1, top: 0, count: 1, inquiryIds: 1, prospectIds: 1 })
+    assert.deepEqual([t.research.inserts.length, t.research.targetedInserts.length], [0, 0])
+    assert.deepEqual(t.audits.map((entry) => `${entry.tool}:${entry.phase}:${entry.outcome}`), ['summarize_briefing:read:allowed'])
+  })
+
+  it('with no stored briefing, no live read is made', async () => {
+    const t = deps([SUMMARIZE], {}, { latestBriefing: async () => ({ ok: true, briefing: null }) })
+    const reply = await handleAssistantRequest(t.deps, ask('What needs my attention today?'))
+    assert.ok(reply.ok && reply.kind === 'reply' && reply.message === NO_BRIEFING)
+    assert.deepEqual(t.counts, { briefing: 0, detail: 0, search: 0, inquiries: 0, findings: 0, outreach: 0, top: 0, count: 0, inquiryIds: 0, prospectIds: 0 })
+  })
+
+  it('the other commands are unaffected: one read of their own source, no live briefing rules, no sinceBriefing', async () => {
+    const cases: [object, keyof Counts][] = [
+      [{ command: 'review_inquiries', params: {} }, 'inquiries'],
+      [{ command: 'outreach_status', params: {} }, 'outreach'],
+      [{ command: 'top_prospects', params: {} }, 'top'],
+      [{ command: 'summarize_findings', params: {} }, 'findings'],
+    ]
+    for (const [interpretation, source] of cases) {
+      const t = deps([interpretation, ANSWER])
+      answered(await handleAssistantRequest(t.deps, ask('Go')))
+      assert.equal(t.counts[source], 1, source)
+      assert.equal(Object.values(t.counts).reduce((a, b) => a + b, 0), 1, source)
+      assert.doesNotMatch(t.calls[1]!.system, /Rules for the briefing and the live state/)
+      assert.equal('sinceBriefing' in data(t.calls[1]!), false)
+    }
+  })
+})
+
 /* ---------- Slice 3: research_status, outreach_status, top_prospects ---------- */
 
 describe('research_status: answered in code from the stored runs', () => {
@@ -2620,5 +2876,86 @@ describe('slice 3 commands under the policy gate', () => {
     assert.deepEqual(COMMANDS.slice(0, 8), ['summarize_briefing', 'explain_score', 'compare_prospects', 'review_inquiries', 'summarize_findings', 'find_prospects', 'research_prospect', 'current_time'])
     assert.ok(EXAMPLES.some((example) => example.text === 'How is my outreach going?'))
     assert.match(UNSUPPORTED_MESSAGE, /summarize outreach counts and what is waiting, list the highest priority prospects/)
+  })
+})
+
+/* ---------- Data key names in answers ---------- */
+
+describe('data key names are written as plain words, checked in code for every model-written answer', () => {
+  const DATA = JSON.stringify({ prospects: { listed: [{ name: 'Fictional Halcyon Dental', priorityScore: 90, fitScore: 100, research_confidence: 'High' }] } })
+
+  it('"priorityScore 90" is refused with the token named; "priority score 90" passes', () => {
+    const bad = validateAnswer(JSON.stringify({ answer: 'Fictional Halcyon Dental has priorityScore 90 and a fitScore of 100.' }), DATA)
+    assert.ok(!bad.ok && bad.problem === 'raw_field_name')
+    assert.deepEqual(bad.fieldNames, ['priorityScore', 'fitScore'])
+    assert.ok(validateAnswer(JSON.stringify({ answer: 'Fictional Halcyon Dental has a priority score of 90 and a fit score of 100.' }), DATA).ok)
+  })
+
+  it('the key set comes from the data sent: other spellings of a key are caught, identifiers that are not keys are not', () => {
+    assert.deepEqual(rawFieldNames('Its PriorityScore is 90, priority_score 90, researchConfidence High.', DATA), ['PriorityScore', 'priority_score', 'researchConfidence'])
+    assert.deepEqual(rawFieldNames('Its opportunityScore is 50.', DATA), [], 'not a key in this data')
+    assert.deepEqual(rawFieldNames('Its priorityScore is 90.', JSON.stringify({ rows: [{ priority: 90 }] })), [], 'nothing hard-coded')
+    assert.deepEqual(rawFieldNames('The total is 4 and the status is New.', JSON.stringify({ total: 4, status: 'New' })), [], 'single plain words are not identifiers')
+  })
+
+  it('a camelCase business name, domain or title from the data passes; the key alone elsewhere is still refused', () => {
+    const data = JSON.stringify({ listed: [{ name: 'FitScore Athletics', domain: 'fitScore-athletics.example', fitScore: 80 }, { name: 'HubSpot Partners', fitScore: 70 }] })
+    assert.ok(validateAnswer(JSON.stringify({ answer: 'FitScore Athletics (fitScore-athletics.example) and HubSpot Partners are listed.' }), data).ok)
+    assert.deepEqual(rawFieldNames('FitScore Athletics has fitScore 80.', data), ['fitScore'])
+  })
+
+  it('a refused answer is retried once, told the token and its plain words, then fails if repeated', async () => {
+    const t = deps([{ command: 'top_prospects', params: {} }, { answer: 'Fictional Halcyon Dental leads with priorityScore 85.' }, ANSWER])
+    assert.equal(answered(await handleAssistantRequest(t.deps, ask('Top prospects?'))).answer, ANSWER.answer)
+    assert.equal(t.calls.length, 3)
+    assert.match(t.calls[2]!.system, /wrote data key names as identifiers: "priorityScore" \(write "priority score"\)/)
+    const twice = deps([{ command: 'top_prospects', params: {} }, { answer: 'priorityScore 85.' }, { answer: 'priorityScore 85.' }])
+    const reply = await handleAssistantRequest(twice.deps, ask('Top prospects?'))
+    assert.ok(reply.ok === false || reply.kind !== 'answer', 'nothing is shown')
+    assert.equal(twice.calls.length, 3, 'no third call')
+  })
+
+  it('the shared prompt asks for plain words for every model-written command', () => {
+    assert.match(ANSWER_SYSTEM_PROMPT, /Write every name as plain words, for example priority score, fit score, opportunity score, research confidence/)
+  })
+
+  it('runs for every model-written command, with the key taken from that command\'s own data', async () => {
+    const commands: [object, string][] = [
+      [{ command: 'summarize_briefing', params: {} }, 'Briefing?'],
+      [{ command: 'explain_score', params: { prospect: 'Halcyon Dental' } }, 'Explain Halcyon Dental'],
+      [{ command: 'compare_prospects', params: { prospects: ['Halcyon Dental', 'desertbloomtacos.example'] } }, 'Compare'],
+      [{ command: 'review_inquiries', params: {} }, 'Inquiries?'],
+      [{ command: 'summarize_findings', params: {} }, 'Findings?'],
+      [{ command: 'outreach_status', params: {} }, 'Outreach?'],
+      [{ command: 'top_prospects', params: {} }, 'Top prospects?'],
+    ]
+    const identifierKey = (value: unknown): string | null => {
+      if (Array.isArray(value)) return value.map(identifierKey).find((key) => key !== null) ?? null
+      if (value === null || typeof value !== 'object') return null
+      for (const key of Object.keys(value)) if (/^[a-z]+[A-Z][A-Za-z]*$/.test(key)) return key
+      return Object.values(value).map(identifierKey).find((key) => key !== null) ?? null
+    }
+    for (const [interpretation, instruction] of commands) {
+      const probe = deps([interpretation, ANSWER])
+      answered(await handleAssistantRequest(probe.deps, ask(instruction)))
+      const key = identifierKey(data(probe.calls[1]!))
+      assert.ok(key !== null, JSON.stringify(interpretation))
+      const t = deps([interpretation, { answer: `The record shows ${key} as recorded.` }, ANSWER])
+      assert.equal(answered(await handleAssistantRequest(t.deps, ask(instruction))).answer, ANSWER.answer)
+      assert.equal(t.calls.length, 3, `${JSON.stringify(interpretation)} was retried`)
+      assert.match(t.calls[2]!.system, new RegExp(`"${key}"`))
+    }
+  })
+
+  it('code-written replies make no answering call, so there is nothing for the check to refuse', async () => {
+    for (const [interpretation, instruction] of [
+      [{ command: 'current_time', params: {} }, 'What day is it?'],
+      [{ command: 'research_status', params: {} }, 'How is my research going?'],
+    ] as const) {
+      const t = deps([interpretation, { answer: 'priorityScore 90' }])
+      const reply = await handleAssistantRequest(t.deps, ask(instruction))
+      assert.ok(reply.ok && reply.kind === 'reply', instruction)
+      assert.equal(t.calls.length, 1, 'only the routing call')
+    }
   })
 })

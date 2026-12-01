@@ -53,6 +53,7 @@ import {
   type ComparedProspect,
 } from '@/lib/assistant/comparison'
 import type { ProspectSearch } from '@/lib/assistant/resolve'
+import { checkBriefing, namedIds, SECTION_NAMES, type BriefingCheck, type LiveReads, type SectionName, type StatusesById } from '@/lib/assistant/since-briefing'
 
 /** Largest context sent to the answering call, in characters of JSON. Over it, nothing is answered. */
 export const CONTEXT_MAX_CHARS = 30_000
@@ -120,6 +121,12 @@ export type AssistantSources = {
   outreach: (now: Date) => Promise<OutreachStatusRead | null>
   /** Prospects with this review status, highest priority first (the Prospect Research order), and the true total. */
   topProspects: (review: ProspectReviewStatus, limit: number) => Promise<TopProspectsRead | null>
+  /** How many prospects have this review status, counted only. */
+  prospectCount: (review: ProspectReviewStatus) => Promise<number | null>
+  /** The stored status of exactly these inquiries, by id (id and status only). An id with no row is absent. */
+  inquiryStatuses: (ids: readonly string[]) => Promise<StatusesById | null>
+  /** The review status of exactly these prospects, by id (id and review status only). An id with no row is absent. */
+  prospectStatuses: (ids: readonly string[]) => Promise<StatusesById | null>
 }
 
 /** claims: what the absolute-claim check needs (explain_score and compare_prospects only). */
@@ -318,18 +325,31 @@ const BRIEFING_STATUS_MEANINGS: Record<string, string> = {
 const SOURCE_STATE_NOTE =
   'state of each data source: ok (last run succeeded and is recent), stale (last successful run is older than expected), failed (last run failed), partial (last run partly failed), never (has never run).'
 
+const MORNING_RECORD_NOTE =
+  'The morning record: every count and list here is as of generatedAt. The current state is in sinceBriefing. Lists that could be checked live keep only the records still in the state the briefing recorded.'
+
+const LIST_CHECKED_NOTE = 'Checked live: only the records still in this state now are listed. Records that changed are under sinceBriefing.changedSinceBriefing, and records that could not be confirmed under sinceBriefing.notConfirmed.'
+const LIST_NOT_CHECKED_NOTE = 'As of the briefing only: the live state of this section could not be checked.'
+
 /**
  * The stored briefing, labelled for the assistant. It sends the same records
  * the briefing sends its own model (buildUserMessage's choices: no new
  * businesses, no suggested actions, no resolved runs, inquiries as stored)
  * but every number carries its name and every time is Los Angeles time. The
  * briefing's own model message is not changed.
+ *
+ * With a live check (since-briefing.ts), each list a section names records in
+ * keeps only the records confirmed still in their recorded state; the rest
+ * move to sinceBriefing. A section that could not be checked keeps its lists,
+ * labelled as of the briefing only.
  */
-export function briefingData(stored: StoredBriefingRead) {
+export function briefingData(stored: StoredBriefingRead, check?: BriefingCheck) {
   const content = stored.content
   const inquiries = narrativeInquiries(content.inquiries)
+  const keep = (section: SectionName, key: string) => check === undefined || !check.sections[section].checked || check.records.get(key)?.state === 'unchanged'
+  const liveNote = (section: SectionName) => (check === undefined ? {} : { liveCheck: check.sections[section].checked ? LIST_CHECKED_NOTE : LIST_NOT_CHECKED_NOTE })
   return {
-    note: TIME_ZONE_NOTE,
+    note: check === undefined ? TIME_ZONE_NOTE : `${TIME_ZONE_NOTE} ${MORNING_RECORD_NOTE}`,
     briefingDate: formatBriefingDate(stored.briefingDate),
     generatedAt: laTime(stored.generatedAt),
     status: BRIEFING_STATUS_MEANINGS[stored.status] ?? stored.status,
@@ -341,9 +361,10 @@ export function briefingData(stored: StoredBriefingRead) {
     },
     newProspects: {
       meaning: 'Prospects that research added since newProspectsAddedSince, highest priority first.',
+      ...liveNote('prospects'),
       ...listed(
         Math.max(content.newProspectsTotal, content.newProspects.length),
-        content.newProspects.map((prospect) => {
+        content.newProspects.filter((prospect) => keep('prospects', prospect.id)).map((prospect) => {
           const shown = narrativeProspect(prospect)
           return {
             id: shown.id,
@@ -362,10 +383,12 @@ export function briefingData(stored: StoredBriefingRead) {
       researchConfidenceMeaning: RESEARCH_CONFIDENCE_MEANING,
     },
     unreviewedProspects: {
-      meaning: 'Prospects the owner has not yet accepted or rejected, highest priority first. Can include prospects also listed under newProspects. total is null when it could not be counted.',
+      meaning:
+        'The highest priority prospects the owner had not yet accepted or rejected at the briefing, highest priority first. Can include prospects also listed under newProspects. total is how many unreviewed prospects there were at the briefing; null when it was not recorded. The live count is in sinceBriefing.sections.prospects.',
+      ...liveNote('prospects'),
       total: content.topUnreviewedTotal ?? null,
-      listedCount: content.topUnreviewed.length,
-      listed: content.topUnreviewed.map((prospect) => ({
+      listedCount: content.topUnreviewed.filter((prospect) => keep('prospects', prospect.id)).length,
+      listed: content.topUnreviewed.filter((prospect) => keep('prospects', prospect.id)).map((prospect) => ({
         id: prospect.id,
         name: prospect.name,
         domain: prospect.domain,
@@ -375,12 +398,13 @@ export function briefingData(stored: StoredBriefingRead) {
       })),
     },
     inquiries: {
+      ...liveNote('inquiries'),
       newInquiriesLast30Days: { count: inquiries.recentNew, meaning: 'Contact form inquiries still marked New that were received in the last 30 days.' },
       olderNewInquiries: { count: inquiries.olderBacklog, meaning: 'Inquiries still marked New that were received more than 30 days ago.' },
       recent: {
         meaning: 'The newest of newInquiriesLast30Days. daysSinceReceived counts calendar days in Los Angeles time.',
-        listedCount: inquiries.recent.length,
-        listed: inquiries.recent.map((row) => ({
+        listedCount: inquiries.recent.filter((row) => keep('inquiries', row.id)).length,
+        listed: inquiries.recent.filter((row) => keep('inquiries', row.id)).map((row) => ({
           id: row.id,
           status: lookup(LEAD_STATUS_LABELS, row.status),
           company: row.company,
@@ -389,7 +413,7 @@ export function briefingData(stored: StoredBriefingRead) {
       },
       notificationDeliveryIssues: {
         meaning: "Recent New inquiries whose notification email to the owner was not delivered. The inquiry itself was received and saved.",
-        listed: inquiries.deliveryIssues.map((issue) => ({
+        listed: inquiries.deliveryIssues.filter((issue) => keep('inquiries', issue.id)).map((issue) => ({
           id: issue.id,
           company: issue.company,
           receivedOn: formatBriefingDate(issue.submittedOn),
@@ -397,12 +421,13 @@ export function briefingData(stored: StoredBriefingRead) {
         })),
       },
     },
-    ...(content.outreach === undefined ? {} : { outreach: outreachCounts(content.outreach) }),
+    ...(content.outreach === undefined ? {} : { outreach: { ...liveNote('outreach'), ...outreachCounts(content.outreach) } }),
     findings: {
       meaning: `Open Intel findings. ${FINDINGS_NOTE}`,
+      ...liveNote('findings'),
       ...listed(
         content.findings.openCount,
-        content.findings.items.map((item) => ({ findingKey: item.findingKey, title: item.title, ...findingAttributes(item) })),
+        content.findings.items.filter((item) => keep('findings', item.findingKey)).map((item) => ({ findingKey: item.findingKey, title: item.title, ...findingAttributes(item) })),
       ),
     },
     researchRuns: {
@@ -521,12 +546,70 @@ export async function loadTopProspects(sources: AssistantSources, review: Prospe
   return sized(topProspectsData({ total: read.total, rows }, review), [...rows.map(prospectLink), PROSPECT_RESEARCH_LINK])
 }
 
-export async function loadBriefing(sources: AssistantSources): Promise<Loaded> {
+/** One live read; a throw is a failed read, never an unchanged one. */
+async function attempt<T>(read: () => Promise<T | null>): Promise<T | null> {
+  try {
+    return await read()
+  } catch {
+    return null
+  }
+}
+
+/** A lookup by id; none is made when the briefing names no record of that kind. */
+async function byIds(ids: readonly string[], read: (ids: readonly string[]) => Promise<StatusesById | null>): Promise<StatusesById | null> {
+  return ids.length === 0 ? new Map() : attempt(() => read(ids))
+}
+
+/**
+ * The live reads summarize_briefing checks the briefing against, through
+ * read-only sources: per section a live count, and for the inquiries and
+ * prospects the briefing names, one lookup of exactly those ids. A section is
+ * checked only when every read behind it succeeded.
+ */
+export async function liveReads(sources: AssistantSources, content: BriefingContent, now: Date): Promise<LiveReads> {
+  const ids = namedIds(content)
+  const [open, inquiryStatuses, outreach, unreviewedTotal, prospectStatuses, findings] = await Promise.all([
+    attempt(() => sources.openInquiries()),
+    byIds(ids.inquiries, sources.inquiryStatuses),
+    attempt(() => sources.outreach(now)),
+    attempt(() => sources.prospectCount('unreviewed')),
+    byIds(ids.prospects, sources.prospectStatuses),
+    attempt(() => sources.findings()),
+  ])
+  return {
+    inquiries: open === null || inquiryStatuses === null ? null : { newTotal: open.find((read) => read.status === 'new')?.total ?? 0, statuses: inquiryStatuses },
+    outreach,
+    prospects: unreviewedTotal === null || prospectStatuses === null ? null : { unreviewedTotal, statuses: prospectStatuses },
+    findings,
+  }
+}
+
+/** What the live check sends: the current state, written out in code. */
+export function sinceBriefingData(check: BriefingCheck, now: Date) {
+  return {
+    meaning:
+      'Read live when this instruction was given. This is the current state; the briefing is the morning record. Each section says whether it changed since the briefing, with the figure the briefing recorded beside the figure now, or that it could not be checked.',
+    checkedAt: laTime(now.toISOString()),
+    sections: Object.fromEntries(SECTION_NAMES.map((name) => [name, check.sections[name]])),
+    changedSinceBriefing: {
+      meaning: 'Records the briefing named that are no longer in the state it recorded. now says what they are now. None of them is waiting in the state the briefing recorded.',
+      listed: check.changed,
+    },
+    notConfirmed: {
+      meaning: 'Records the briefing named whose current state the live read could not confirm either way. Do not present them as waiting; say they could not be confirmed.',
+      listed: check.notConfirmed,
+    },
+  }
+}
+
+export async function loadBriefing(sources: AssistantSources, now: Date): Promise<Loaded> {
   const read = await sources.latestBriefing()
   if (!read.ok) return { ok: false, reason: 'failed' }
   if (read.briefing === null) return { ok: false, reason: 'empty' }
   const { briefing } = read
-  return sized({ briefing: briefingData(briefing) }, [
+  const live = await liveReads(sources, briefing.content, now)
+  const check = checkBriefing(briefing.content, briefing.briefingDate, laTime(briefing.generatedAt) ?? 'an unknown time', live, now)
+  return sized({ briefingDay: check.day, sinceBriefing: sinceBriefingData(check, now), briefing: briefingData(briefing, check) }, [
     { label: `Briefing for ${formatBriefingDate(briefing.briefingDate)}`, href: `/intel/briefing?date=${encodeURIComponent(briefing.briefingDate)}` },
   ])
 }

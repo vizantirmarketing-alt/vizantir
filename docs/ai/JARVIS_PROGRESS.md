@@ -7,11 +7,17 @@ this file and the code disagree, the code is right and this file gets fixed.
 Keep business records (prospect names, drafts, inquiry details) out of this
 file. The repository is public.
 
-## Deployed, 2026-11-28
+## Deployed, 2026-11-30
 
-`main` is at `a148676`, deployed to production on 2026-11-28; the Vercel
-build passed. It carries slice 1, slice 1b, the three fixes below and
-slice 2.
+`main` is at `2796cf6`, deployed to production on 2026-11-30; the Vercel
+build passed. It carries slice 1, slice 1b, the three fixes below, slice 2
+and slice 3 (with the generalized facts-versus-suggestion rule).
+
+Verified by the owner on localhost and on the live site: `research_status`,
+`outreach_status`, `top_prospects`, the "compare the top three" follow-up
+and the facts-versus-suggestion rule.
+
+Earlier, slice 2 (`a148676`) was deployed on 2026-11-28.
 
 Migration `0037_assistant_controls.sql` was applied to production on
 2026-11-28 and its proof row matched on every column. (The file keeps its
@@ -333,10 +339,10 @@ service_role (permission) and for the table owner (trigger); free text was
 refused by the checks; anon and authenticated were refused; and re-running
 the whole file kept the rows and the settings.
 
-## Slice 3, implemented, not deployed: more read-only tools
+## Slice 3, deployed 2026-11-30: more read-only tools
 
-Branch `jarvis/j3-read-tools`, from `main` at `a148676`. Uncommitted. No
-migration, no new dependency, no new secret.
+Built on `jarvis/j3-read-tools` from `a148676`; merged and deployed in
+`2796cf6`. No migration, no new dependency, no new secret.
 
 Three new commands, each a catalog entry with a strict schema, an A0 entry
 in the policy registry (gated and audited like every command), a line in the
@@ -475,6 +481,149 @@ needed); UptimeRobot incident reasons (outside text); raw UTC timestamps.
 Intel measurement logic stays untouched; the tool would only call the
 existing loaders.
 
+## J4, implemented, not deployed: the briefing checked against live state
+
+Branch `jarvis/j4-live-briefing`, from `main` at `2796cf6`. Uncommitted. No
+migration, no new dependency, no new secret. `lib/briefing/`, the briefing
+cron, stored briefings and the Briefing page are unchanged.
+
+Observed on the live site: on the evening of Nov 28, "What needs my attention
+today?" reported an inquiry "still marked New" from the 7:00 AM briefing and
+suggested following up, while the Leads page showed none. The answer dated
+the briefing but could not know the item had since been handled.
+
+- `summarize_briefing` now also makes live reads, through read-only sources
+  (`liveReads` in `context.ts`). They run only when a stored briefing
+  exists. Nothing is written. (As first built it read page 1 of unreviewed
+  prospects; see "J4 fixes" below for the lookup by id that replaced it.)
+- `lib/assistant/since-briefing.ts` (new, pure) compares, in code:
+  - per section, the figure the briefing recorded beside the live figure now
+    and whether it changed: inquiries marked New, the five outreach counts,
+    unreviewed prospects, open findings. A figure the briefing did not record
+    (older briefings have no unreviewed total) says so, never a guess.
+  - per record the briefing names (each recent New inquiry and delivery
+    issue, each top unreviewed and new prospect, each finding), whether it is
+    still in its recorded state. A finding not on the feed (read in full) is
+    "No longer on the open findings feed"; a changed status is "Now Seen" (or
+    whichever). Inquiries and prospects: see "J4 fixes" below.
+  - Outreach is stored as counts only, with no named drafts, so it is
+    compared by count.
+- Shaping (`briefingData` with the check): each list keeps only the records
+  confirmed still in their recorded state. The others move to
+  `sinceBriefing.changedSinceBriefing` (with what they are now) or
+  `sinceBriefing.notConfirmed` (its stored status could not be read).
+  Neither is ever presented as waiting.
+- Unknown is not unchanged: a failed or throwing live read marks its section
+  `checked: false`, with a code-written statement that its live state could
+  not be checked and its figures are as of the briefing time only. That
+  section's lists are kept, labelled as of the briefing only, and the answer
+  still works.
+- `briefingDay`: when the newest stored briefing is not today's, a
+  code-written statement gives its date and says no briefing has been
+  generated today (and, before 7:00 AM, when today's is generated).
+- `LIVE_BRIEFING_RULES` (`answer.ts`), on top of the facts-versus-suggestion
+  rule: live figures are the current state and the briefing is the morning
+  record; say what changed and when a section did not; present nothing as
+  waiting unless the lists still hold it; say when a section could not be
+  checked; say when the briefing is from an earlier day.
+- Bounded: four reads, and the context cap still applies. On the test
+  fixture the data grew from 6,840 to 9,478 characters with every record
+  changed, against the 30,000 cap.
+
+Tests: 11 new in `lib/assistant/assistant.test.ts`:
+- an inquiry gone live leaves the waiting list and is listed as changed
+- a changed count carries both figures
+- unchanged sections say so
+- a finding completed or moved on leaves the list
+- an unconfirmed record is not presented as waiting
+- a failed or throwing read marks the section not checked and still answers
+- an earlier day's briefing is flagged, today's is not, and the 7:00 AM note
+  appears before it is due
+- the rules
+- one read per section with no write or queued run
+- no live read without a stored briefing
+- the other commands make one read of their own source and get neither the
+  rules nor the block
+
+Two existing tests were adjusted for the new shape.
+
+Assistant tests at that point: 178 passed, 0 failed. Full suite: 1,196
+passed, 0 failed.
+
+### J4 fixes, implemented, not deployed
+
+Same branch, uncommitted. Observed on localhost at 7:41 AM on the 7:00 AM
+briefing: "One prospect, Hiltz Commercial Group, was listed in the briefing
+as new and unreviewed but could not be confirmed in the live read", and "The
+5 highest priority among the listed portion". Hiltz was saved by that
+morning's run with a low priority score, so it was not on page 1 of 25
+unreviewed prospects by priority: a false alarm built into the design.
+Separately, answers had written raw data keys ("priorityScore 90",
+"fitScore of 100") three times.
+
+1. Named records are confirmed by id, not by page.
+   - Prospects: one select of `id, review_status` for exactly the ids the
+     briefing names (top unreviewed and new), `prospectStatuses` in
+     `sources.ts`. No existing loader took ids, so this is new; it selects
+     those two columns only. The unreviewed total is a separate count,
+     `prospectCount`, through the existing `fetchProspects` (researched sort,
+     so it reads one page, not the whole list). Page 1 by priority is no
+     longer read for the check.
+   - Inquiries had the same problem (page 1 of 25 per open status, so an
+     older inquiry or one moved into a long status list could not be found).
+     Fixed the same way: `inquiryStatuses` selects `id, status` for exactly
+     the named ids. The New count still comes from `openInquiries`.
+   - Findings did not: the feed is read in full and fails closed rather than
+     truncate. Unchanged.
+   - Results: unreviewed or New is unchanged; another status is "Now
+     Accepted", "Now marked Spam" and so on; no row is "No longer in
+     Prospect Research: removed" or "No longer in the inquiries list:
+     deleted". "Not confirmed" now means only that a stored status could not
+     be read (a value this code does not know). A failed lookup marks the
+     section not checked, as before, and the answer still works. No lookup is
+     made when the briefing names no record of that kind.
+   - The outreach figure names are plain words ("Drafts needing review", not
+     `draftsNeedingReview`), and section statements no longer point at a data
+     key. The unreviewed list's meaning now says what it is (the highest
+     priority unreviewed prospects at the briefing, still unreviewed now), and
+     the briefing rules say not to call a list a "portion" or the "listed
+     portion".
+2. Raw field names. The shared answer prompt now says to write names as
+   plain words (priority score, fit score, opportunity score, research
+   confidence), never as a data key. `rawFieldNames` in `answer.ts`, run by
+   `validateAnswer` for every model-written answer, refuses an answer that
+   writes a key from the data it was given as an identifier (camelCase or
+   snake_case, any spelling of the key: `priorityScore`, `PriorityScore`,
+   `priority_score`). The key set is built from the data sent, not a fixed
+   list. A recorded value that holds such a word (a business name, domain or
+   title such as "FitScore Athletics") is blanked first, as the ranking check
+   does, so it is never refused. Refused answers get one retry naming each
+   token and its plain words, then fail with the usual refused-answer
+   message (`answer_raw_field_name`). Code-written replies (current time,
+   research status) make no answering call, so the check does not apply.
+
+Tests: 12 new in `lib/assistant/assistant.test.ts` (one J4 test they replace was removed), plus the J4 tests updated
+for the lookups:
+- a named prospect outside the first page is confirmed by id (one lookup of
+  exactly the named ids, no page read) and not reported as unconfirmed
+- a prospect accepted since the briefing is reported as "Now Accepted"
+- an inquiry beyond page 1 is looked up by id; one marked Spam says so
+- "not confirmed" only for an unreadable status
+- a failed id lookup is "not checked" and still answers
+- "priorityScore 90" is refused and named, "priority score 90" passes
+- other spellings are caught; non-keys, single words and keys absent from
+  the data are not
+- a camelCase business name, domain or title passes, while the bare key is
+  still refused
+- a refusal is retried once with the token and its plain words, then fails
+- the shared prompt rule
+- the check runs for each of the seven model-written commands, with a key
+  taken from that command's own data
+- code-written replies make no answering call
+
+Assistant tests: 189 passed, 0 failed. Full suite: 1,207 passed, 0 failed.
+Typecheck clean; lint clean on `lib/assistant`. Not checked in a browser.
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a
@@ -496,8 +645,11 @@ existing loaders.
 
 1. Owner exercises the research requests switch, cancel-on-off with a real
    waiting run, and a research request confirmed from a conversation.
-2. Owner reviews slice 3 and checks it in a browser; then merge and deploy
-   (no migration).
+2. Owner reviews J4 and its fixes (the briefing checked against live state,
+   lookups by id, the raw field name check) and checks them in a browser:
+   after a morning run saves a low-priority prospect, and on an evening after
+   handling an item the morning briefing listed; then merge and deploy (no
+   migration).
 3. `client_summary`, as investigated above, after the owner's go-ahead.
 4. J3: saved conversations and owner-controlled memory.
 5. Latest against earlier evidence after a research rerun, since it affects

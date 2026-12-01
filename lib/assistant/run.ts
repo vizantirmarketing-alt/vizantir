@@ -109,6 +109,7 @@ export const FAILURE_REASONS = [
   'answer_wrong_time_of_day',
   'answer_unsupported_figure',
   'answer_unsupported_ranking',
+  'answer_raw_field_name',
   'research_check_error',
   'research_daily_limit',
   'research_duplicate',
@@ -279,6 +280,7 @@ export function messageFor(reason: FailureReason): string {
     case 'answer_wrong_time_of_day':
     case 'answer_unsupported_figure':
     case 'answer_unsupported_ranking':
+    case 'answer_raw_field_name':
       return ANSWER_REFUSED
     case 'research_check_error':
       return RESEARCH_CHECK_FAILED
@@ -465,7 +467,7 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     let loaded: Loaded
     switch (command.command) {
       case 'summarize_briefing':
-        loaded = await loadBriefing(deps.sources)
+        loaded = await loadBriefing(deps.sources, deps.now())
         break
       case 'explain_score':
         loaded = await loadExplain(deps.sources, ids[0]!)

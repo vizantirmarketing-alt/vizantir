@@ -15,6 +15,10 @@ import 'server-only'
  * (searchProspects), which reads id, name, domain, market and industry only,
  * and the budget of the listed inquiries (inquiryBudgets), which reads id and
  * budget only, since the leads list does not carry budget.
+ * Three more select-only reads back the briefing's live check: the stored
+ * status of exactly the inquiries the briefing names (id and status only),
+ * the review status of exactly the prospects it names (id and review_status
+ * only), and the unreviewed count through fetchProspects.
  * Nothing here inserts, updates, deletes, calls an RPC or fetches a URL.
  */
 
@@ -78,6 +82,23 @@ async function inquiryBudgets(ids: readonly string[]): Promise<Map<string, strin
     if (typeof id === 'string') budgets.set(id, typeof budget === 'string' ? budget : null)
   }
   return budgets
+}
+
+/**
+ * One status column by id, for exactly the given ids: a select of id and that
+ * column only. Null when the read fails. An id with no row is absent from the map.
+ */
+async function statusesById(table: 'contact_submissions' | 'prospects', column: 'status' | 'review_status', ids: readonly string[]): Promise<Map<string, string> | null> {
+  if (ids.length === 0) return new Map()
+  const { data, error } = await createSupabaseServiceRole().from(table).select(`id, ${column}`).in('id', [...ids])
+  if (error) return null
+  const statuses = new Map<string, string>()
+  for (const row of data ?? []) {
+    const id = Reflect.get(row, 'id')
+    const status = Reflect.get(row, column)
+    if (typeof id === 'string' && typeof status === 'string') statuses.set(id, status)
+  }
+  return statuses
 }
 
 /* ---------- Outreach: the Outreach page's reads, reduced in outreach.ts ---------- */
@@ -161,5 +182,24 @@ export const assistantSources: AssistantSources = {
     // Page 1 of the Prospect Research list, sorted by priority as that page sorts it, with the true total.
     const result = await fetchProspects({ review, industry: null, market: null, sort: 'priority', page: 1 })
     return result.ok ? { total: result.total, rows: result.rows.slice(0, limit) } : null
+  },
+  async prospectCount(review) {
+    // The total only; the researched sort pages in the database, so this reads one page, not the whole list.
+    const result = await fetchProspects({ review, industry: null, market: null, sort: 'researched', page: 1 })
+    return result.ok ? result.total : null
+  },
+  async inquiryStatuses(ids) {
+    try {
+      return await statusesById('contact_submissions', 'status', ids)
+    } catch {
+      return null
+    }
+  },
+  async prospectStatuses(ids) {
+    try {
+      return await statusesById('prospects', 'review_status', ids)
+    } catch {
+      return null
+    }
   },
 }

@@ -110,6 +110,65 @@ export function rankingPhrases(answer: string, context = '{}'): string[] {
   return [...body.matchAll(RANKING)].map((match) => match[0])
 }
 
+/* ---------- Data key names written into an answer ---------- */
+
+/** A word as an identifier: camelCase (lower-case letters, then a capital) or snake_case (words joined by underscores). */
+const IDENTIFIER = /^(?:[A-Za-z][a-z0-9]+[A-Z][A-Za-z0-9]*|[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)$/
+const WORD_TOKEN = /[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*/g
+
+/** The same name whatever its spelling: priorityScore, PriorityScore and priority_score all become "priorityscore". */
+function keyForm(name: string): string {
+  return name.replace(/_/g, '').toLowerCase()
+}
+
+/** Every key in the data JSON that is written as an identifier, in key form. Derived from the data sent, never a fixed list. */
+function identifierKeys(context: string): Set<string> {
+  const keys = new Set<string>()
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) value.forEach(walk)
+    else if (value !== null && typeof value === 'object') {
+      for (const [key, inner] of Object.entries(value)) {
+        if (IDENTIFIER.test(key)) keys.add(keyForm(key))
+        walk(inner)
+      }
+    }
+  }
+  try {
+    walk(JSON.parse(context))
+  } catch {
+    return keys
+  }
+  return keys
+}
+
+/** A key name as plain words, for the retry: priorityScore and priority_score both become "priority score". */
+export function plainWords(name: string): string {
+  return name
+    .replace(/_/g, ' ')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+}
+
+/**
+ * Data key names written into an answer as identifiers, for example
+ * "priorityScore 90" or "fit_score". The keys are the identifier-shaped keys
+ * of the data the answer was written from. A recorded value (a business name,
+ * domain or title) that happens to hold such a word is blanked first, as
+ * rankingPhrases does, so repeating it is never refused; plain words
+ * ("priority score") never match.
+ */
+export function rawFieldNames(answer: string, context = '{}'): string[] {
+  const keys = identifierKeys(context)
+  if (keys.size === 0) return []
+  const isKey = (token: string) => IDENTIFIER.test(token) && keys.has(keyForm(token))
+  let body = answer
+  const recorded = dataStrings(context)
+    .filter((value) => value.trim().length > 0 && [...value.matchAll(WORD_TOKEN)].some((match) => isKey(match[0])))
+    .sort((a, b) => b.length - a.length)
+  for (const value of recorded) body = body.replace(new RegExp(escapeRegExp(value.trim()), 'gi'), ' ')
+  return [...new Set([...body.matchAll(WORD_TOKEN)].map((match) => match[0]).filter(isKey))]
+}
+
 /**
  * The commands whose answers keep to recorded facts, with any judgment only in
  * a final "Suggestion:" paragraph. One rule block and one check
@@ -127,6 +186,21 @@ Rules for facts and suggestions:
 - The data records items; it does not rank them by urgency, importance or what to do first. State only what it records. Do not call any item the most pressing, most urgent, most immediate, most time-sensitive, most important, top priority, urgent, timely or overdue, do not say which item to act on first or which matters most, and do not otherwise rank items yourself. An order the data gives may be stated as given: prospects may be described by their supplied priorityScore, "highest priority" may be used for the prospect with the highest priorityScore, and a list may be described in the order its meaning states.
 - Do not open by telling the owner what needs their attention or what their action items are. Say what each item is as recorded, for example "two drafts are waiting for review".
 - You may end with one final paragraph, on its own line, that begins exactly "Suggestion:". It gives your own view of what the owner could look at first and why. It is the only place a judgment may appear, it must cite only facts in the data, and nothing may follow it.`
+
+/**
+ * Extra rules for summarize_briefing, on top of FACTS_ANSWER_RULES: the
+ * briefing is the morning record, sinceBriefing is the live state now
+ * (checked in code, since-briefing.ts).
+ */
+export const LIVE_BRIEFING_RULES = `
+
+Rules for the briefing and the live state:
+- "briefing" is the morning record, as of its generatedAt. "sinceBriefing" was read live when this instruction was given and is the current state. Where they differ, the live figure is the current one: give both, for example "3 inquiries were marked New at the briefing; 0 are now".
+- Say what changed since the briefing, using each sinceBriefing section's statement and changedSinceBriefing as given. Say so plainly when a section has not changed.
+- Present an item as waiting only if it is still in the briefing's lists, which keep only records confirmed live in the state the briefing recorded. Never present a record from changedSinceBriefing or notConfirmed as waiting.
+- For a section whose checked is false, say that its live state could not be checked, and give its figures only as of the briefing time.
+- Call each list what its meaning says it is, for example "the highest priority unreviewed prospects in the briefing". Do not call a list a "portion" or the "listed portion".
+- When briefingDay.isToday is false, say plainly, as briefingDay.statement does, that the briefing is from an earlier day and that no briefing has been generated today.`
 
 export function answerSystemPrompt(length: AnswerLength, extraRules = ''): string {
   return `You answer the owner of a small web design studio inside their private business dashboard.
@@ -147,6 +221,7 @@ Rules:
 - Scores. recordedScores are the stored scores. rubric shows how the current rubric weighs each factor: maxPoints, the recorded rating and the pointsEarned it gives. Explain a score from these. If rubric.currentVersion differs from recordedScores.scoredWithRubric, say the stored score came from an earlier rubric.
 - Inquiries are identified by company, service, budget, status and age only. Never guess at a person's name or contact details.
 - Do not write any link: no http or https address and no markdown link. The page shows links to the records itself. A business's domain may appear as plain text exactly as it is written in the data.
+- Names in plain words. Write every name as plain words, for example priority score, fit score, opportunity score, research confidence, mobile performance score. Never write a key from "data" as it appears there, such as priorityScore, fitScore or research_confidence.
 - Plain prose, no markdown, no em dashes. Aim for about ${length.target} words; never more than ${length.max}. Lead with what matters most and leave out minor detail rather than run long.${extraRules}`
 }
 
@@ -156,7 +231,7 @@ export const ANSWER_SYSTEM_PROMPT = answerSystemPrompt({ target: ANSWER_TARGET_W
 /** What the answer should do, per command. Added to the user message. */
 const TASKS: Partial<Record<CommandName, string>> = {
   summarize_briefing:
-    'Summarize this stored daily briefing: what it records as changed and as waiting for the owner, stated as recorded, without ranking items. Apply the briefing rules in the data as they are. Optionally end with one "Suggestion:" paragraph as the rules describe.',
+    'Summarize this stored daily briefing against the live state in sinceBriefing: what is waiting now, what changed since the briefing, and any section that could not be checked, stated as recorded, without ranking items. Say which day the briefing is from as briefingDay states it. Optionally end with one "Suggestion:" paragraph as the rules describe, citing only records still waiting.',
   explain_score: "Explain this prospect's recorded scores from its rubric factors and evidence. Cover the factors that move each score most; group or skip the rest. Give at most one short clause of evidence per factor.",
   compare_prospects: 'Compare these prospects on their recorded scores, factors, performance and evidence, and say which looks most promising and why.',
   review_inquiries:
@@ -194,9 +269,9 @@ export function buildAnswerMessage(command: CommandName, instruction: string, da
 const outputSchema = z.strictObject({ answer: z.string().trim().min(1) })
 
 /** Why an answer was refused by its own checks. */
-export type AnswerProblem = 'invalid_shape' | 'too_long' | 'invalid_url' | 'unsupported_absolute' | 'wrong_time_of_day' | 'unsupported_figure' | 'unsupported_ranking'
+export type AnswerProblem = 'invalid_shape' | 'too_long' | 'invalid_url' | 'unsupported_absolute' | 'wrong_time_of_day' | 'unsupported_figure' | 'unsupported_ranking' | 'raw_field_name'
 
-export type AnswerCheck = { ok: true; answer: string } | { ok: false; problem: AnswerProblem; words: number | null; claims?: AbsoluteClaim[]; greeting?: string; figures?: FigureProblem[]; rankings?: string[] }
+export type AnswerCheck = { ok: true; answer: string } | { ok: false; problem: AnswerProblem; words: number | null; claims?: AbsoluteClaim[]; greeting?: string; figures?: FigureProblem[]; rankings?: string[]; fieldNames?: string[] }
 
 /** The absolute-claim check, for explain_score and compare_prospects. */
 export type ClaimCheck = { facts: ClaimFacts; compare: boolean }
@@ -274,6 +349,9 @@ export function validateAnswer(raw: string, context: string, maxWords: number = 
   const words = wordCount(answer)
   if (words > maxWords) return { ok: false, problem: 'too_long', words }
   if (writesLink(answer, context)) return { ok: false, problem: 'invalid_url', words }
+  // Every model-written answer: a data key written as an identifier is refused, with the token named.
+  const fieldNames = rawFieldNames(answer, context)
+  if (fieldNames.length > 0) return { ok: false, problem: 'raw_field_name', words, fieldNames }
   if (now !== undefined) {
     // The model has no clock: a greeting for the wrong part of the day is refused, not shown.
     const greeting = wrongGreeting(answer, now)
@@ -305,6 +383,8 @@ export function answerRetryInstruction(check: Extract<AnswerCheck, { ok: false }
           ? `Your previous answer stated figures or phrases the data does not support: ${(check.figures ?? []).map((figure) => `"${figure.phrase}" (${figure.reason})`).join('; ')}. Do no arithmetic: for what a rating cost, use only the supplied pointsNotEarned figures, and do not call any result the worst or best possible.`
         : check.problem === 'unsupported_ranking'
           ? `Your previous answer ranked items outside the Suggestion paragraph: ${(check.rankings ?? []).map((phrase) => `"${phrase}"`).join(', ')}. The data does not rank items. State only what it records, and put any view of what to look at first in one final paragraph, on its own line, that begins exactly "Suggestion:" and cites only facts in the data.`
+        : check.problem === 'raw_field_name'
+          ? `Your previous answer wrote data key names as identifiers: ${(check.fieldNames ?? []).map((name) => `"${name}" (write "${plainWords(name)}")`).join(', ')}. Write every name as plain words, never as a key from the data.`
         : check.problem === 'wrong_time_of_day'
           ? `Your previous answer said "${check.greeting ?? 'a greeting'}", which does not match the current time in "now". Do not open with a greeting, and do not name a part of the day that differs from now.partOfDay.`
         : check.problem === 'invalid_url'
@@ -335,7 +415,8 @@ export async function writeAnswer(
   const length = ANSWER_LENGTHS[command]
   const scored = command === 'explain_score' || command === 'compare_prospects'
   const factsOnly = FACTS_COMMANDS.has(command)
-  const system = answerSystemPrompt(length, scored ? SCORE_ANSWER_RULES : factsOnly ? FACTS_ANSWER_RULES : '') + (history.length === 0 ? '' : ANSWER_CONVERSATION_RULES)
+  const extraRules = scored ? SCORE_ANSWER_RULES : factsOnly ? FACTS_ANSWER_RULES + (command === 'summarize_briefing' ? LIVE_BRIEFING_RULES : '') : ''
+  const system = answerSystemPrompt(length, extraRules) + (history.length === 0 ? '' : ANSWER_CONVERSATION_RULES)
   const claimCheck: ClaimCheck | undefined = scored && claims !== undefined ? { facts: claims, compare: command === 'compare_prospects' } : undefined
   const first = await callModel({ system, user })
   if (!first.ok) return { ok: false, reason: 'model_error', attempts: 1 }
