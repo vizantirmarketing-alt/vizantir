@@ -53,6 +53,8 @@ import {
   type ComparedProspect,
 } from '@/lib/assistant/comparison'
 import type { ProspectSearch } from '@/lib/assistant/resolve'
+import type { DashboardCruxResult, DashboardGa4Result, DashboardGscResult, DashboardUptimeResult, DashboardWindow } from '@/lib/clients/dashboard'
+import type { IntelClient } from '@/lib/clients/load'
 import { checkBriefing, namedIds, SECTION_NAMES, type BriefingCheck, type LiveReads, type SectionName, type StatusesById } from '@/lib/assistant/since-briefing'
 
 /** Largest context sent to the answering call, in characters of JSON. Over it, nothing is answered. */
@@ -127,6 +129,15 @@ export type AssistantSources = {
   inquiryStatuses: (ids: readonly string[]) => Promise<StatusesById | null>
   /** The review status of exactly these prospects, by id (id and review status only). An id with no row is absent. */
   prospectStatuses: (ids: readonly string[]) => Promise<StatusesById | null>
+  /** The active clients, by name (loadActiveClients). Reduced in clients.ts before anything reaches the model. */
+  activeClients: () => Promise<IntelClient[] | null>
+  /** The client page's current and prior periods for this moment (dashboardWindow). */
+  clientWindow: (now: Date) => DashboardWindow
+  /** One source of one client, through the client page's own loader and cache (loadClientDashboard). */
+  clientGa4: (client: IntelClient, now: Date) => Promise<DashboardGa4Result>
+  clientGsc: (client: IntelClient, now: Date) => Promise<DashboardGscResult>
+  clientCrux: (client: IntelClient, now: Date) => Promise<DashboardCruxResult>
+  clientUptime: (client: IntelClient, now: Date) => Promise<DashboardUptimeResult>
 }
 
 /** claims: what the absolute-claim check needs (explain_score and compare_prospects only). */
@@ -546,7 +557,7 @@ export function topProspectsData(read: TopProspectsRead, review: ProspectReviewS
 
 /* ---------- Loaders ---------- */
 
-function sized(data: Record<string, unknown>, links: RecordLink[], claims?: ClaimFacts): Loaded {
+export function sized(data: Record<string, unknown>, links: RecordLink[], claims?: ClaimFacts): Loaded {
   const localized = localizeInstants(data) as Record<string, unknown>
   if (JSON.stringify(localized).length > CONTEXT_MAX_CHARS) return { ok: false, reason: 'too_large' }
   return { ok: true, data: localized, links: links.slice(0, LINKS_MAX), ...(claims === undefined ? {} : { claims }) }

@@ -2,8 +2,8 @@ import 'server-only'
 
 /**
  * Production wiring for the command center: requireIntelUser, the contact
- * form's rate limit helper under its own key, the briefing's model client (no
- * tools), the read-only sources, the research queue (its one write is a
+ * form's rate limit helper under its own key, the assistant's model client
+ * (model.ts: the briefing's model and key, no tools, a time limit per call), the read-only sources, the research queue (its one write is a
  * confirmed prospect run) with the confirmation signer, and one log line per
  * failure (reason code and command only). The owner's switches are read on
  * every request from the environment and the assistant_settings row, combined
@@ -19,9 +19,9 @@ import { storedSwitches } from '@/lib/assistant/controls'
 import { combineSwitches, formatAuditEntry, readSwitches } from '@/lib/assistant/policy'
 import { assistantRateLimit, formatAssistantLog, type AssistantDeps } from '@/lib/assistant/run'
 import { createConfirmationSigner, createResearchQueue } from '@/lib/assistant/research-store'
+import { createAssistantModel } from '@/lib/assistant/model'
 import { assistantSources } from '@/lib/assistant/sources'
 import { requireIntelUser } from '@/lib/auth/allowlist'
-import { createBriefingModel } from '@/lib/briefing/model'
 import { checkRateLimit } from '@/lib/forms/rate-limit'
 
 export function createAssistantDeps(): AssistantDeps {
@@ -33,7 +33,7 @@ export function createAssistantDeps(): AssistantDeps {
       return signedIn
     },
     allow: assistantRateLimit(checkRateLimit),
-    callModel: createBriefingModel(),
+    callModel: createAssistantModel(),
     sources: assistantSources,
     research: createResearchQueue(),
     signer: createConfirmationSigner(),

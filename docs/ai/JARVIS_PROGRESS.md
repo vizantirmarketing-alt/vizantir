@@ -7,9 +7,16 @@ this file and the code disagree, the code is right and this file gets fixed.
 Keep business records (prospect names, drafts, inquiry details) out of this
 file. The repository is public.
 
-## Deployed, 2026-12-01
+## Deployed, 2026-12-01 (J4b)
 
-`main` is at `f1103c7`, deployed to production on 2026-12-01. It adds J4
+`main` is at `221218e`, deployed to production on 2026-12-01. It adds J4b:
+each briefing list carries its own description, and `outreach_status`
+carries its own live count note. Verified by the owner on the live site:
+the findings line no longer describes findings as prospects.
+
+## Deployed, 2026-12-01 (J4)
+
+`f1103c7` was deployed to production on 2026-12-01. It adds J4
 and its fixes (the briefing checked against live state, named records
 confirmed by id, the raw field name check). Verified by the owner on the
 live site: the live check is timestamped, new prospects are confirmed by
@@ -450,7 +457,7 @@ Tests: 11 new. Assistant tests: 167 passed, 0 failed. Full suite: 1,185
 passed, 0 failed. Typecheck clean; lint clean on the assistant folders. Not
 checked in a browser.
 
-### Client Intel summary: investigated, not built
+### Client Intel summary: investigated (built in J5, below)
 
 What a `client_summary` tool would call (all read-only; verified in code):
 
@@ -632,7 +639,7 @@ for the lookups:
 Assistant tests: 189 passed, 0 failed. Full suite: 1,207 passed, 0 failed.
 Typecheck clean; lint clean on `lib/assistant`. Not checked in a browser.
 
-## J4b, implemented, not deployed: each briefing list described on its own
+## J4b, deployed 2026-12-01: each briefing list described on its own
 
 Branch `jarvis/j4b-findings-label`, from `main` at `f1103c7`. Uncommitted.
 No migration, no new dependency. `lib/briefing/` is unchanged.
@@ -729,6 +736,342 @@ After the follow-up: assistant tests 195 passed, 0 failed. Full suite:
 1,213 passed, 0 failed. Typecheck clean; lint clean on `lib/assistant`. Not
 checked in a browser.
 
+## J5, implemented, not deployed: list_clients and client_summary
+
+Branch `jarvis/j5-client-summary`, from `main` at `221218e`. Uncommitted.
+No migration, no new dependency, no new secret. No change to `lib/intel/`,
+`lib/clients/`, `lib/reports/`, any cache or the client page.
+
+Two new read-only commands, each with a strict catalog schema, an A0 entry in
+the policy registry (gated and audited like every command), a line in the
+routing prompt and an example on the page:
+
+- `list_clients` ("who are my clients?"): the active clients by name with
+  their site host, from `loadActiveClients`, written out in code
+  (`listClientsReply` in `lib/assistant/clients.ts`) with a link to each
+  client page and to Clients. No model-written answer.
+- `client_summary` ("how is the Acme site doing?"): one client's measured
+  numbers, narrated by the model from data built in code.
+  - **Resolution, in code:** the owner's words are matched against the
+    active clients' names, slugs and site hosts (`resolveClient`). An exact
+    name, slug or host wins; one match runs, several are choices (up to
+    five, shown as name and site), none says so. A pick sent back from the
+    page must be one of the active clients, or it is refused
+    (`client_not_found`) with nothing read. The model never supplies an id.
+  - **Data, from the client page's own loaders:** `loadClientDashboard`,
+    called once per source with only that source's column filled in, so the
+    loader reads that source alone under the same cache keys as the client
+    page (`onlySource` in `sources.ts`). Nothing is recomputed by the model.
+    - GA4: sessions, users and conversions (key events added up over every
+      event, as the monthly report summary counts them), current and prior.
+    - Search Console: clicks, impressions, CTR and average position, current
+      and prior. Also the number of rows in the page's top queries and top
+      pages tables, which hold at most 10 rows, so they are labelled as not
+      totals.
+    - Core Web Vitals pass or fail per metric from CrUX, with an overall
+      assessment. When CrUX has no field data, the stored PageSpeed score.
+    - Uptime percentage and incident count.
+    - Changes for every GA4 and Search Console figure are computed in code:
+      change, percent change and direction in words. CTR and position are
+      compared from the rounded figures, and position says lower is better.
+    - Each period is written out by its calendar dates (the client page's
+      28-day window and the one before it; CrUX's own collection period).
+      The one instant shown is a stored test time or a monitor start time,
+      written in Los Angeles time.
+  - **Never sent** (planted in the test fixtures and asserted absent from
+    both model calls): contact email, reporting context, engagement metrics,
+    Search Console query text and page URLs, GA4 page paths, channel and
+    event names, UptimeRobot incident reasons, raw dates and timestamps, the
+    source identifiers (GA4 property, Search Console site, CrUX origin,
+    monitor id) and service account details.
+  - **Missing data is its own state, in code-written words:**
+    - not set up (the column is empty; nothing is read)
+    - could not be read just now (failed, threw, ran out of time, or the
+      loader reported not configured although the column is filled in, for
+      example missing server credentials)
+    - Search Console no rows yet (expected for days after verification)
+    - CrUX no field data (common for low-traffic sites)
+    - PageSpeed lab score only
+    - uptime monitoring not started
+    - under 28 days of uptime history (no percentage; incident count since
+      the monitor started)
+    - no prior GA4 or Search Console period (no change given)
+
+    None of these is ever a zero, and the summary still answers with the
+    sources that did load.
+  - **Answer rules:** the facts-versus-suggestion rule (`client_summary` is
+    in `FACTS_COMMANDS`) plus `CLIENT_SUMMARY_RULES`:
+    - name periods by their dates
+    - state an increase or decrease only from the supplied direction and
+      change
+    - report a missing source as its state
+    - never present the table counts as totals
+
+    A relative period name ("this month", "last week", "month-over-month")
+    is refused in code for `client_summary` and retried once
+    (`answer_relative_period`): every period in its data is 28 days.
+    Local presence is not included; it is not per client.
+- **Time limits.** Today the assistant's server action runs on `/intel/ai`,
+  whose `maxDuration` is 180 seconds. That covers up to three model calls
+  (the briefing's model client: 45 second timeout, one SDK retry each) plus
+  loaders. The client page allows 60 seconds and its loader has no time limit
+  per source.
+  - **Kept:** `maxDuration` stays at 180.
+  - **Added:** each client source gets its own 20 second limit
+    (`CLIENT_SOURCE_TIMEOUT_MS`, `withinTime` in `clients.ts`). The four are
+    read at the same time, so a cold cache adds about 20 seconds at most, and
+    a source past its limit is "could not be read just now" while the others
+    answer.
+  - **No retries, no cancellation:** a late call is neither retried nor
+    cancelled, so it can still fill the loader's cache for the next question,
+    and no call is multiplied. Cached reads return in milliseconds.
+  - **One extra cached read:** the GA4 source also brings the page's GA4
+    audience read, because the loader ties it to the same column. It is the
+    same cached call the client page makes, so it is not a new kind of call,
+    and its result is not used.
+- No write of any kind: nothing in the assistant imports or calls the
+  report generator (which writes a report row), and a test checks the
+  assistant code for writes and for any report generation import or call.
+
+Tests: 15 new in `lib/assistant/assistant.test.ts`:
+- `list_clients` end to end, plus its empty and failed states
+- `client_summary` end to end
+- changes computed in code
+- privacy on both model calls, with every forbidden field planted
+- resolution by name, slug, URL and host; several; none
+- a real pick, a forged id and a prospect id refused
+- each missing-data state
+- one source failing, throwing or reporting not configured while the others
+  answer
+- a hanging source cut off at its limit
+- the relative-period check, with retry and failure
+- refusal with the assistant switched off, before any read
+- no write and no report generation
+- the existing commands read no client and get no client rules
+
+One existing test was updated: `FACTS_COMMANDS` now includes `client_summary`.
+
+Assistant tests: 210 passed, 0 failed. Full suite: 1,228 passed, 0 failed.
+Typecheck clean; lint clean on `lib/assistant`. Not checked in a browser,
+and not run against real client data or live Google and UptimeRobot calls.
+
+### J5 adjustments, same branch
+
+Observed on localhost: the first `client_summary` for a client with a cold
+cache said "Search Console could not be read just now"; a minute later it was
+read and matched the client page exactly. So the read works and 20 seconds
+was too short for a cold Search Console read.
+
+- **Source limit raised to 45 seconds** (`CLIENT_SOURCE_TIMEOUT_MS`). The
+  sources still run at the same time, with no retries and no cancellation.
+- **Time budget against the 180 second action limit:**
+  - Usual case: three model calls at their 45 second timeout with no SDK
+    retry (routing, answer, one answer retry, 135 seconds) fit. So does the
+    routing call plus 45 seconds of sources plus one answer at its timeout
+    (135 seconds).
+  - What does not fit: routing, sources, an answer and its retry all at their
+    timeouts (180 seconds), or any model call that times out and is retried
+    by the SDK (up to 90 seconds each). The SDK retry case was already
+    possible before J5; the 45 second source limit adds to it.
+  - Model calls normally take seconds, and cached client reads take
+    milliseconds, so this is the unusual case.
+- **Logged when hit:** a source that hits its limit writes one log line in
+  the existing format, for example `[assistant] reason=client_source_timeout
+  command=client_summary source=gsc seconds=45`. It carries the source and
+  seconds only: no client name or id, and no data. A source that fails
+  without timing out is not logged this way. It is not a failure of the
+  instruction; the summary still answers.
+- **The page's waiting state:** "Working on it. This can take up to a
+  minute." shows for as long as the request is pending, with no time limit
+  of its own, so it stays visible for a wait this long. Its wording can be
+  wrong: a cold-cache client summary can now take longer than a minute.
+  Not changed, as asked; worth a wording change with the owner's go-ahead.
+- **Suggestions must not invent facts:** a new line in `FACTS_ANSWER_RULES`,
+  so it applies to every command in `FACTS_COMMANDS`. The Suggestion
+  paragraph may recommend an action and point at recorded figures, but every
+  fact it states must be in the data, and it must not infer a cause, a
+  visitor behaviour or a trend that the data does not record. Observed:
+  "suggests returning visitors are down but new visitors are up", from users
+  and sessions alone.
+- **No code check for it.** A check would have to tell a recommendation that
+  cites a recorded figure from one that adds an inferred fact. The causal
+  words it could match ("suggests", "because", "due to", "driven by") are
+  also how a good suggestion gives its reason, and an inferred fact
+  ("returning visitors are down") need not contain any fixed word. Matching
+  phrases about visitor types would only catch this one example and would
+  still refuse a correct "consider whether new visitors ..." suggestion. So
+  this is left to the rule, and a test checks that a suggestion citing a
+  recorded figure is not refused.
+
+Tests: 5 new:
+- the limit is 45 seconds, and with mocked timers a hanging source is cut
+  off at exactly 45 seconds (not at 44.999) through the full request, while
+  the other sources answer
+- the timeout callback reports only the timed-out source, not a failed one
+- the log line format carries source and seconds and no client detail
+- end to end, one log entry with source and seconds and the answer still
+  comes back
+- the new rule is in the prompt for every facts command and not for the
+  score commands; there is no code check
+
+One existing test was updated (the limit constant, and a timed-out read now
+says so).
+
+Assistant tests: 215 passed, 0 failed. Full suite: 1,233 passed, 0 failed.
+Typecheck clean; lint clean on `lib/assistant`. Not checked in a browser.
+
+### One deadline per request, and the waiting note (same branch)
+
+- **A deadline in code:** `REQUEST_DEADLINE_MS` is 165 seconds from the
+  start of `handleAssistantRequest`, under the page's 180 second
+  `maxDuration`. That leaves 15 seconds for what runs outside the deadline
+  (below) and for the action's own start and reply.
+- **Every step is capped at the time remaining:**
+  - each model call at 45 seconds (`MODEL_CALL_MAX_MS`) or the time
+    remaining, whichever is less
+  - each load or lookup (prospect resolution, the stored target, every
+    command's loader, the active clients, the research requests panel) at
+    the time remaining
+  - each client source at 45 seconds or the time remaining, and the timeout
+    log line gives the seconds it actually had
+- **Stopping with a message:** a model call is not started with under 15
+  seconds left (`MIN_MODEL_CALL_MS`), including the answer's one retry. The
+  request then stops with the existing "could not answer just now ... Try
+  again shortly" message, logged as `reason=out_of_time` with its stage and
+  attempts. A load that runs past the deadline stops the same way. A model
+  failure that leaves under 15 seconds is also logged as `out_of_time`
+  rather than `model_error`.
+- **The assistant's own model client:** `lib/assistant/model.ts` (new),
+  wired in `deps.ts` in place of `createBriefingModel`. It uses the same SDK,
+  API key and model (`BRIEFING_MODEL`, imported) and passes per call:
+  - `timeout`: the cap for each attempt
+  - `maxRetries: 1`: one retry of a temporary error, as before
+  - an `AbortSignal.timeout(cap)` over the whole call
+
+  So the SDK's retry can never take a call past its cap: the 90 second worst
+  case is gone.
+- **The briefing path is untouched:** `lib/briefing/model.ts` is unchanged
+  (no diff), and the briefing still builds its own client with a 45 second
+  timeout and one SDK retry and passes no per-call options. A test patches
+  the SDK's `messages.create` and asserts exactly that, alongside the
+  assistant's per-call options.
+- **What the deadline now covers:** every model call, every read-only load
+  and lookup, and every client source. These end by 165 seconds.
+- **What it does not cover:**
+  - the steps before routing: authorization, the switches row and the
+    hourly limit row
+  - the audit row write at the policy gate
+  - the confirm click's path: the research limit check, the one queue
+    insert and its audit rows. This path is not cut off on purpose, so an
+    insert never completes after the owner was told nothing was queued.
+
+  These are single database calls with no time limit of their own. One that
+  hangs could still reach the 180 second limit. Each normally takes
+  milliseconds. Bounding them would need a database client timeout, which is
+  shared with the rest of the site, so it was not changed.
+- **Stale comment, not changed:** `app/intel/(app)/ai/page.tsx` still
+  describes the old model timeouts in its `maxDuration` comment. The only
+  page change asked for was the waiting note.
+- **The waiting note** (`WORKING_NOTE` in `catalog.ts`, shown by
+  `AssistantConsole` in place of the old text): "Working on it. Most answers
+  come back quickly. A client summary can take longer when its figures have
+  to be fetched fresh from Google and UptimeRobot." It names no duration,
+  and its style and size are unchanged.
+
+Tests: 9 new:
+- the figures
+- a normal fast request keeps 45 seconds per call and logs nothing
+- a step is never given more than remains (35 seconds after a 130 second
+  routing call)
+- client sources capped at the time remaining, with the seconds logged
+- the answer retry not started with 10 seconds left: the plain message and
+  `out_of_time`
+- the answer not started at all with too little left
+- a load past the deadline
+- the briefing's model options unchanged, and the assistant's per-call
+  options
+- the waiting note
+
+One existing test was updated (the timeout log seconds are rounded to one
+decimal).
+
+Assistant tests: 224 passed, 0 failed. Full suite: 1,242 passed, 0 failed.
+Typecheck clean; lint clean on `lib/assistant` and the assistant
+components. Not checked in a browser.
+
+### Timed out, failed and not connected (same branch)
+
+Observed on localhost: for a client whose Search Console read fails outright
+(the client page shows "Search Console could not be loaded"),
+`client_summary` said "could not be read just now ... Asking again later may
+work", which is wrong for a failing connection. For another client the same
+words were right, because the read had only run past its time limit.
+
+What the loaders can tell apart (read in `lib/reports/` and
+`lib/clients/dashboard.ts`, unchanged):
+
+- **A timed-out read** is known only to the assistant's time limit
+  (`withinTime`). The loader's call keeps running and can fill the cache.
+- **An error from the source** comes back as the loader's own reason code
+  (`unauthorized`, `forbidden`, `rate_limited`, `http_error`,
+  `network_error`, `invalid_json`; a throw inside the loader becomes
+  `http_error`). `unstable_cache` stores that failed result like any other,
+  for 5 minutes (uptime) to an hour (Search Console, CrUX), so asking again
+  soon returns the same error. That is why even a temporary error gets the
+  "unlikely to help" wording.
+- **`not_configured` with the client's setting filled in.** The loader can
+  tell this apart from an error, but not its cause:
+  - Search Console, CrUX and UptimeRobot: it can only mean the server's
+    credentials are missing (the Google service account, the CrUX API key,
+    the UptimeRobot API key).
+  - GA4: it can also mean the property ID is not numeric. The loader returns
+    the same reason for both, so the GA4 wording names both.
+
+The old "could not be read" state is now three, each in code-written words
+(`clients.ts`):
+
+- `timed out` (`timedOutStatement`): the figures are unknown, not zero;
+  asking again shortly may work, because the read can still finish in the
+  background and be ready next time.
+- `failed` (`failedStatement`): the source returned an error; the figures
+  are unknown, not zero; asking again is unlikely to help; the client page
+  shows the same error, and the source's access or settings for this client
+  need checking. A throw from the assistant's own adapter is also `failed`.
+- `not connected on the server` (`notConnectedStatement`): set up for this
+  client, but the server reported it as not connected; asking again will not
+  help; names the missing credential (and, for GA4, the property ID form).
+  The client page shows these as not connected, and the wording says so.
+
+Only the reason code is looked at. No error text, status, code, id or
+provider detail reaches the model; a test throws an error full of such
+detail and checks the model call.
+
+`CLIENT_SUMMARY_RULES` now says these are different states, and that asking
+again may help only for a source that timed out. The model must never tell
+the owner to try again, ask again or wait for a source that failed or is not
+connected, but say what its statement says needs checking.
+
+The other missing-data states keep their exact wording, and a test pins
+each of them: not set up, no Search Console rows yet, no CrUX field data, a
+lab score only, monitoring not started, under 28 days of history, and no
+prior period.
+
+Tests: 6 new:
+- the three wordings, and that the failed and not-connected wordings never
+  suggest trying again
+- a timed-out source and a failed source side by side with the others
+  answering
+- every loader error reason reads as failed, and not configured reads as
+  not connected
+- no provider error text reaches the model call
+- the rule is in the prompt
+- the other states unchanged
+
+Three existing tests were updated to the new state names.
+
+Assistant tests: 230 passed, 0 failed. Full suite: 1,248 passed, 0 failed.
+Typecheck clean; lint clean on `lib/assistant`. Not checked in a browser.
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a
@@ -750,19 +1093,27 @@ checked in a browser.
 
 1. Owner exercises the research requests switch, cancel-on-off with a real
    waiting run, and a research request confirmed from a conversation.
-2. Owner reviews J4b (each briefing list described on its own, and the live
-   outreach count note) and checks
-   a few briefing summaries in a browser for how findings are described; then
-   merge and deploy (no migration).
-3. `client_summary`, as investigated above, after the owner's go-ahead.
-4. J3: saved conversations and owner-controlled memory.
-5. Latest against earlier evidence after a research rerun, since it affects
+2. Owner reviews J5 (`list_clients`, `client_summary`) and checks both in a
+   browser against a real client page: the same numbers, each missing-data
+   state worded right, and how long a cold-cache answer takes; then merge and
+   deploy (no migration). CLAUDE.md's assistant section still says eleven
+   commands; update it with the merge.
+3. J3: saved conversations and owner-controlled memory.
+4. Latest against earlier evidence after a research rerun, since it affects
    score explanations.
 
 ## Owner decisions waiting
 
-- Go-ahead for `client_summary`, and whether Search Console queries may be
-  shown at all.
+- Care tiers: CLAUDE.md's client onboarding section says `care_tier` is a
+  check constraint allowing only `essential` or `care`. The code also
+  handles `growth` (`CareTier` in `lib/reports/generate.ts`, labelled
+  "Growth" on the client page and in `client_summary`). Either the
+  constraint was widened and CLAUDE.md is out of date, or the code allows a
+  value the database refuses. Worth checking the live constraint
+  (`pg_get_constraintdef` as CLAUDE.md shows) before deciding which to
+  change. CLAUDE.md's onboarding section is not changed.
+- Whether Search Console query text may ever be shown. `client_summary`
+  (built in J5) sends counts only.
 - GitHub: this session could read the repository but not push. Installing the
   Claude GitHub App on the repository would let a session push a branch.
 - Whether to fix the Gmail timing test.

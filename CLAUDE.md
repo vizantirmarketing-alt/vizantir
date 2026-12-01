@@ -190,15 +190,25 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
 - Phase 1, Prospect Research: live. `/intel/prospects`, `lib/prospects/`.
 - Phase 2, scheduled research and daily briefing: live. `/intel/briefing`,
   `lib/briefing/`, run by the daily `/api/cron/briefing` (`vercel.json`).
-- Phase 3, command center at `/intel/ai`: live. `lib/assistant/`. Eleven
-  commands (`lib/assistant/catalog.ts`): seven read-only answers written by
+- Phase 3, command center at `/intel/ai`: live. `lib/assistant/`. Thirteen
+  commands (`lib/assistant/catalog.ts`): eight read-only answers written by
   the model from data loaded in code (briefing summary, score explanation,
   prospect comparison, inquiry review, findings summary, outreach status, top
-  prospects), two read-only replies written in code (current time, research
-  request status), and two that queue a research run after the owner
-  confirms (find new prospects; research a saved prospect again, including a
-  targeted run). Not built: starting the runner on demand, saved
-  conversation history. Scope is in `docs/intel/PLAN.md` section 8.
+  prospects, client summary), three read-only replies written in code
+  (current time, research request status, list of active clients), and two
+  that queue a research run after the owner confirms (find new prospects;
+  research a saved prospect again, including a targeted run). Not built:
+  starting the runner on demand, saved conversation history. Scope is in
+  `docs/intel/PLAN.md` section 8.
+- The briefing summary checks the stored 7:00 AM briefing against live
+  state in code (`lib/assistant/since-briefing.ts`), so handled items are
+  not presented as waiting.
+- Each assistant request has one 165 second deadline in code, under the
+  page's 180 second `maxDuration`; model calls, loads and client sources are
+  capped at the time remaining (`lib/assistant/run.ts`).
+- Client summaries (`lib/assistant/clients.ts`) never send Search Console
+  query text, page URLs or paths, contact emails or reporting notes to the
+  model: totals, counts and states only.
 - Assistant expansion: in progress. Current state, verified results and the
   next step are in `docs/ai/JARVIS_PROGRESS.md`. Every command passes the
   policy gate in `lib/assistant/policy.ts` (deny by default, two owner

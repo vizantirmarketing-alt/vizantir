@@ -58,6 +58,10 @@ export const TOOL_REGISTRY: Record<CommandName, ToolPolicy> = {
   outreach_status: READ,
   // Read-only: the highest priority prospects for one review status.
   top_prospects: READ,
+  // Read-only: the active clients by name, written out in code (no model answer).
+  list_clients: READ,
+  // Read-only: one client's measured totals through the client page's own loaders; never generateReport, which writes.
+  client_summary: READ,
 }
 
 /** settingsUnreadable: the stored row could not be read, so actions are off whatever it says. */

@@ -10,9 +10,15 @@ import { createResearchQueue } from '@/lib/assistant/research-store'
 import { requireIntelUser } from '@/lib/auth/allowlist'
 
 export const dynamic = 'force-dynamic'
-// Each instruction makes up to three model calls through a server action on
-// this route (interpretation, an answer and one retry; the briefing's client:
-// 45 second timeout, one SDK retry each), plus loaders.
+// Each instruction runs through a server action on this route under one
+// request deadline of 165 seconds (lib/assistant/run.ts), safely inside this
+// limit: up to three model calls (routing, an answer and one retry), each
+// capped at 45 seconds or the time remaining, with one SDK retry inside that
+// cap (lib/assistant/model.ts); every load capped at the time remaining; and
+// each client source capped at 45 seconds or the time remaining. No model
+// call starts with under 15 seconds left. The confirm click's path (research
+// limit check, the queue insert and its audit rows) is deliberately outside
+// the deadline, so a run is never queued after the owner was told it was not.
 export const maxDuration = 180
 
 export const metadata: Metadata = {

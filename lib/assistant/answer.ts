@@ -39,6 +39,8 @@ export const ANSWER_LENGTHS: Record<CommandName, AnswerLength> = {
   research_status: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
   outreach_status: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
   top_prospects: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
+  list_clients: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
+  client_summary: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
 }
 
 /** Extra rules for the commands that explain or compare scores. */
@@ -177,7 +179,7 @@ export function rawFieldNames(answer: string, context = '{}'): string[] {
  * research_status are written in code; the research commands answer with a
  * proposal, not prose.
  */
-export const FACTS_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>(['summarize_briefing', 'outreach_status', 'top_prospects', 'review_inquiries', 'summarize_findings'])
+export const FACTS_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>(['summarize_briefing', 'outreach_status', 'top_prospects', 'review_inquiries', 'summarize_findings', 'client_summary'])
 
 /** Extra rules for FACTS_COMMANDS: facts first, the owner's next step only as a marked suggestion. */
 export const FACTS_ANSWER_RULES = `
@@ -185,7 +187,8 @@ export const FACTS_ANSWER_RULES = `
 Rules for facts and suggestions:
 - The data records items; it does not rank them by urgency, importance or what to do first. State only what it records. Do not call any item the most pressing, most urgent, most immediate, most time-sensitive, most important, top priority, urgent, timely or overdue, do not say which item to act on first or which matters most, and do not otherwise rank items yourself. An order the data gives may be stated as given: prospects may be described by their supplied priorityScore, "highest priority" may be used for the prospect with the highest priorityScore, and a list may be described in the order its meaning states.
 - Do not open by telling the owner what needs their attention or what their action items are. Say what each item is as recorded, for example "two drafts are waiting for review".
-- You may end with one final paragraph, on its own line, that begins exactly "Suggestion:". It gives your own view of what the owner could look at first and why. It is the only place a judgment may appear, it must cite only facts in the data, and nothing may follow it.`
+- You may end with one final paragraph, on its own line, that begins exactly "Suggestion:". It gives your own view of what the owner could look at first and why. It is the only place a judgment may appear, it must cite only facts in the data, and nothing may follow it.
+- The Suggestion paragraph may recommend an action and may point at recorded figures, but every fact it states must be in the data. It must not infer a cause, a visitor behaviour or a trend that the data does not record. For example, do not say that new visitors are up or returning visitors are down unless the data gives those figures, and do not explain why a number moved.`
 
 /**
  * Extra rules for summarize_briefing, on top of FACTS_ANSWER_RULES: the
@@ -201,6 +204,26 @@ Rules for the briefing and the live state:
 - For a section whose checked is false, say that its live state could not be checked, and give its figures only as of the briefing time.
 - Describe each list only by its own meaning. Never describe one list using another list's meaning: Intel findings are never described as prospects or as coming from prospects, and prospects, inquiries and outreach figures are never described as findings. Do not call a list a "portion" or the "listed portion".
 - When briefingDay.isToday is false, say plainly, as briefingDay.statement does, that the briefing is from an earlier day and that no briefing has been generated today.`
+
+/** Extra rules for client_summary, on top of FACTS_ANSWER_RULES: measured numbers, real dates, changes from code. */
+export const CLIENT_SUMMARY_RULES = `
+
+Rules for a client's numbers:
+- Name each period by the dates given under periods, for example "November 3 to November 30, 2026, against October 6 to November 2, 2026". Never call a period this week, last week, this month, last month, this year or anything like it: every period here is 28 days.
+- State an increase or a decrease only where a figure's direction says so, and give its change and percentChange as supplied. Never compare two numbers yourself, work out a change, round differently or add figures together. Where direction is null, say no change can be given and why, as the source's statement says.
+- Average position: a lower number is better. Use the direction words supplied for it.
+- For a source whose state is not "read", report that state in the words of its statement. Never report it as zero, never guess its numbers, and never give one state the words of another: "not set up", "timed out", "failed" and "not connected on the server" are different.
+- Say that asking again may help only for a source whose state is "timed out". Never tell the owner to try again, ask again or wait for a source whose state is "failed" or "not connected on the server": say what its statement says needs checking.
+- queriesInTable and pagesInTable count rows in tables capped at 10. Never present them as the total number of queries or pages.
+- Core Web Vitals and uptime have their own periods: say which period a figure belongs to when it differs from the current period.`
+
+/** client_summary: relative names for a period. Every period in its data is 28 days, named by its dates. */
+const RELATIVE_PERIOD = /\b(?:this|last|past|previous|prior|current) (?:week|month|year)\b|\b(?:weekly|month-over-month|week-over-week|year-over-year)\b/gi
+
+/** Relative names for a period in a client_summary answer, anywhere in it, including the Suggestion paragraph. */
+export function relativePeriods(answer: string): string[] {
+  return [...answer.matchAll(RELATIVE_PERIOD)].map((match) => match[0])
+}
 
 export function answerSystemPrompt(length: AnswerLength, extraRules = ''): string {
   return `You answer the owner of a small web design studio inside their private business dashboard.
@@ -240,6 +263,8 @@ const TASKS: Partial<Record<CommandName, string>> = {
     'Summarize these open findings as recorded: each one\'s title, category, confidence and status, and its recorded recommended action where there is one. Optionally end with one "Suggestion:" paragraph on what to look at first and why, as the rules describe.',
   outreach_status:
     'Summarize where outreach stands from these counts and lists: what is waiting for the owner and what was sent. Use the count names and meanings as given. Name businesses only as listed, and say when a list is part of a larger total. Optionally end with one "Suggestion:" paragraph as the rules describe.',
+  client_summary:
+    'Summarize this client\'s measured numbers as recorded: for each source, its numbers for the current period by its dates, and any increase or decrease exactly as the supplied changes give it; for a source that was not read, its state as its statement gives it. Optionally end with one "Suggestion:" paragraph as the rules describe.',
   top_prospects:
     'List these prospects in the order given, highest priority first, with their recorded scores and research confidence. Say how many there are in total for this review status beside how many are listed. Optionally end with one "Suggestion:" paragraph as the rules describe.',
 }
@@ -269,9 +294,9 @@ export function buildAnswerMessage(command: CommandName, instruction: string, da
 const outputSchema = z.strictObject({ answer: z.string().trim().min(1) })
 
 /** Why an answer was refused by its own checks. */
-export type AnswerProblem = 'invalid_shape' | 'too_long' | 'invalid_url' | 'unsupported_absolute' | 'wrong_time_of_day' | 'unsupported_figure' | 'unsupported_ranking' | 'raw_field_name'
+export type AnswerProblem = 'invalid_shape' | 'too_long' | 'invalid_url' | 'unsupported_absolute' | 'wrong_time_of_day' | 'unsupported_figure' | 'unsupported_ranking' | 'raw_field_name' | 'relative_period'
 
-export type AnswerCheck = { ok: true; answer: string } | { ok: false; problem: AnswerProblem; words: number | null; claims?: AbsoluteClaim[]; greeting?: string; figures?: FigureProblem[]; rankings?: string[]; fieldNames?: string[] }
+export type AnswerCheck = { ok: true; answer: string } | { ok: false; problem: AnswerProblem; words: number | null; claims?: AbsoluteClaim[]; greeting?: string; figures?: FigureProblem[]; rankings?: string[]; fieldNames?: string[]; periods?: string[] }
 
 /** The absolute-claim check, for explain_score and compare_prospects. */
 export type ClaimCheck = { facts: ClaimFacts; compare: boolean }
@@ -336,7 +361,7 @@ export function writesLink(answer: string, context: string): boolean {
 }
 
 /** The validated answer, or the rule it broke. context is the JSON the answer was written from. */
-export function validateAnswer(raw: string, context: string, maxWords: number = ANSWER_MAX_WORDS, claimCheck?: ClaimCheck, now?: Date, factsOnly = false): AnswerCheck {
+export function validateAnswer(raw: string, context: string, maxWords: number = ANSWER_MAX_WORDS, claimCheck?: ClaimCheck, now?: Date, factsOnly = false, datedPeriods = false): AnswerCheck {
   let json: unknown
   try {
     json = JSON.parse(escapeRawControls(stripFences(raw)))
@@ -362,6 +387,11 @@ export function validateAnswer(raw: string, context: string, maxWords: number = 
     const rankings = rankingPhrases(answer, context)
     if (rankings.length > 0) return { ok: false, problem: 'unsupported_ranking', words, rankings }
   }
+  if (datedPeriods) {
+    // client_summary: every period is 28 days and named by its dates, so "this week" or "last month" is never true.
+    const periods = relativePeriods(answer)
+    if (periods.length > 0) return { ok: false, problem: 'relative_period', words, periods }
+  }
   if (claimCheck !== undefined) {
     const claims = checkAbsoluteClaims(answer, claimCheck.facts, claimCheck.compare)
     if (claims.length > 0) return { ok: false, problem: 'unsupported_absolute', words, claims }
@@ -383,6 +413,8 @@ export function answerRetryInstruction(check: Extract<AnswerCheck, { ok: false }
           ? `Your previous answer stated figures or phrases the data does not support: ${(check.figures ?? []).map((figure) => `"${figure.phrase}" (${figure.reason})`).join('; ')}. Do no arithmetic: for what a rating cost, use only the supplied pointsNotEarned figures, and do not call any result the worst or best possible.`
         : check.problem === 'unsupported_ranking'
           ? `Your previous answer ranked items outside the Suggestion paragraph: ${(check.rankings ?? []).map((phrase) => `"${phrase}"`).join(', ')}. The data does not rank items. State only what it records, and put any view of what to look at first in one final paragraph, on its own line, that begins exactly "Suggestion:" and cites only facts in the data.`
+        : check.problem === 'relative_period'
+          ? `Your previous answer named a period with relative words: ${(check.periods ?? []).map((phrase) => `"${phrase}"`).join(', ')}. Every period in the data is 28 days. Name each one by the dates given under periods.`
         : check.problem === 'raw_field_name'
           ? `Your previous answer wrote data key names as identifiers: ${(check.fieldNames ?? []).map((name) => `"${name}" (write "${plainWords(name)}")`).join(', ')}. Write every name as plain words, never as a key from the data.`
         : check.problem === 'wrong_time_of_day'
@@ -415,17 +447,22 @@ export async function writeAnswer(
   const length = ANSWER_LENGTHS[command]
   const scored = command === 'explain_score' || command === 'compare_prospects'
   const factsOnly = FACTS_COMMANDS.has(command)
-  const extraRules = scored ? SCORE_ANSWER_RULES : factsOnly ? FACTS_ANSWER_RULES + (command === 'summarize_briefing' ? LIVE_BRIEFING_RULES : '') : ''
+  const extraRules = scored
+    ? SCORE_ANSWER_RULES
+    : factsOnly
+      ? FACTS_ANSWER_RULES + (command === 'summarize_briefing' ? LIVE_BRIEFING_RULES : command === 'client_summary' ? CLIENT_SUMMARY_RULES : '')
+      : ''
+  const datedPeriods = command === 'client_summary'
   const system = answerSystemPrompt(length, extraRules) + (history.length === 0 ? '' : ANSWER_CONVERSATION_RULES)
   const claimCheck: ClaimCheck | undefined = scored && claims !== undefined ? { facts: claims, compare: command === 'compare_prospects' } : undefined
   const first = await callModel({ system, user })
   if (!first.ok) return { ok: false, reason: 'model_error', attempts: 1 }
-  const firstCheck = validateAnswer(first.text, context, length.max, claimCheck, now, factsOnly)
+  const firstCheck = validateAnswer(first.text, context, length.max, claimCheck, now, factsOnly, datedPeriods)
   if (firstCheck.ok) return { ok: true, answer: firstCheck.answer, attempts: 1 }
 
   const second = await callModel({ system: system + answerRetryInstruction(firstCheck, length), user })
   if (!second.ok) return { ok: false, reason: 'model_error', attempts: 2 }
-  const secondCheck = validateAnswer(second.text, context, length.max, claimCheck, now, factsOnly)
+  const secondCheck = validateAnswer(second.text, context, length.max, claimCheck, now, factsOnly, datedPeriods)
   if (secondCheck.ok) return { ok: true, answer: secondCheck.answer, attempts: 2 }
   return { ok: false, reason: `answer_${secondCheck.problem}`, attempts: 2 }
 }

@@ -19,6 +19,14 @@ import 'server-only'
  * status of exactly the inquiries the briefing names (id and status only),
  * the review status of exactly the prospects it names (id and review_status
  * only), and the unreviewed count through fetchProspects.
+ * Clients, for list_clients and client_summary, through the client page's
+ * own loaders and cache, unchanged:
+ *   activeClients      loadActiveClients                   lib/clients/load.ts
+ *   clientWindow       dashboardWindow                     lib/clients/dashboard.ts
+ *   clientGa4 and the  loadClientDashboard, one source at a time (below)
+ *   other three
+ * Report generation (lib/reports/generate.ts) writes a report row; nothing
+ * here imports or calls it.
  * Nothing here inserts, updates, deletes, calls an RPC or fetches a URL.
  */
 
@@ -36,6 +44,28 @@ import { loadLeadFacts } from '@/lib/outreach/lead-facts'
 import { loadSiteReviewStates } from '@/lib/outreach/site-reviews/load'
 import { fetchProspectDetail, fetchProspects } from '@/lib/prospects/load'
 import { createSupabaseServiceRole } from '@/lib/supabase/service'
+import { dashboardWindow, loadClientDashboard } from '@/lib/clients/dashboard'
+import { loadActiveClients, type IntelClient } from '@/lib/clients/load'
+
+/**
+ * One source of one client through loadClientDashboard, unchanged: the client
+ * is passed with only that source's column filled in, so the loader reads that
+ * source alone (the others are "not configured" to it and make no call) under
+ * the same cache keys as the client page. The GA4 source also brings the
+ * page's GA4 audience read, which the loader ties to the same column; its
+ * result is not used here.
+ */
+type ClientSourceName = 'ga4' | 'gsc' | 'crux' | 'uptime'
+
+function onlySource(client: IntelClient, source: ClientSourceName): IntelClient {
+  return {
+    ...client,
+    ga4PropertyId: source === 'ga4' ? client.ga4PropertyId : null,
+    gscSiteUrl: source === 'gsc' ? client.gscSiteUrl : null,
+    cruxOrigin: source === 'crux' ? client.cruxOrigin : null,
+    uptimerobotMonitorId: source === 'uptime' ? client.uptimerobotMonitorId : null,
+  }
+}
 
 function toCandidate(row: unknown): ProspectCandidate | null {
   if (typeof row !== 'object' || row === null) return null
@@ -202,4 +232,13 @@ export const assistantSources: AssistantSources = {
       return null
     }
   },
+  async activeClients() {
+    const result = await loadActiveClients()
+    return result.ok ? result.clients : null
+  },
+  clientWindow: (now) => dashboardWindow(now),
+  clientGa4: async (client, now) => (await loadClientDashboard(onlySource(client, 'ga4'), now)).ga4,
+  clientGsc: async (client, now) => (await loadClientDashboard(onlySource(client, 'gsc'), now)).gsc,
+  clientCrux: async (client, now) => (await loadClientDashboard(onlySource(client, 'crux'), now)).crux,
+  clientUptime: async (client, now) => (await loadClientDashboard(onlySource(client, 'uptime'), now)).uptime,
 }

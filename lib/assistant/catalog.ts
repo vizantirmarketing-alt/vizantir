@@ -25,6 +25,8 @@ export const COMMANDS = [
   'research_status',
   'outreach_status',
   'top_prospects',
+  'list_clients',
+  'client_summary',
 ] as const
 export type CommandName = (typeof COMMANDS)[number]
 
@@ -35,6 +37,8 @@ export const NOT_AVAILABLE_COMMANDS: readonly CommandName[] = []
 export const INSTRUCTION_MAX = 500
 /** Longest prospect reference, in characters. */
 export const PROSPECT_REF_MAX = 200
+/** Longest client reference, in characters. */
+export const CLIENT_REF_MAX = 200
 export const COMPARE_MIN = 2
 export const COMPARE_MAX = 5
 export const FINDINGS_LIMIT_MAX = 20
@@ -79,6 +83,8 @@ export const commandSchema = z.discriminatedUnion('command', [
       })
       .default({}),
   }),
+  z.strictObject({ command: z.literal('list_clients'), params: z.strictObject({}).default({}) }),
+  z.strictObject({ command: z.literal('client_summary'), params: z.strictObject({ client: z.string().trim().min(1).max(CLIENT_REF_MAX) }) }),
 ])
 export type Command = z.infer<typeof commandSchema>
 
@@ -98,6 +104,8 @@ export const COMMAND_LABELS: Record<CommandName, string> = {
   research_status: 'Show where research requests from this page stand',
   outreach_status: 'Summarize outreach: counts and what is waiting',
   top_prospects: 'List the highest priority prospects',
+  list_clients: 'List the active clients',
+  client_summary: "Summarize a client's site numbers",
 }
 
 /** The quiet line above an answer: how the instruction was read, from the validated command only. */
@@ -107,6 +115,8 @@ export function understoodAs(command: Command): string {
     case 'explain_score':
     case 'research_prospect':
       return `${label}: ${command.params.prospect}`
+    case 'client_summary':
+      return `${label}: ${command.params.client}`
     case 'compare_prospects':
       return `${label}: ${command.params.prospects.join(', ')}`
     case 'summarize_findings':
@@ -131,9 +141,14 @@ export const EXAMPLES: readonly { text: string; prefill: string }[] = [
   { text: 'How is my outreach going?', prefill: 'How is my outreach going?' },
   { text: 'Show my five highest priority unreviewed prospects', prefill: 'Show my five highest priority unreviewed prospects' },
   { text: 'How is my research going?', prefill: 'How is my research going?' },
+  { text: 'List my clients', prefill: 'List my clients' },
+  { text: "How is a client's site doing? Name the client", prefill: 'How is the site doing for ' },
   { text: 'Find new prospects: a number, an industry and a market (you confirm before anything is queued)', prefill: 'Find 10 ' },
   { text: 'Research a saved prospect again, by name or domain (you confirm before anything is queued)', prefill: 'Research again: ' },
 ]
 
+/** Shown while an instruction is being answered. No duration: a client summary on a cold cache takes longer than the rest. */
+export const WORKING_NOTE = 'Working on it. Most answers come back quickly. A client summary can take longer when its figures have to be fetched fresh from Google and UptimeRobot.'
+
 export const UNSUPPORTED_MESSAGE =
-  'This page answers from data the dashboard already stores. It can summarize the latest briefing, explain a prospect score, compare two to five prospects, review open inbound inquiries, summarize open findings, summarize outreach counts and what is waiting, list the highest priority prospects, show where research requests from this page stand, and tell you the current date and time. It can also queue research, after you confirm: to find new prospects, given a number, an industry and a market, or to research one saved prospect again.'
+  'This page answers from data the dashboard already stores. It can summarize the latest briefing, explain a prospect score, compare two to five prospects, review open inbound inquiries, summarize open findings, summarize outreach counts and what is waiting, list the highest priority prospects, show where research requests from this page stand, list the active clients, summarize the site numbers of one client, and tell you the current date and time. It can also queue research, after you confirm: to find new prospects, given a number, an industry and a market, or to research one saved prospect again.'

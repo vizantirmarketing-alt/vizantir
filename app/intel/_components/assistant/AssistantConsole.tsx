@@ -6,7 +6,7 @@ import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { Panel } from '@/app/intel/_components/ui/Panel'
 import { TextAction } from '@/app/intel/_components/ui/TextAction'
-import { EXAMPLES, INSTRUCTION_MAX } from '@/lib/assistant/catalog'
+import { EXAMPLES, INSTRUCTION_MAX, WORKING_NOTE } from '@/lib/assistant/catalog'
 import type { RecordLink } from '@/lib/assistant/context'
 import { historyFrom, type FinishedTurn } from '@/lib/assistant/history'
 import type { Switches } from '@/lib/assistant/policy'
@@ -283,7 +283,7 @@ export function AssistantConsole({ initialRequests, switches }: { initialRequest
 
       {pending ? (
         <p className="intel-secondary text-meta" role="status">
-          Working on it. This can take up to a minute.
+          {WORKING_NOTE}
         </p>
       ) : null}
 

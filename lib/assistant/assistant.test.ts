@@ -3,6 +3,7 @@
 // a scripted model, memory sources and fictional records on reserved example
 // domains. No network or database.
 import assert from 'node:assert/strict'
+import Anthropic from '@anthropic-ai/sdk'
 import { describe, it } from 'node:test'
 
 import { assembleBriefingContent } from '@/lib/briefing/context'
@@ -14,7 +15,7 @@ import type { ProspectDetail, ProspectEvidenceRow } from '@/lib/prospects/load'
 import { scoreProspect, type FactorRatings } from '@/lib/prospects/rubric'
 
 import { ANSWER_CONVERSATION_RULES, ANSWER_LENGTHS, ANSWER_MAX_WORDS, ANSWER_SYSTEM_PROMPT, FACTS_COMMANDS, escapeRawControls, rankingPhrases, rawFieldNames, validateAnswer, writesLink } from './answer'
-import { ASSISTANT_MAX_PER_HOUR, ASSISTANT_RATE_LIMIT_KEY, COMMANDS, EXAMPLES, INSTRUCTION_MAX, TOP_PROSPECTS_MAX, UNSUPPORTED_MESSAGE } from './catalog'
+import { ASSISTANT_MAX_PER_HOUR, ASSISTANT_RATE_LIMIT_KEY, COMMANDS, EXAMPLES, INSTRUCTION_MAX, TOP_PROSPECTS_MAX, UNSUPPORTED_MESSAGE, WORKING_NOTE } from './catalog'
 import { BRIEFING_LIST_MEANINGS, BRIEFING_OUTREACH_COUNTS_NOTE, LIVE_OUTREACH_COUNTS_NOTE, CONTEXT_MAX_CHARS, FINDINGS_NOTE, OUTREACH_LINK, OUTSIDE_TEXT_NOTE, laTime, localizeInstants, type AssistantSources, type InquiryRow, type InquiryStatusRead, type StoredBriefingRead } from './context'
 import { ANSWER_HISTORY_REPLY_CHARS, HISTORY_ASKED_MAX, HISTORY_MAX_TURNS, HISTORY_REPLY_MAX, historyFrom, historySchema, type HistoryTurn } from './history'
 import { INTERPRET_CONVERSATION_RULES, INTERPRET_SYSTEM_PROMPT, parseInterpretation } from './interpret'
@@ -32,6 +33,8 @@ import {
   ANSWER_REFUSED,
   FAILURE_REASONS,
   ASSISTANT_OFF,
+  CLIENTS_UNAVAILABLE,
+  CLIENT_GONE,
   NO_TOP_PROSPECTS,
   AUDIT_UNAVAILABLE,
   SETTINGS_UNREADABLE,
@@ -49,6 +52,9 @@ import {
   assistantRateLimit,
   chooseMessage,
   formatAssistantLog,
+  MIN_MODEL_CALL_MS,
+  MODEL_CALL_MAX_MS,
+  REQUEST_DEADLINE_MS,
   handleAssistantRequest,
   noMatchMessage,
   type AssistantDeps,
@@ -75,6 +81,23 @@ import {
   type ResearchRunRecord,
   type TargetRequest,
 } from './research'
+import type { DashboardCruxResult, DashboardGa4Result, DashboardGscResult, DashboardUptimeResult, DashboardWindow } from '@/lib/clients/dashboard'
+import type { IntelClient } from '@/lib/clients/load'
+import type { Ga4ReportData } from '@/lib/reports/ga4'
+import {
+  CLIENT_SOURCE_TIMEOUT_MS,
+  CRUX_LAB_ONLY,
+  CRUX_NO_FIELD_DATA,
+  GSC_NO_ROWS,
+  UPTIME_NOT_STARTED,
+  failedStatement,
+  notConnectedStatement,
+  timedOutStatement,
+  loadClientSummary,
+  notSetUpStatement,
+  uptimePartialStatement,
+  withinTime,
+} from './clients'
 import { FINDING_NO_LONGER_OPEN, INQUIRY_DELETED, PROSPECT_REMOVED, notCheckedStatement } from './since-briefing'
 
 const HALCYON = '0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a'
@@ -193,7 +216,118 @@ const BRIEFING: StoredBriefingRead = {
   content: { ...assembleBriefingContent(fixtureInputs(), { now: FIXTURE_NOW, windows: FIXTURE_WINDOWS }), outreach: OUTREACH },
 }
 
-type Counts = { briefing: number; detail: number; search: number; inquiries: number; findings: number; outreach: number; top: number; count: number; inquiryIds: number; prospectIds: number }
+/* ---------- Clients, with personal and outside text planted: none of it may reach the model ---------- */
+
+const CLIENT_SECRETS = [
+  'owner@sunrise-dental.example',
+  'REPORTING CONTEXT SECRET',
+  'ENGAGEMENT SECRET',
+  'secret query jane doe',
+  'sunrise-dental.example/patients/jane-doe',
+  '/patients/jane-doe-path',
+  'SECRET INCIDENT REASON',
+  'svc-intel@vizantir-intel.iam.gserviceaccount.com',
+  'BEGIN PRIVATE KEY',
+  'SECRET_EVENT_NAME',
+  '987654321',
+  'sc-domain:sunrise-dental.example',
+  '778899',
+]
+
+function intelClient(id: string, name: string, slug: string, site: string, overrides: Partial<IntelClient> = {}): IntelClient {
+  return {
+    id,
+    name,
+    slug,
+    siteUrl: `https://www.${site}/`,
+    contactEmail: `owner@${site}`,
+    careTier: 'care',
+    ga4PropertyId: '987654321',
+    gscSiteUrl: `sc-domain:${site}`,
+    cruxOrigin: `https://www.${site}`,
+    uptimerobotMonitorId: '778899',
+    engagementMetrics: { note: 'ENGAGEMENT SECRET' },
+    reportingContext: 'REPORTING CONTEXT SECRET',
+    active: true,
+    ...overrides,
+  }
+}
+
+const SUNRISE_DENTAL = intelClient('c1000000-0000-4000-8000-000000000001', 'Fictional Sunrise Dental', 'sunrise-dental', 'sunrise-dental.example')
+const SUNRISE_LAW = intelClient('c1000000-0000-4000-8000-000000000002', 'Fictional Sunrise Law', 'sunrise-law', 'sunrise-law.example', { careTier: 'growth' })
+const CANYON_CAFE = intelClient('c1000000-0000-4000-8000-000000000003', 'Fictional Canyon Cafe', 'canyon-cafe', 'canyon-cafe.example', {
+  careTier: 'essential',
+  ga4PropertyId: null,
+  gscSiteUrl: null,
+  cruxOrigin: null,
+  uptimerobotMonitorId: null,
+})
+const CLIENTS: IntelClient[] = [CANYON_CAFE, SUNRISE_DENTAL, SUNRISE_LAW]
+
+/** The client page's window for FIXTURE_NOW (Nov 10, 2026): Oct 13 to Nov 9, against Sep 15 to Oct 12. */
+const CLIENT_WINDOW: DashboardWindow = { startDate: '2026-10-13', endDate: '2026-11-09', priorStartDate: '2026-09-15', priorEndDate: '2026-10-12' }
+
+function ga4Data(sessions: number, users: number, keyEvents: number[]): Ga4ReportData {
+  return {
+    sessions,
+    totalUsers: users,
+    newUsers: Math.round(users / 2),
+    returningUsers: Math.round(users / 3),
+    newUserSessions: 1,
+    returningUserSessions: 1,
+    channelGroups: [{ channel: 'svc-intel@vizantir-intel.iam.gserviceaccount.com', sessions: 5 }],
+    topPages: [{ pagePath: '/patients/jane-doe-path', screenPageViews: 40, averageSessionDuration: 30 }],
+    conversions: keyEvents.map((count, i) => ({ eventName: i === 0 ? 'generate_lead' : 'SECRET_EVENT_NAME', keyEvents: count })),
+  }
+}
+const GA4_RESULT: DashboardGa4Result = { ok: true, current: ga4Data(1200, 900, [30, 5]), prior: ga4Data(1000, 1000, [25]) }
+
+const GSC_PRIOR = { clicks: 250, impressions: 12000, ctr: 250 / 12000, position: 14.04 }
+function gscRow(key: string) {
+  return { key, clicks: 5, impressions: 50, ctr: 0.1, position: 3, prior: null, clicksChange: null, impressionsChange: null, ctrChange: null, positionChange: null }
+}
+const GSC_RESULT: DashboardGscResult = {
+  ok: true,
+  current: {
+    current: { clicks: 300, impressions: 10000, ctr: 0.03, position: 12.34 },
+    prior: GSC_PRIOR,
+    clicksChange: 50,
+    impressionsChange: -2000,
+    ctrChange: 0.03 - 250 / 12000,
+    positionChange: 12.34 - 14.04,
+    topQueries: [gscRow('secret query jane doe'), gscRow('BEGIN PRIVATE KEY query')],
+    topPages: [gscRow('https://sunrise-dental.example/patients/jane-doe')],
+    emptyRows: false,
+  },
+  prior: GSC_PRIOR,
+}
+
+const CRUX_RESULT: DashboardCruxResult = {
+  ok: true,
+  kind: 'metrics',
+  current: {
+    formFactor: 'PHONE',
+    collectionPeriod: { firstDate: '2026-10-11', lastDate: '2026-11-07' },
+    lcp: { p75: 2100, threshold: 2500, passed: true },
+    inp: { p75: 250, threshold: 200, passed: false },
+    cls: { p75: 0.05, threshold: 0.1, passed: true },
+  },
+}
+
+const UPTIME_RESULT: DashboardUptimeResult = {
+  ok: true,
+  current: {
+    uptimePercentage: 99.954,
+    coverage: 'full',
+    monitorCreatedAt: '2025-01-02T03:04:05.000Z',
+    incidents: [
+      { startedAt: '2026-10-20T03:00:00.000Z', durationSeconds: 300, reason: 'SECRET INCIDENT REASON' },
+      { startedAt: '2026-11-01T03:00:00.000Z', durationSeconds: 60, reason: null },
+    ],
+  },
+}
+
+type Counts = { briefing: number; detail: number; search: number; inquiries: number; findings: number; outreach: number; top: number; count: number; inquiryIds: number; prospectIds: number; clients: number; clientReads: number }
 
 /* Raw outreach reads, as the Outreach page's loaders return them, with personal data planted: none of it may reach the model. */
 const PII = ['jane@acme.example', 'bob@bravo.example', 'hello@delta.example', 'fox@foxtrot.example', '702-555-0101', '702-555-0199', 'Jane Contact', 'SECRET SUBJECT', 'SECRET BODY', 'SECRET FOOTER', 'mailbox refused']
@@ -267,7 +401,7 @@ const OUTREACH_INPUTS: Omit<OutreachInputs, 'now'> = {
 }
 
 function memorySources(overrides: Partial<AssistantSources> = {}): { sources: AssistantSources; counts: Counts } {
-  const counts: Counts = { briefing: 0, detail: 0, search: 0, inquiries: 0, findings: 0, outreach: 0, top: 0, count: 0, inquiryIds: 0, prospectIds: 0 }
+  const counts: Counts = { briefing: 0, detail: 0, search: 0, inquiries: 0, findings: 0, outreach: 0, top: 0, count: 0, inquiryIds: 0, prospectIds: 0, clients: 0, clientReads: 0 }
   const candidates: ProspectCandidate[] = Object.values(PROSPECTS).map(({ prospect: p }) => ({ id: p.id, name: p.name, domain: p.domain, market: p.market, industry: p.industry }))
   const sources: AssistantSources = {
     async latestBriefing() {
@@ -317,6 +451,27 @@ function memorySources(overrides: Partial<AssistantSources> = {}): { sources: As
     async prospectStatuses(ids) {
       counts.prospectIds++
       return new Map(ids.flatMap((id) => (PROSPECTS[id] ? [[id, PROSPECTS[id]!.prospect.reviewStatus as string] as const] : [])))
+    },
+    async activeClients() {
+      counts.clients++
+      return CLIENTS
+    },
+    clientWindow: () => CLIENT_WINDOW,
+    async clientGa4() {
+      counts.clientReads++
+      return GA4_RESULT
+    },
+    async clientGsc() {
+      counts.clientReads++
+      return GSC_RESULT
+    },
+    async clientCrux() {
+      counts.clientReads++
+      return CRUX_RESULT
+    },
+    async clientUptime() {
+      counts.clientReads++
+      return UPTIME_RESULT
     },
     ...overrides,
   }
@@ -2538,7 +2693,7 @@ describe('summarize_briefing: the morning briefing checked against live state in
 
   it('nothing but reads happens: one read per section, no write, no research queued, no prospect lookups', async () => {
     const { t } = await summarize({})
-    assert.deepEqual(t.counts, { briefing: 1, detail: 0, search: 0, inquiries: 1, findings: 1, outreach: 1, top: 0, count: 1, inquiryIds: 1, prospectIds: 1 })
+    assert.deepEqual(t.counts, { briefing: 1, detail: 0, search: 0, inquiries: 1, findings: 1, outreach: 1, top: 0, count: 1, inquiryIds: 1, prospectIds: 1, clients: 0, clientReads: 0 })
     assert.deepEqual([t.research.inserts.length, t.research.targetedInserts.length], [0, 0])
     assert.deepEqual(t.audits.map((entry) => `${entry.tool}:${entry.phase}:${entry.outcome}`), ['summarize_briefing:read:allowed'])
   })
@@ -2547,7 +2702,7 @@ describe('summarize_briefing: the morning briefing checked against live state in
     const t = deps([SUMMARIZE], {}, { latestBriefing: async () => ({ ok: true, briefing: null }) })
     const reply = await handleAssistantRequest(t.deps, ask('What needs my attention today?'))
     assert.ok(reply.ok && reply.kind === 'reply' && reply.message === NO_BRIEFING)
-    assert.deepEqual(t.counts, { briefing: 0, detail: 0, search: 0, inquiries: 0, findings: 0, outreach: 0, top: 0, count: 0, inquiryIds: 0, prospectIds: 0 })
+    assert.deepEqual(t.counts, { briefing: 0, detail: 0, search: 0, inquiries: 0, findings: 0, outreach: 0, top: 0, count: 0, inquiryIds: 0, prospectIds: 0, clients: 0, clientReads: 0 })
   })
 
   it('the other commands are unaffected: one read of their own source, no live briefing rules, no sinceBriefing', async () => {
@@ -2720,9 +2875,9 @@ describe('facts in the body, a judgment only in a marked Suggestion, for every c
   const OUTREACH = { command: 'outreach_status', params: {} }
   const TOP = { command: 'top_prospects', params: {} }
 
-  it('applies to the briefing, outreach, top prospects, inquiries and findings, and not to the score commands', () => {
-    assert.deepEqual([...FACTS_COMMANDS].sort(), ['outreach_status', 'review_inquiries', 'summarize_briefing', 'summarize_findings', 'top_prospects'])
-    for (const command of ['explain_score', 'compare_prospects', 'current_time', 'research_status', 'find_prospects', 'research_prospect'] as const) assert.equal(FACTS_COMMANDS.has(command), false, command)
+  it('applies to the briefing, outreach, top prospects, inquiries, findings and client summaries, and not to the score commands', () => {
+    assert.deepEqual([...FACTS_COMMANDS].sort(), ['client_summary', 'outreach_status', 'review_inquiries', 'summarize_briefing', 'summarize_findings', 'top_prospects'])
+    for (const command of ['explain_score', 'compare_prospects', 'current_time', 'research_status', 'find_prospects', 'research_prospect', 'list_clients'] as const) assert.equal(FACTS_COMMANDS.has(command), false, command)
   })
 
   it('an outreach_status answer that ranks in its body is refused, retried with the reason, and the corrected answer shown', async () => {
@@ -3065,5 +3220,557 @@ describe('outreach count notes say where the counts come from', () => {
     const outreach = (data(morning.calls[1]!).briefing as { outreach: { note: string } }).outreach
     assert.equal(outreach.note, BRIEFING_OUTREACH_COUNTS_NOTE)
     assert.match(outreach.note, /when the briefing was generated/)
+  })
+})
+
+/* ---------- J5: list_clients and client_summary ---------- */
+
+describe('list_clients: the active clients, answered in code', () => {
+  it('lists every active client by name with its site and links to each client page, with no answering model call', async () => {
+    const t = deps([{ command: 'list_clients', params: {} }])
+    const reply = await handleAssistantRequest(t.deps, ask('Who are my clients?'))
+    assert.ok(reply.ok && reply.kind === 'reply' && reply.command === 'list_clients', JSON.stringify(reply))
+    assert.equal(t.calls.length, 1, 'only the routing call')
+    assert.equal(
+      reply.message,
+      '3 active clients, by name:\n\nFictional Canyon Cafe (canyon-cafe.example)\nFictional Sunrise Dental (sunrise-dental.example)\nFictional Sunrise Law (sunrise-law.example)',
+    )
+    assert.deepEqual(reply.links, [
+      { label: 'Fictional Canyon Cafe', href: `/intel/clients/${CANYON_CAFE.id}` },
+      { label: 'Fictional Sunrise Dental', href: `/intel/clients/${SUNRISE_DENTAL.id}` },
+      { label: 'Fictional Sunrise Law', href: `/intel/clients/${SUNRISE_LAW.id}` },
+      { label: 'Clients', href: '/intel/clients' },
+    ])
+    for (const secret of CLIENT_SECRETS) assert.equal(JSON.stringify(reply).includes(secret), false, secret)
+    assert.deepEqual([t.counts.clients, t.counts.clientReads], [1, 0])
+    assert.deepEqual(t.audits.map((entry) => `${entry.tool}:${entry.actionClass}:${entry.phase}:${entry.outcome}`), ['list_clients:A0:read:allowed'])
+  })
+
+  it('no active clients, or a failed read, is said plainly', async () => {
+    const none = deps([{ command: 'list_clients', params: {} }], {}, { activeClients: async () => [] })
+    const empty = await handleAssistantRequest(none.deps, ask('Who are my clients?'))
+    assert.ok(empty.ok && empty.kind === 'reply' && empty.message === 'There are no active clients yet. Clients are listed on the Clients page.')
+    const broken = deps([{ command: 'list_clients', params: {} }], {}, { activeClients: async () => null })
+    const failed = await handleAssistantRequest(broken.deps, ask('Who are my clients?'))
+    assert.ok(!failed.ok && failed.error === CLIENTS_UNAVAILABLE)
+  })
+})
+
+describe('client_summary: one client, resolved in code, from the client page loaders', () => {
+  const SUMMARY = (client: string) => ({ command: 'client_summary', params: { client } })
+  type SourceBlock = Record<string, unknown> & { state: string; statement?: string; description: string }
+  type Sent = {
+    client: { name: string; site: string; careTier: string }
+    periods: { current: { from: string; to: string; days: number }; prior: { from: string; to: string; days: number } }
+    googleAnalytics: SourceBlock
+    searchConsole: SourceBlock
+    coreWebVitals: SourceBlock
+    uptime: SourceBlock
+  }
+  const summarize = async (client: string, sources: Partial<AssistantSources> = {}, overrides: Partial<AssistantDeps> = {}) => {
+    const t = deps([SUMMARY(client), ANSWER], overrides, sources)
+    const reply = await handleAssistantRequest(t.deps, ask(`How is the ${client} site doing?`))
+    return { t, reply, sent: (t.calls.length > 1 ? data(t.calls[1]!) : {}) as unknown as Sent }
+  }
+
+  it('end to end: resolves the client, reads the four sources, and answers with a link to the client page', async () => {
+    const { t, reply, sent } = await summarize('Sunrise Dental')
+    const answer = answered(reply)
+    assert.equal(answer.understoodAs, "Summarize a client's site numbers: Sunrise Dental")
+    assert.deepEqual(answer.links, [{ label: 'Fictional Sunrise Dental', href: `/intel/clients/${SUNRISE_DENTAL.id}` }])
+    assert.deepEqual(sent.client, { name: 'Fictional Sunrise Dental', site: 'sunrise-dental.example', careTier: 'Care' })
+    assert.deepEqual(sent.periods.current, { from: 'Tuesday, October 13, 2026', to: 'Monday, November 9, 2026', days: 28 })
+    assert.deepEqual(sent.periods.prior, { from: 'Tuesday, September 15, 2026', to: 'Monday, October 12, 2026', days: 28 })
+    for (const block of [sent.googleAnalytics, sent.searchConsole, sent.coreWebVitals, sent.uptime]) {
+      assert.equal(block.state, 'read')
+      assert.ok(block.description.length > 20)
+    }
+    assert.deepEqual([t.counts.clients, t.counts.clientReads], [1, 4])
+    assert.match(t.calls[1]!.system, /Rules for a client's numbers/)
+    assert.match(t.calls[1]!.system, /Rules for facts and suggestions/)
+  })
+
+  it('changes are computed in code, from the rounded figures, with directions in words', async () => {
+    const { sent } = await summarize('Sunrise Dental')
+    const ga = sent.googleAnalytics as Record<string, Record<string, unknown>>
+    assert.deepEqual(ga.sessions, { meaning: 'Sessions: visits to the site.', current: 1200, prior: 1000, change: 200, percentChange: 20, direction: 'increase' })
+    assert.deepEqual([ga.users!.change, ga.users!.percentChange, ga.users!.direction], [-100, -10, 'decrease'])
+    // Conversions are GA4 key events added up over every event: 30 + 5 against 25.
+    assert.deepEqual([ga.conversions!.current, ga.conversions!.prior, ga.conversions!.change, ga.conversions!.percentChange], [35, 25, 10, 40])
+    const sc = sent.searchConsole as Record<string, Record<string, unknown>>
+    assert.deepEqual([sc.clicks!.change, sc.clicks!.percentChange, sc.impressions!.direction], [50, 20, 'decrease'])
+    assert.deepEqual([sc.clickThroughRate!.current, sc.clickThroughRate!.prior, sc.clickThroughRate!.change, sc.clickThroughRate!.changeUnit], [3, 2.08, 0.92, 'percentage points'])
+    assert.deepEqual([sc.averagePosition!.current, sc.averagePosition!.prior, sc.averagePosition!.change], [12.3, 14, -1.7])
+    assert.match(sc.averagePosition!.direction as string, /^lower number, which is better/)
+    assert.deepEqual([sc.queriesInTable!.count, sc.pagesInTable!.count], [2, 1])
+    assert.match(sc.queriesInTable!.meaning as string, /not the total number of queries/)
+    const cwv = sent.coreWebVitals as Record<string, unknown>
+    assert.equal(cwv.assessment, 'Failed: 2 of 3 Core Web Vitals met their thresholds.')
+    assert.deepEqual((cwv.metrics as { result: string }[]).map((m) => m.result), ['passed', 'failed', 'passed'])
+    const up = sent.uptime as Record<string, { value?: number; count?: number }>
+    assert.deepEqual([up.uptimePercent!.value, up.incidents!.count], [99.95, 2])
+  })
+
+  it('privacy: nothing planted reaches either model call, and no raw date or timestamp does', async () => {
+    const { t } = await summarize('Sunrise Dental')
+    for (const call of t.calls) for (const secret of CLIENT_SECRETS) assert.equal(call.user.includes(secret), false, secret)
+    const user = t.calls[1]!.user
+    assert.equal(/\d{4}-\d{2}-\d{2}/.test(user), false, /\d{4}-\d{2}-\d{2}\S*/.exec(user)?.[0])
+    assert.equal(/\bUTC\b/.test(user), false)
+    for (const word of ['contactEmail', 'reportingContext', 'engagementMetrics', 'topQueries', 'topPages', 'pagePath', 'startedAt', 'reason', 'monitorCreatedAt', 'ga4PropertyId', 'gscSiteUrl', 'cruxOrigin', 'uptimerobotMonitorId', 'channel']) {
+      assert.equal(new RegExp(`"${word}`).test(user), false, word)
+    }
+  })
+
+  it('resolution: by name, slug or site; several are choices; none says so; nothing loads until one is picked', async () => {
+    for (const ref of ['sunrise dental', 'sunrise-dental', 'https://www.sunrise-dental.example/about', 'SUNRISE-DENTAL.EXAMPLE']) {
+      const { sent } = await summarize(ref)
+      assert.equal(sent.client.name, 'Fictional Sunrise Dental', ref)
+    }
+    const many = await summarize('Sunrise')
+    assert.ok(many.reply.ok && many.reply.kind === 'choose', JSON.stringify(many.reply))
+    assert.deepEqual(many.reply.candidates, [
+      { id: SUNRISE_DENTAL.id, name: 'Fictional Sunrise Dental', domain: 'sunrise-dental.example', market: null, industry: null },
+      { id: SUNRISE_LAW.id, name: 'Fictional Sunrise Law', domain: 'sunrise-law.example', market: null, industry: null },
+    ])
+    assert.equal(many.reply.message, 'Several active clients match "Sunrise". Choose one to continue. Nothing has run yet.')
+    assert.deepEqual([many.t.calls.length, many.t.counts.clientReads], [1, 0])
+    const none = await summarize('Nowhere Bakery')
+    assert.ok(none.reply.ok && none.reply.kind === 'reply')
+    assert.equal(none.reply.message, 'No active client matches "Nowhere Bakery". Check the name or the site, or see the Clients page.')
+    assert.deepEqual([none.t.calls.length, none.t.counts.clientReads], [1, 0])
+  })
+
+  it('a pick is checked against the active clients: a real pick answers, a forged or inactive client id is refused with nothing read', async () => {
+    const pick = (id: string) => ({ kind: 'continue', instruction: 'How is Sunrise doing?', command: SUMMARY('Sunrise'), selections: { Sunrise: id } })
+    const good = deps([ANSWER])
+    answered(await handleAssistantRequest(good.deps, pick(SUNRISE_LAW.id)))
+    assert.equal((data(good.calls[0]!).client as { name: string }).name, 'Fictional Sunrise Law')
+    for (const forged of ['c1000000-0000-4000-8000-0000000000ff', HALCYON]) {
+      const t = deps([ANSWER])
+      const reply = await handleAssistantRequest(t.deps, pick(forged))
+      assert.ok(!reply.ok && reply.error === CLIENT_GONE, JSON.stringify(reply))
+      assert.deepEqual([t.calls.length, t.counts.clientReads], [0, 0])
+    }
+    const notUuid = deps([ANSWER])
+    const refused = await handleAssistantRequest(notUuid.deps, pick('not-an-id'))
+    assert.ok(!refused.ok && refused.error === INVALID_REQUEST)
+  })
+
+  it('a client with no sources set up: each source says not set up, and nothing is read', async () => {
+    const { t, reply, sent } = await summarize('Canyon Cafe')
+    answered(reply)
+    assert.equal(t.counts.clientReads, 0)
+    assert.deepEqual(sent.client.careTier, 'Essential')
+    assert.deepEqual(
+      [sent.googleAnalytics, sent.searchConsole, sent.coreWebVitals, sent.uptime].map((block) => [block.state, block.statement]),
+      [
+        ['not set up', notSetUpStatement('ga4')],
+        ['not set up', notSetUpStatement('gsc')],
+        ['not set up', notSetUpStatement('crux')],
+        ['not set up', notSetUpStatement('uptime')],
+      ],
+    )
+    assert.equal(notSetUpStatement('gsc'), 'Search Console is not set up for this client, so there is no Search Console data. This is not the same as zero.')
+  })
+
+  it('each "nothing yet" state is its own state in words: no Search Console rows, no CrUX field data, a lab score only, uptime not started or under 28 days, no prior GA4 period', async () => {
+    const { sent } = await summarize('Sunrise Dental', {
+      clientGsc: async () => ({ ...GSC_RESULT, ok: true, current: { ...(GSC_RESULT as Extract<DashboardGscResult, { ok: true }>).current, emptyRows: true }, prior: null }),
+      clientCrux: async () => ({ ok: true, kind: 'no_data' }),
+      clientUptime: async () => ({ ok: true, current: { uptimePercentage: null, coverage: 'none', monitorCreatedAt: '2026-11-20T00:00:00.000Z', incidents: [] } }),
+      clientGa4: async () => ({ ok: true, current: ga4Data(10, 9, []), prior: null }),
+    })
+    assert.deepEqual([sent.searchConsole.state, sent.searchConsole.statement], ['no rows yet', GSC_NO_ROWS])
+    assert.equal('clicks' in sent.searchConsole, false, 'no zero is made up')
+    assert.deepEqual([sent.coreWebVitals.state, sent.coreWebVitals.statement], ['no field data', CRUX_NO_FIELD_DATA])
+    assert.deepEqual([sent.uptime.state, sent.uptime.statement], ['monitoring not started', UPTIME_NOT_STARTED])
+    const ga = sent.googleAnalytics as Record<string, Record<string, unknown> | string>
+    assert.match(ga.priorPeriodStatement as string, /prior period could not be read/)
+    assert.deepEqual([(ga.sessions as Record<string, unknown>).change, (ga.sessions as Record<string, unknown>).direction], [null, null])
+
+    const lab = await summarize('Sunrise Dental', {
+      clientCrux: async () => ({ ok: true, kind: 'lab', current: { strategy: 'mobile', fetchedAt: '2026-11-08T20:30:00.000Z', performanceScore: 62, lcp: { value: 1, threshold: 1, passed: true }, tbt: { value: 1, threshold: 1, passed: true }, cls: { value: 0, threshold: 0.1, passed: true } } }),
+      clientUptime: async () => ({ ok: true, current: { uptimePercentage: null, coverage: 'partial', monitorCreatedAt: '2026-11-01T17:00:00.000Z', incidents: [{ startedAt: '2026-11-03T00:00:00.000Z', durationSeconds: 60, reason: 'SECRET INCIDENT REASON' }] } }),
+    })
+    assert.deepEqual([lab.sent.coreWebVitals.state, lab.sent.coreWebVitals.statement], ['lab score only', CRUX_LAB_ONLY])
+    assert.deepEqual(lab.sent.coreWebVitals.pageSpeedPerformanceScore, { value: 62, outOf: 100, testedAt: 'Nov 8, 2026, 12:30 PM PST', meaning: 'PageSpeed Insights performance score on mobile, from its last stored test.' })
+    assert.deepEqual([lab.sent.uptime.state, lab.sent.uptime.statement], ['less than 28 days of history', uptimePartialStatement('Nov 1, 2026, 9:00 AM PST')])
+    assert.equal((lab.sent.uptime.incidents as { count: number }).count, 1)
+    assert.equal('uptimePercent' in lab.sent.uptime, false)
+    assert.equal(lab.t.calls[1]!.user.includes('SECRET INCIDENT REASON'), false)
+  })
+
+  it('one source failing, throwing or returning its own error is "failed", or "not connected on the server"; the others still answer', async () => {
+    const { reply, sent } = await summarize('Sunrise Dental', {
+      clientGsc: async () => ({ ok: false, reason: 'http_error' }),
+      clientCrux: async () => {
+        throw new Error('crux down')
+      },
+      // The column is filled in but the loader says not configured (no credentials on the server): not "not set up".
+      clientUptime: async () => ({ ok: false, reason: 'not_configured' }),
+    })
+    answered(reply)
+    assert.deepEqual([sent.searchConsole.state, sent.searchConsole.statement], ['failed', failedStatement('gsc')])
+    assert.deepEqual([sent.coreWebVitals.state, sent.coreWebVitals.statement], ['failed', failedStatement('crux')])
+    assert.deepEqual([sent.uptime.state, sent.uptime.statement], ['not connected on the server', notConnectedStatement('uptime')])
+    assert.equal(sent.googleAnalytics.state, 'read')
+  })
+
+  it('a slow source is cut off at its own time limit and reported as could not be read; the others are not held up', async () => {
+    assert.equal(CLIENT_SOURCE_TIMEOUT_MS, 45_000)
+    const { sources } = memorySources({ clientGsc: () => new Promise(() => {}) })
+    const started = Date.now()
+    const loaded = await loadClientSummary(sources, SUNRISE_DENTAL, FIXTURE_NOW, 30)
+    assert.ok(Date.now() - started < 1000)
+    assert.ok(loaded.ok)
+    const sent = loaded.data as unknown as Sent
+    assert.deepEqual([sent.searchConsole.state, sent.googleAnalytics.state, sent.coreWebVitals.state, sent.uptime.state], ['timed out', 'read', 'read', 'read'])
+    assert.deepEqual(await withinTime(async () => 5, 30), { ok: true, value: 5 })
+    assert.deepEqual(await withinTime(() => new Promise(() => {}), 10), { ok: false, timedOut: true })
+    assert.deepEqual(await withinTime(async () => { throw new Error('x') }, 10), { ok: false })
+  })
+
+  it('periods are named by their dates in code; "this month" in an answer is refused, retried once, then fails', async () => {
+    const t = deps([SUMMARY('Sunrise Dental'), { answer: 'Sessions rose 20% this month.' }, ANSWER], {})
+    answered(await handleAssistantRequest(t.deps, ask('How did Sunrise Dental do this month?')))
+    assert.equal(t.calls.length, 3)
+    assert.match(t.calls[2]!.system, /named a period with relative words: "this month"\. Every period in the data is 28 days/)
+    assert.match(t.calls[1]!.system, /Never call a period this week, last week, this month, last month/)
+    const twice = deps([SUMMARY('Sunrise Dental'), { answer: 'Up last week.' }, { answer: 'Up last month.' }])
+    const failed = await handleAssistantRequest(twice.deps, ask('How did Sunrise Dental do?'))
+    assert.ok(!failed.ok && failed.error === ANSWER_REFUSED)
+    assert.deepEqual(twice.logs.map((entry) => entry.reason), ['answer_relative_period'])
+    // Other commands are not held to it.
+    const other = deps([{ command: 'outreach_status', params: {} }, { answer: 'Two drafts were written this month.' }])
+    answered(await handleAssistantRequest(other.deps, ask('Outreach?')))
+  })
+
+  it('refused with the assistant switched off, before anything is read', async () => {
+    for (const interpretation of [SUMMARY('Sunrise Dental'), { command: 'list_clients', params: {} }]) {
+      const t = deps([interpretation, ANSWER], { switches: () => ({ assistant: false, actions: true }) })
+      const reply = await handleAssistantRequest(t.deps, ask('Clients?'))
+      assert.ok(!reply.ok && reply.error === ASSISTANT_OFF)
+      assert.deepEqual([t.calls.length, t.counts.clients, t.counts.clientReads], [0, 0, 0])
+    }
+    // Research requests off does not touch these reads.
+    const reads = deps([SUMMARY('Sunrise Dental'), ANSWER], { switches: () => ({ assistant: true, actions: false }) })
+    answered(await handleAssistantRequest(reads.deps, ask('Sunrise Dental?')))
+  })
+
+  it('no write of any kind and no report generation: nothing queued, and the assistant code never reaches generateReport', async () => {
+    const { t } = await summarize('Sunrise Dental')
+    assert.deepEqual([t.research.inserts.length, t.research.targetedInserts.length], [0, 0])
+    assert.deepEqual(TOOL_REGISTRY.client_summary, { actionClass: 'A0', requiresConfirmation: false, effect: null })
+    assert.deepEqual(TOOL_REGISTRY.list_clients, { actionClass: 'A0', requiresConfirmation: false, effect: null })
+    for (const file of ['clients.ts', 'sources.ts', 'context.ts', 'run.ts']) {
+      const code = readFileSync(new URL(`./${file}`, import.meta.url), 'utf8')
+      assert.doesNotMatch(code, /generateReport\s*\(|from '@\/lib\/reports\/generate'|\.insert\(|\.update\(|\.upsert\(|\.delete\(|\.rpc\(|revalidate(Tag|Path)/, file)
+    }
+  })
+
+  it('the existing commands are unaffected: they read no client and get no client rules', async () => {
+    for (const interpretation of [
+      { command: 'summarize_briefing', params: {} },
+      { command: 'review_inquiries', params: {} },
+      { command: 'outreach_status', params: {} },
+      { command: 'top_prospects', params: {} },
+      { command: 'summarize_findings', params: {} },
+      { command: 'explain_score', params: { prospect: 'Halcyon Dental' } },
+    ]) {
+      const t = deps([interpretation, ANSWER])
+      answered(await handleAssistantRequest(t.deps, ask('Go')))
+      assert.deepEqual([t.counts.clients, t.counts.clientReads], [0, 0], interpretation.command)
+      assert.doesNotMatch(t.calls[1]!.system, /Rules for a client's numbers/)
+    }
+  })
+})
+
+/* ---------- J5 adjustments: a 45 second source limit, logged; suggestions state only recorded facts ---------- */
+
+describe('client_summary source limit: 45 seconds, each source on its own, logged when hit', () => {
+  const SUMMARY = { command: 'client_summary', params: { client: 'Sunrise Dental' } }
+  const settle = async () => {
+    for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve))
+  }
+
+  it('a source slower than 45 seconds is cut off at exactly 45 and reported as could not be read, while the others answer', async (ctx) => {
+    assert.equal(CLIENT_SOURCE_TIMEOUT_MS, 45_000)
+    ctx.mock.timers.enable({ apis: ['setTimeout'] })
+    const t = deps([SUMMARY, ANSWER], {}, { clientGsc: () => new Promise(() => {}) })
+    let done = false
+    const replied = handleAssistantRequest(t.deps, ask('How is the Sunrise Dental site doing?')).then((reply) => {
+      done = true
+      return reply
+    })
+    await settle()
+    ctx.mock.timers.tick(44_999)
+    await settle()
+    assert.equal(done, false, 'still waiting at 44.999 seconds')
+    ctx.mock.timers.tick(1)
+    await settle()
+    const reply = await replied
+    answered(reply)
+    const sent = data(t.calls[1]!) as Record<string, { state: string; statement?: string }>
+    assert.deepEqual([sent.searchConsole!.state, sent.searchConsole!.statement], ['timed out', timedOutStatement('gsc')])
+    assert.deepEqual([sent.googleAnalytics!.state, sent.coreWebVitals!.state, sent.uptime!.state], ['read', 'read', 'read'])
+  })
+
+  it('the log line for a timed-out source carries the source and the seconds waited, and nothing else', async () => {
+    const { sources } = memorySources({ clientUptime: () => new Promise(() => {}), clientGsc: async () => ({ ok: false, reason: 'http_error' }) })
+    const logged: [string, number][] = []
+    const loaded = await loadClientSummary(sources, SUNRISE_DENTAL, FIXTURE_NOW, 200, (source, seconds) => logged.push([source, seconds]))
+    assert.ok(loaded.ok)
+    assert.deepEqual(logged, [['uptime', 0.2]], 'a failed source is not a timeout, and only the timed-out one is logged')
+
+    const entry = { reason: 'client_source_timeout', command: 'client_summary', source: 'gsc', seconds: 45 } as const
+    const line = formatAssistantLog(entry)
+    assert.equal(line, '[assistant] reason=client_source_timeout command=client_summary source=gsc seconds=45')
+    for (const secret of [SUNRISE_DENTAL.name, SUNRISE_DENTAL.id, 'sunrise', ...CLIENT_SECRETS]) assert.equal(line.toLowerCase().includes(secret.toLowerCase()), false, secret)
+  })
+
+  it('end to end, the timeout is logged once with source and seconds, and the answer still comes back', async (ctx) => {
+    ctx.mock.timers.enable({ apis: ['setTimeout'] })
+    const t = deps([SUMMARY, ANSWER], {}, { clientCrux: () => new Promise(() => {}) })
+    const replied = handleAssistantRequest(t.deps, ask('How is the Sunrise Dental site doing?'))
+    await settle()
+    ctx.mock.timers.tick(45_000)
+    answered(await replied)
+    assert.deepEqual(t.logs, [{ reason: 'client_source_timeout', command: 'client_summary', source: 'crux', seconds: 45 }])
+  })
+})
+
+describe('the Suggestion paragraph states only recorded facts', () => {
+  const RULE = /The Suggestion paragraph may recommend an action and may point at recorded figures, but every fact it states must be in the data\. It must not infer a cause, a visitor behaviour or a trend that the data does not record\./
+
+  it('the rule is in the prompt for every command that uses the facts rule, and for no other', async () => {
+    const interpretations: Record<string, object> = {
+      summarize_briefing: { command: 'summarize_briefing', params: {} },
+      outreach_status: { command: 'outreach_status', params: {} },
+      top_prospects: { command: 'top_prospects', params: {} },
+      review_inquiries: { command: 'review_inquiries', params: {} },
+      summarize_findings: { command: 'summarize_findings', params: {} },
+      client_summary: { command: 'client_summary', params: { client: 'Sunrise Dental' } },
+    }
+    assert.deepEqual(Object.keys(interpretations).sort(), [...FACTS_COMMANDS].sort(), 'every facts command is covered here')
+    for (const [name, interpretation] of Object.entries(interpretations)) {
+      const t = deps([interpretation, ANSWER])
+      answered(await handleAssistantRequest(t.deps, ask('Go')))
+      assert.match(t.calls[1]!.system, RULE, name)
+    }
+    for (const interpretation of [{ command: 'explain_score', params: { prospect: 'Halcyon Dental' } }, { command: 'compare_prospects', params: { prospects: ['Halcyon Dental', 'desertbloomtacos.example'] } }]) {
+      const t = deps([interpretation, ANSWER])
+      answered(await handleAssistantRequest(t.deps, ask('Go')))
+      assert.doesNotMatch(t.calls[1]!.system, RULE)
+    }
+  })
+
+  it('there is no code check for it: a suggestion that names a recorded figure is not refused', async () => {
+    const t = deps([{ command: 'client_summary', params: { client: 'Sunrise Dental' } }, { answer: 'Sessions were 1200, up 20%.\nSuggestion: look at the Search Console figures next, since impressions fell 16.7%.' }])
+    answered(await handleAssistantRequest(t.deps, ask('How is Sunrise Dental doing?')))
+    assert.equal(t.calls.length, 2)
+  })
+})
+
+/* ---------- One deadline per request ---------- */
+
+describe('one deadline per request, under the 180 second action limit', () => {
+  /** A model that records each call's time limit and moves a fake clock on by the given seconds per call. */
+  function timedDeps(replies: object[], secondsPerCall: number[], sources: Partial<AssistantSources> = {}) {
+    let now = 0
+    const limits: number[] = []
+    const t = deps([], { clock: () => now }, sources)
+    let i = 0
+    t.deps.callModel = async (_input, options) => {
+      limits.push(options.timeoutMs)
+      now += (secondsPerCall[i] ?? 0) * 1000
+      const reply = replies[i++]
+      return reply === undefined ? { ok: false, reason: 'model_call_failed' } : { ok: true, text: JSON.stringify(reply) }
+    }
+    return { t, limits, advance: (seconds: number) => (now += seconds * 1000) }
+  }
+
+  it('the figures: a 165 second deadline, 45 seconds at most per model call, none started with under 15 seconds left', () => {
+    assert.deepEqual([REQUEST_DEADLINE_MS, MODEL_CALL_MAX_MS, MIN_MODEL_CALL_MS, CLIENT_SOURCE_TIMEOUT_MS], [165_000, 45_000, 15_000, 45_000])
+    assert.ok(REQUEST_DEADLINE_MS < 180_000)
+  })
+
+  it('a normal fast request is unaffected: each model call gets its usual 45 seconds and the answer is shown', async () => {
+    const { t, limits } = timedDeps([{ command: 'summarize_findings', params: {} }, ANSWER], [2, 3])
+    answered(await handleAssistantRequest(t.deps, ask('Findings?')))
+    assert.deepEqual(limits, [45_000, 45_000])
+    assert.deepEqual(t.logs, [])
+  })
+
+  it('a step is never given more time than remains', async () => {
+    // Routing took 130 seconds, so 35 remain: the answer gets 35, not 45.
+    const { t, limits } = timedDeps([{ command: 'summarize_findings', params: {} }, ANSWER], [130, 1])
+    answered(await handleAssistantRequest(t.deps, ask('Findings?')))
+    assert.deepEqual(limits, [45_000, 35_000])
+  })
+
+  it('client sources are capped at the time remaining too, and logged with the seconds they had', async (ctx) => {
+    ctx.mock.timers.enable({ apis: ['setTimeout'] })
+    const { t, limits } = timedDeps([{ command: 'client_summary', params: { client: 'Sunrise Dental' } }, ANSWER], [125, 1], { clientGsc: () => new Promise(() => {}) })
+    const replied = handleAssistantRequest(t.deps, ask('How is Sunrise Dental doing?'))
+    for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve))
+    ctx.mock.timers.tick(40_000)
+    answered(await replied)
+    assert.deepEqual(t.logs, [{ reason: 'client_source_timeout', command: 'client_summary', source: 'gsc', seconds: 40 }])
+    // 40 seconds remained at the load; the fake clock does not move while waiting, so the answer may still have them.
+    assert.deepEqual(limits, [45_000, 40_000])
+  })
+
+  it('with too little time left the answer retry is not started: the plain message, logged as out_of_time', async () => {
+    // Routing 100 s, a first answer that breaks the format at 155 s: 10 s left, under the 15 s minimum.
+    const { t, limits } = timedDeps([{ command: 'summarize_findings', params: {} }, { answer: 'x'.repeat(10) + ' https://example.com' }, ANSWER], [100, 55])
+    const reply = await handleAssistantRequest(t.deps, ask('Findings?'))
+    assert.deepEqual(reply, { ok: false, error: MODEL_FAILED, understoodAs: 'Summarize open findings' })
+    assert.equal(limits.length, 2, 'the retry never reached the model')
+    assert.deepEqual(t.logs, [{ reason: 'out_of_time', command: 'summarize_findings', stage: 'answer', attempts: 2 }])
+    assert.equal(formatAssistantLog(t.logs[0]!), '[assistant] reason=out_of_time command=summarize_findings stage=answer attempts=2')
+  })
+
+  it('with too little time left the answer itself is not started', async () => {
+    const { t, limits } = timedDeps([{ command: 'summarize_findings', params: {} }, ANSWER], [151])
+    const reply = await handleAssistantRequest(t.deps, ask('Findings?'))
+    assert.ok(!reply.ok && reply.error === MODEL_FAILED)
+    assert.equal(limits.length, 1)
+    assert.deepEqual(t.logs.map((entry) => entry.reason), ['out_of_time'])
+  })
+
+  it('a load that runs past the deadline stops the request with the plain message, logged as out_of_time', async (ctx) => {
+    ctx.mock.timers.enable({ apis: ['setTimeout'] })
+    const { t } = timedDeps([{ command: 'summarize_findings', params: {} }, ANSWER], [5], { findings: () => new Promise(() => {}) })
+    const replied = handleAssistantRequest(t.deps, ask('Findings?'))
+    for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve))
+    ctx.mock.timers.tick(160_000)
+    const reply = await replied
+    assert.ok(!reply.ok && reply.error === MODEL_FAILED)
+    assert.deepEqual(t.logs.map((entry) => entry.reason), ['out_of_time'])
+  })
+
+  it("the briefing's model call is unchanged: its client keeps a 45 second timeout and one SDK retry, with no per-call options; the assistant passes its own per call", async () => {
+    const seen: { timeout: unknown; maxRetries: unknown; args: unknown[] }[] = []
+    const original = Anthropic.Messages.prototype.create
+    const key = process.env.ANTHROPIC_API_KEY
+    process.env.ANTHROPIC_API_KEY = 'test-key'
+    Anthropic.Messages.prototype.create = function (this: { _client: { timeout: unknown; maxRetries: unknown } }, ...args: unknown[]) {
+      seen.push({ timeout: this._client.timeout, maxRetries: this._client.maxRetries, args })
+      return Promise.resolve({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] }) as never
+    } as typeof original
+    try {
+      const { createBriefingModel } = await import('@/lib/briefing/model')
+      const { createAssistantModel } = await import('./model')
+      assert.deepEqual(await createBriefingModel()!({ system: 's', user: 'u' }), { ok: true, text: 'ok' })
+      assert.deepEqual(await createAssistantModel()!({ system: 's', user: 'u' }, { timeoutMs: 30_000 }), { ok: true, text: 'ok' })
+      const [briefing, assistant] = seen
+      assert.deepEqual([briefing!.timeout, briefing!.maxRetries, briefing!.args.length], [45_000, 1, 1], 'the briefing passes no per-call options')
+      const options = assistant!.args[1] as { timeout: number; maxRetries: number; signal: AbortSignal }
+      assert.deepEqual([options.timeout, options.maxRetries, options.signal instanceof AbortSignal], [30_000, 1, true])
+    } finally {
+      Anthropic.Messages.prototype.create = original
+      if (key === undefined) delete process.env.ANTHROPIC_API_KEY
+      else process.env.ANTHROPIC_API_KEY = key
+    }
+  })
+})
+
+describe('the waiting note', () => {
+  it('says some answers take longer, names no duration, and is what the page shows', () => {
+    assert.equal(WORKING_NOTE, 'Working on it. Most answers come back quickly. A client summary can take longer when its figures have to be fetched fresh from Google and UptimeRobot.')
+    assert.doesNotMatch(WORKING_NOTE, /\d|minute|second|—/)
+    const page = readFileSync(new URL('../../app/intel/_components/assistant/AssistantConsole.tsx', import.meta.url), 'utf8')
+    assert.match(page, /\{WORKING_NOTE\}/)
+    assert.doesNotMatch(page, /This can take up to a minute/)
+  })
+})
+
+/* ---------- A source that timed out is not a source that failed ---------- */
+
+describe('client_summary: timed out, failed and not connected are separate states, in code-written words', () => {
+  const SUMMARY = { command: 'client_summary', params: { client: 'Sunrise Dental' } }
+  type Block = { state: string; statement?: string }
+
+  it('the wordings: timed out may work again shortly; failed and not connected say what needs checking and never to try again', () => {
+    assert.equal(
+      timedOutStatement('gsc'),
+      'Search Console did not answer within its time limit, so its figures are unknown, not zero. Asking again shortly may work: the read can still finish in the background and be ready next time.',
+    )
+    assert.equal(
+      failedStatement('gsc'),
+      "Search Console returned an error, so its figures are unknown, not zero. Asking again is unlikely to help: the client page shows the same error, and Search Console's access or settings for this client need checking.",
+    )
+    assert.equal(
+      notConnectedStatement('gsc'),
+      "Search Console is set up for this client, but the server reported it as not connected, so its figures are unknown, not zero. Asking again will not help: the server's Google service account credentials are missing. The client page shows Search Console as not connected.",
+    )
+    assert.match(notConnectedStatement('ga4'), /credentials are missing, or this client's GA4 property ID is not in the numeric form GA4 expects/)
+    for (const source of ['ga4', 'gsc', 'crux', 'uptime'] as const) {
+      for (const statement of [failedStatement(source), notConnectedStatement(source)]) {
+        assert.doesNotMatch(statement, /may work|try again|ask again shortly|later/i, statement)
+        assert.doesNotMatch(statement, /—/)
+      }
+      assert.match(timedOutStatement(source), /Asking again shortly may work/)
+    }
+  })
+
+  it('a timed-out source gets the timed-out wording and a failed one the failed wording, with the other sources still answering', async () => {
+    const { sources } = memorySources({ clientGsc: () => new Promise(() => {}), clientUptime: async () => ({ ok: false, reason: 'forbidden', status: 403 }) })
+    const loaded = await loadClientSummary(sources, SUNRISE_DENTAL, FIXTURE_NOW, 20)
+    assert.ok(loaded.ok)
+    const sent = loaded.data as unknown as Record<string, Block>
+    assert.deepEqual([sent.searchConsole!.state, sent.searchConsole!.statement], ['timed out', timedOutStatement('gsc')])
+    assert.deepEqual([sent.uptime!.state, sent.uptime!.statement], ['failed', failedStatement('uptime')])
+    assert.deepEqual([sent.googleAnalytics!.state, sent.coreWebVitals!.state], ['read', 'read'])
+  })
+
+  it('every error reason the loaders return reads as failed; not configured with the setting filled in reads as not connected', async () => {
+    for (const reason of ['unauthorized', 'forbidden', 'rate_limited', 'http_error', 'network_error', 'invalid_json'] as const) {
+      const { sources } = memorySources({ clientGa4: async () => ({ ok: false, reason }) })
+      const loaded = await loadClientSummary(sources, SUNRISE_DENTAL, FIXTURE_NOW, 1000)
+      assert.ok(loaded.ok)
+      assert.equal((loaded.data as unknown as Record<string, Block>).googleAnalytics!.state, 'failed', reason)
+    }
+    const { sources } = memorySources({ clientCrux: async () => ({ ok: false, reason: 'not_configured' }) })
+    const loaded = await loadClientSummary(sources, SUNRISE_DENTAL, FIXTURE_NOW, 1000)
+    assert.ok(loaded.ok)
+    assert.deepEqual((loaded.data as unknown as Record<string, Block>).coreWebVitals, {
+      description: (loaded.data as unknown as Record<string, { description: string }>).coreWebVitals!.description,
+      state: 'not connected on the server',
+      statement: notConnectedStatement('crux'),
+    })
+  })
+
+  it('no provider error text, status, code or id reaches the model call', async () => {
+    const t = deps([SUMMARY, ANSWER], {}, {
+      clientGsc: async () => ({ ok: false, reason: 'forbidden', status: 403 }),
+      clientCrux: async () => {
+        throw Object.assign(new Error('PROVIDER SECRET: quota exceeded for project 1234567 at https://provider.example/err'), { code: 'E_PROVIDER' })
+      },
+    })
+    answered(await handleAssistantRequest(t.deps, ask('How is Sunrise Dental doing?')))
+    const user = t.calls[1]!.user
+    for (const leak of ['PROVIDER SECRET', 'quota', '1234567', 'provider.example', 'E_PROVIDER', '403', 'forbidden', 'http_error', 'not_configured', '"reason"', '"status"']) {
+      assert.equal(user.includes(leak), false, leak)
+    }
+  })
+
+  it('the rules say to suggest asking again only for a timed-out source', async () => {
+    const t = deps([SUMMARY, ANSWER])
+    answered(await handleAssistantRequest(t.deps, ask('How is Sunrise Dental doing?')))
+    assert.match(t.calls[1]!.system, /Say that asking again may help only for a source whose state is "timed out"\. Never tell the owner to try again, ask again or wait for a source whose state is "failed" or "not connected on the server"/)
+  })
+
+  it('the other missing-data states read exactly as before', () => {
+    assert.equal(notSetUpStatement('gsc'), 'Search Console is not set up for this client, so there is no Search Console data. This is not the same as zero.')
+    assert.equal(GSC_NO_ROWS, 'Search Console returned no rows for the current period. This is expected for several days after a property is first verified, and is not reported as zero.')
+    assert.equal(CRUX_NO_FIELD_DATA, 'Chrome has no field data for this site, and there is no stored PageSpeed Insights score. This is common for sites with little traffic and does not mean anything is set up wrong.')
+    assert.equal(CRUX_LAB_ONLY, 'Chrome has no field data for this site, so this is the stored PageSpeed Insights lab score: a lab test, not real visitor data.')
+    assert.equal(UPTIME_NOT_STARTED, 'Uptime monitoring had not started during the current period, so there is no uptime percentage and no incident count.')
+    assert.equal(
+      uptimePartialStatement('Nov 1, 2026, 9:00 AM PST'),
+      'The uptime monitor started on Nov 1, 2026, 9:00 AM PST, part way through the current period. An uptime percentage needs a full 28 days of monitoring, so none is given yet. The incident count covers the time since monitoring started.',
+    )
   })
 })

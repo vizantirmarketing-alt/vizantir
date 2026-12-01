@@ -64,6 +64,8 @@ import {
   type Loaded,
   type RecordLink,
 } from '@/lib/assistant/context'
+import { CLIENTS_LINK, CLIENT_SOURCE_TIMEOUT_MS, chooseClientMessage, clientChoice, listClientsReply, loadClientSummary, noClientMessage, resolveClient, type ClientSourceName } from '@/lib/assistant/clients'
+import type { IntelClient } from '@/lib/clients/load'
 import { historySchema, type HistoryTurn } from '@/lib/assistant/history'
 import { interpretInstruction } from '@/lib/assistant/interpret'
 import { TOOL_REGISTRY, decide, type AuditEntry, type DenyReason, type PolicyPhase, type Switches } from '@/lib/assistant/policy'
@@ -110,6 +112,9 @@ export const FAILURE_REASONS = [
   'answer_unsupported_figure',
   'answer_unsupported_ranking',
   'answer_raw_field_name',
+  'answer_relative_period',
+  'clients_unavailable',
+  'client_not_found',
   'research_check_error',
   'research_daily_limit',
   'research_duplicate',
@@ -122,18 +127,66 @@ export const FAILURE_REASONS = [
   'audit_unavailable',
   'policy_denied',
   'unexpected_error',
+  'out_of_time',
 ] as const satisfies readonly (string | AnswerFailure)[]
 export type FailureReason = (typeof FAILURE_REASONS)[number]
 
-/** One log line: a reason code, the command (or none before one is known), and where useful the step and attempts. No text from the owner, the model or any record. */
-export type AssistantLog = { reason: FailureReason; command: CommandName | 'unsupported' | 'none'; stage?: 'interpret' | 'answer'; attempts?: number }
+/**
+ * One log line: a reason code, the command (or none before one is known), and
+ * where useful the step and attempts. No text from the owner, the model or any
+ * record. client_source_timeout is not a failure of the instruction (the
+ * summary still answers): it names the client source that hit its time limit
+ * and the seconds waited, and never the client.
+ */
+export type AssistantLog = {
+  reason: FailureReason | 'client_source_timeout'
+  command: CommandName | 'unsupported' | 'none'
+  stage?: 'interpret' | 'answer'
+  attempts?: number
+  source?: ClientSourceName
+  seconds?: number
+}
 
 /** The production log line, e.g. "[assistant] reason=answer_too_long command=explain_score stage=answer attempts=2". */
 export function formatAssistantLog(entry: AssistantLog): string {
   const parts = [`reason=${entry.reason}`, `command=${entry.command}`]
   if (entry.stage !== undefined) parts.push(`stage=${entry.stage}`)
   if (entry.attempts !== undefined) parts.push(`attempts=${entry.attempts}`)
+  if (entry.source !== undefined) parts.push(`source=${entry.source}`)
+  if (entry.seconds !== undefined) parts.push(`seconds=${entry.seconds}`)
   return `[assistant] ${parts.join(' ')}`
+}
+
+/**
+ * The assistant's model call: the briefing's CallModel shape plus a time limit
+ * per call, which the request's deadline sets (model.ts passes it to the SDK).
+ */
+export type AssistantCallModel = (input: { system: string; user: string }, options: { timeoutMs: number }) => ReturnType<CallModel>
+
+/**
+ * One deadline per request, safely under the page's 180 second maxDuration:
+ * 15 seconds are left for what runs outside it (the action's own start and
+ * reply, authorization, the switches, the rate limit and audit rows). Every
+ * step is capped at the time remaining: a model call at MODEL_CALL_MAX_MS or
+ * less, a load or lookup at the time remaining, each client source at
+ * CLIENT_SOURCE_TIMEOUT_MS or less. A model call is not started with less
+ * than MIN_MODEL_CALL_MS left; the request stops with the plain "try again
+ * shortly" message instead (out_of_time).
+ */
+export const REQUEST_DEADLINE_MS = 165_000
+export const MODEL_CALL_MAX_MS = 45_000
+export const MIN_MODEL_CALL_MS = 15_000
+
+const OUT_OF_TIME = Symbol('out_of_time')
+
+/** A read raced against the time remaining. A late read is left to finish on its own; its result is not used. */
+async function inTime<T>(read: Promise<T>, ms: number): Promise<T | typeof OUT_OF_TIME> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([read, new Promise<typeof OUT_OF_TIME>((resolve) => (timer = setTimeout(() => resolve(OUT_OF_TIME), Math.max(0, ms))))])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
 }
 
 export type AssistantDeps = {
@@ -142,13 +195,15 @@ export type AssistantDeps = {
   /** One instruction against the hourly cap: true when allowed. */
   allow: (userId: string) => Promise<boolean>
   /** Null when the model is not configured. */
-  callModel: CallModel | null
+  callModel: AssistantCallModel | null
   sources: AssistantSources
   /** Research requests: limits, duplicates, the one queue write and the progress panel. */
   research: ResearchQueue
   /** Signs and checks confirmations. Null when not configured: no confirmation is issued or accepted. */
   signer: ConfirmationSigner | null
   now: () => Date
+  /** Milliseconds for the request's deadline; Date.now when not given. Separate from now, which dates the data. */
+  clock?: () => number
   /** One server-side line per failure. */
   log: (entry: AssistantLog) => void
   /** The owner's switches, read on every request: the environment and the stored row, combined (combineSwitches). */
@@ -219,6 +274,8 @@ export const PROSPECT_GONE = 'That prospect could not be found. It may have been
 export const NO_BRIEFING = 'There is no stored briefing yet. One is written each morning, or from the Briefing page.'
 export const NO_TOP_PROSPECTS = 'No saved prospects have that review status yet.'
 export const SAME_PROSPECT = 'Those name the same prospect. Name at least two different prospects to compare.'
+export const CLIENTS_UNAVAILABLE = 'Clients could not be looked up just now, so nothing was answered. Try again shortly.'
+export const CLIENT_GONE = 'That client could not be found among the active clients, so nothing was answered. It may have been made inactive.'
 export const RESOLVE_FAILED = 'Prospects could not be looked up just now, so nothing was answered. Try again shortly.'
 
 export const TARGET_UNUSABLE =
@@ -281,7 +338,12 @@ export function messageFor(reason: FailureReason): string {
     case 'answer_unsupported_figure':
     case 'answer_unsupported_ranking':
     case 'answer_raw_field_name':
+    case 'answer_relative_period':
       return ANSWER_REFUSED
+    case 'clients_unavailable':
+      return CLIENTS_UNAVAILABLE
+    case 'client_not_found':
+      return CLIENT_GONE
     case 'research_check_error':
       return RESEARCH_CHECK_FAILED
     case 'confirmation_invalid':
@@ -309,6 +371,7 @@ export function messageFor(reason: FailureReason): string {
       return LOAD_FAILED
     case 'model_error':
     case 'interpret_invalid':
+    case 'out_of_time':
       return MODEL_FAILED
   }
 }
@@ -321,6 +384,9 @@ function prospectRefs(command: Command): string[] {
 }
 
 export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown): Promise<AssistantReply> {
+  const clock = deps.clock ?? Date.now
+  const startedAt = clock()
+  const remaining = () => REQUEST_DEADLINE_MS - (clock() - startedAt)
   // Outside any try: a signed-out caller is refused before anything else runs.
   const user = await deps.authorize()
 
@@ -352,8 +418,23 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     }
   }
 
-  const callModel = deps.callModel
-  if (callModel === null) return fail('not_configured')
+  const assistantModel = deps.callModel
+  if (assistantModel === null) return fail('not_configured')
+  // Every model call is capped at the time remaining, and none starts with too little left.
+  let outOfTime = false
+  const callModel: CallModel = async (input) => {
+    const left = remaining()
+    if (left < MIN_MODEL_CALL_MS) {
+      outOfTime = true
+      return { ok: false, reason: 'out_of_time' }
+    }
+    return assistantModel(input, { timeoutMs: Math.min(MODEL_CALL_MAX_MS, left) })
+  }
+  /** A failed model step: out of time when the deadline stopped it or left too little for the next, otherwise a model error. */
+  const modelFailure = (stage: 'interpret' | 'answer', attempts?: number) =>
+    fail(outOfTime || remaining() < MIN_MODEL_CALL_MS ? 'out_of_time' : 'model_error', attempts === undefined ? { stage } : { stage, attempts })
+  /** A load or lookup, capped at the time remaining. */
+  const bounded = <T>(read: Promise<T>) => inTime(read, remaining())
 
   try {
     let command: Command
@@ -361,7 +442,7 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     const history: readonly HistoryTurn[] = request.data.history ?? []
     if (request.data.kind === 'instruction') {
       const interpreted = await interpretInstruction(callModel, request.data.instruction, history)
-      if (!interpreted.ok) return fail('model_error', { stage: 'interpret' })
+      if (!interpreted.ok) return modelFailure('interpret')
       if (interpreted.interpretation.command === 'unsupported') {
         // A malformed reply is still answered as unsupported, but logged so it can be told apart.
         if (interpreted.malformed) deps.log({ reason: 'interpret_invalid', command: 'unsupported', stage: 'interpret' })
@@ -389,10 +470,61 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
 
     if (command.command === 'research_status') {
       // The Research requests panel's own rows, written out in code. No model answer.
-      const result = await listResearchRequests(deps.research)
+      const result = await bounded(listResearchRequests(deps.research))
+      if (result === OUT_OF_TIME) return fail('out_of_time')
       if (!result.ok) return fail('load_error')
       const reply = researchStatusReply(result.requests)
       return { ok: true, kind: 'reply', command: 'research_status', understoodAs: label, message: reply.message, links: reply.links.slice(0, LINKS_MAX) }
+    }
+
+    if (command.command === 'list_clients') {
+      // The active clients by name, written out in code. No model answer.
+      const clients = await bounded(readActiveClients(deps.sources))
+      if (clients === OUT_OF_TIME) return fail('out_of_time')
+      if (clients === null) return fail('clients_unavailable')
+      const reply = listClientsReply(clients)
+      return { ok: true, kind: 'reply', command: 'list_clients', understoodAs: label, message: reply.message, links: reply.links }
+    }
+
+    if (command.command === 'client_summary') {
+      // The client is resolved in code against the active clients, never by the model.
+      const ref = command.params.client
+      const clients = await bounded(readActiveClients(deps.sources))
+      if (clients === OUT_OF_TIME) return fail('out_of_time')
+      if (clients === null) return fail('clients_unavailable')
+      let client: IntelClient
+      const picked = selections[ref]
+      if (picked !== undefined) {
+        // A pick sent back from the page must be one of the active clients.
+        const found = clients.find((candidate) => candidate.id === picked)
+        if (found === undefined) return fail('client_not_found')
+        client = found
+      } else {
+        const resolution = resolveClient(clients, ref)
+        if (resolution.kind === 'none') return { ok: true, kind: 'reply', command: 'client_summary', understoodAs: label, message: noClientMessage(ref), links: [CLIENTS_LINK] }
+        if (resolution.kind === 'many') {
+          return {
+            ok: true,
+            kind: 'choose',
+            command: 'client_summary',
+            understoodAs: label,
+            message: chooseClientMessage(ref),
+            ref,
+            candidates: resolution.candidates.map(clientChoice),
+            pending: { instruction: request.data.instruction, command, selections },
+          }
+        }
+        client = resolution.client
+      }
+      // Each source is capped at its own limit or the time remaining, whichever is less.
+      const sourceMs = Math.min(CLIENT_SOURCE_TIMEOUT_MS, remaining())
+      const loadedClient = await loadClientSummary(deps.sources, client, deps.now(), sourceMs, (source, seconds) =>
+        deps.log({ reason: 'client_source_timeout', command: 'client_summary', source, seconds }),
+      )
+      if (!loadedClient.ok) return fail(loadedClient.reason === 'too_large' ? 'context_too_large' : 'load_error')
+      const answer = await writeAnswer(callModel, 'client_summary', request.data.instruction, loadedClient.data, undefined, history, deps.now())
+      if (!answer.ok) return answer.reason === 'model_error' ? modelFailure('answer', answer.attempts) : fail(answer.reason, { stage: 'answer', attempts: answer.attempts })
+      return { ok: true, kind: 'answer', command: 'client_summary', understoodAs: label, answer: answer.answer, links: loadedClient.links }
     }
 
     if (command.command === 'find_prospects') {
@@ -423,7 +555,8 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
         ids.push(picked)
         continue
       }
-      const resolution = await resolveProspect(deps.sources.searchProspects, ref)
+      const resolution = await bounded(resolveProspect(deps.sources.searchProspects, ref))
+      if (resolution === OUT_OF_TIME) return fail('out_of_time')
       if (resolution.kind === 'failed') return fail('resolve_error')
       if (resolution.kind === 'none') return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: noMatchMessage(ref), links: [PROSPECT_RESEARCH_LINK] }
       if (resolution.kind === 'many') {
@@ -443,7 +576,8 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
 
     if (command.command === 'research_prospect') {
       // The target domain comes from the stored record, never from typed text or model output.
-      const target = await loadTarget(deps.sources, ids[0]!)
+      const target = await bounded(loadTarget(deps.sources, ids[0]!))
+      if (target === OUT_OF_TIME) return fail('out_of_time')
       if (!target.ok) return fail(target.reason)
       const limits = await checkResearchLimits(deps.research, user.email, target.target, deps.now())
       if (!limits.ok) return limitRefusal(deps, limits, label, 'research_prospect')
@@ -464,33 +598,35 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
       }
     }
 
-    let loaded: Loaded
+    let load: Promise<Loaded>
     switch (command.command) {
       case 'summarize_briefing':
-        loaded = await loadBriefing(deps.sources, deps.now())
+        load = loadBriefing(deps.sources, deps.now())
         break
       case 'explain_score':
-        loaded = await loadExplain(deps.sources, ids[0]!)
+        load = loadExplain(deps.sources, ids[0]!)
         break
       case 'compare_prospects': {
         const unique = [...new Set(ids)]
         if (unique.length < 2) return fail('same_prospect')
-        loaded = await loadCompare(deps.sources, unique)
+        load = loadCompare(deps.sources, unique)
         break
       }
       case 'review_inquiries':
-        loaded = await loadInquiries(deps.sources, deps.now())
+        load = loadInquiries(deps.sources, deps.now())
         break
       case 'summarize_findings':
-        loaded = await loadFindings(deps.sources, command.params.limit ?? FINDINGS_LIMIT_DEFAULT)
+        load = loadFindings(deps.sources, command.params.limit ?? FINDINGS_LIMIT_DEFAULT)
         break
       case 'outreach_status':
-        loaded = await loadOutreach(deps.sources, deps.now())
+        load = loadOutreach(deps.sources, deps.now())
         break
       case 'top_prospects':
-        loaded = await loadTopProspects(deps.sources, command.params.review ?? 'unreviewed', command.params.count ?? TOP_PROSPECTS_DEFAULT)
+        load = loadTopProspects(deps.sources, command.params.review ?? 'unreviewed', command.params.count ?? TOP_PROSPECTS_DEFAULT)
         break
     }
+    const loaded = await bounded(load)
+    if (loaded === OUT_OF_TIME) return fail('out_of_time')
     if (!loaded.ok) {
       if (loaded.reason === 'empty' && command.command === 'top_prospects') {
         return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: NO_TOP_PROSPECTS, links: [PROSPECT_RESEARCH_LINK] }
@@ -502,10 +638,19 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     }
 
     const answer = await writeAnswer(callModel, command.command, request.data.instruction, loaded.data, loaded.claims, history, deps.now())
-    if (!answer.ok) return fail(answer.reason, { stage: 'answer', attempts: answer.attempts })
+    if (!answer.ok) return answer.reason === 'model_error' ? modelFailure('answer', answer.attempts) : fail(answer.reason, { stage: 'answer', attempts: answer.attempts })
     return { ok: true, kind: 'answer', command: command.command, understoodAs: label, answer: answer.answer, links: loaded.links }
   } catch {
     return fail('unexpected_error')
+  }
+}
+
+/** The active clients, or null when they could not be read. A throw is a failed read. */
+async function readActiveClients(sources: AssistantSources): Promise<IntelClient[] | null> {
+  try {
+    return await sources.activeClients()
+  } catch {
+    return null
   }
 }
 
