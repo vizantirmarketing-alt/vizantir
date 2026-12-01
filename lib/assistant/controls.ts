@@ -41,8 +41,10 @@ export type AuditRow = {
   runId: string | null
   /** A deleted conversation's id (0038), or null. */
   conversationId?: string | null
-  /** How many turns or conversations a delete or cleanup removed (0038), or null. */
+  /** How many turns or conversations a delete or cleanup removed (0038), or how many notes a delete all removed (0039), or null. */
   itemCount?: number | null
+  /** A saved, changed or deleted memory note's id (0039), or null. Never its text. */
+  memoryId?: string | null
 }
 
 export interface ControlsStore {
@@ -190,6 +192,8 @@ const OUTCOME_LABELS: Record<string, string> = {
   deleted: 'Deleted',
   expired: 'Removed after the keep-for period',
   changed: 'Changed',
+  saved: 'Saved',
+  edited: 'Changed',
 }
 
 const REASON_LABELS: Record<string, string> = {
@@ -212,30 +216,41 @@ const CONVERSATION_TOOLS: Record<string, string> = {
   'conversation:keep_for': 'Keep conversations for',
 }
 
+/** The owner's own memory clicks (0039). A confirmed remember is named by its command, as other commands are. */
+const MEMORY_TOOLS: Record<string, string> = {
+  'memory:add': 'A memory note typed under Memory',
+  'memory:edit': 'A memory note',
+  'memory:delete': 'A memory note',
+  'memory:delete_all': 'All memory notes',
+}
+
 /** What a conversation row's count was a count of. */
 function countLabel(row: AuditRow): string | null {
   if (row.itemCount === null || row.itemCount === undefined) return null
   const n = row.itemCount
   if (row.tool === 'conversation:delete') return n === 1 ? '1 turn' : `${n} turns`
+  if (row.tool === 'memory:delete_all') return n === 1 ? '1 note' : `${n} notes`
   return n === 1 ? '1 conversation' : `${n} conversations`
 }
 
 function toolLabel(tool: string): string {
   if (tool === 'switch:assistant') return 'Assistant switch'
   if (tool === 'switch:actions') return 'Research requests switch'
+  if (tool === 'switch:memory') return 'Use memory in answers switch'
+  if (Object.hasOwn(MEMORY_TOOLS, tool)) return MEMORY_TOOLS[tool]!
   if (tool === 'none') return 'Any instruction'
   if (Object.hasOwn(CONVERSATION_TOOLS, tool)) return CONVERSATION_TOOLS[tool]!
   return (COMMANDS as readonly string[]).includes(tool) ? COMMAND_LABELS[tool as CommandName] : 'Unrecognised tool'
 }
 
-export type ActivityLine = { key: string; when: string; who: string; what: string; outcome: string; runId: string | null; conversationId: string | null }
+export type ActivityLine = { key: string; when: string; who: string; what: string; outcome: string; runId: string | null; conversationId: string | null; memoryId: string | null }
 
 /** Rows as the activity view shows them: every word chosen here, from codes. */
 export function activityLines(rows: readonly AuditRow[]): ActivityLine[] {
   return rows.map((row, index) => {
     const reason = row.reason === null ? null : (REASON_LABELS[row.reason] ?? row.reason.replace(/_/g, ' '))
     const outcome = OUTCOME_LABELS[row.outcome] ?? row.outcome
-    const conversation = Object.hasOwn(CONVERSATION_TOOLS, row.tool)
+    const conversation = Object.hasOwn(CONVERSATION_TOOLS, row.tool) || Object.hasOwn(MEMORY_TOOLS, row.tool)
     const count = countLabel(row)
     const detail = [count, reason].filter((part): part is string => part !== null).join(', ')
     return {
@@ -250,6 +265,7 @@ export function activityLines(rows: readonly AuditRow[]): ActivityLine[] {
       outcome: detail.length === 0 ? outcome : `${outcome}: ${detail}`,
       runId: row.runId,
       conversationId: row.conversationId ?? null,
+      memoryId: row.memoryId ?? null,
     }
   })
 }

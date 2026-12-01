@@ -5,7 +5,10 @@
  * Each command reads data the application already stores, except
  * find_prospects and research_prospect, which each queue one research run
  * after the owner confirms it (research.ts): an ordinary run, or a targeted
- * run that researches one saved prospect again. Prospect references are the owner's words (a name or a domain); code
+ * run that researches one saved prospect again; and remember, which saves one
+ * note to the owner's memory after the owner confirms the exact text
+ * (memory.ts). There is no command to edit or delete memory: those are the
+ * owner's own clicks on the Memory panel. Prospect references are the owner's words (a name or a domain); code
  * resolves them against the database and never trusts an id from the model.
  */
 
@@ -27,6 +30,8 @@ export const COMMANDS = [
   'top_prospects',
   'list_clients',
   'client_summary',
+  'remember',
+  'recall_memory',
 ] as const
 export type CommandName = (typeof COMMANDS)[number]
 
@@ -39,6 +44,13 @@ export const INSTRUCTION_MAX = 500
 export const PROSPECT_REF_MAX = 200
 /** Longest client reference, in characters. */
 export const CLIENT_REF_MAX = 200
+/**
+ * Longest note the routing call may propose, in characters. Deliberately the
+ * instruction's own limit: the note's real limit (MEMORY_TEXT_MAX in
+ * memory.ts) is checked in code, so a long proposal gets a plain reason
+ * instead of being read as unsupported.
+ */
+export const REMEMBER_TEXT_MAX = INSTRUCTION_MAX
 export const COMPARE_MIN = 2
 export const COMPARE_MAX = 5
 export const FINDINGS_LIMIT_MAX = 20
@@ -85,6 +97,8 @@ export const commandSchema = z.discriminatedUnion('command', [
   }),
   z.strictObject({ command: z.literal('list_clients'), params: z.strictObject({}).default({}) }),
   z.strictObject({ command: z.literal('client_summary'), params: z.strictObject({ client: z.string().trim().min(1).max(CLIENT_REF_MAX) }) }),
+  z.strictObject({ command: z.literal('remember'), params: z.strictObject({ text: z.string().trim().min(1).max(REMEMBER_TEXT_MAX) }) }),
+  z.strictObject({ command: z.literal('recall_memory'), params: z.strictObject({}).default({}) }),
 ])
 export type Command = z.infer<typeof commandSchema>
 
@@ -106,6 +120,9 @@ export const COMMAND_LABELS: Record<CommandName, string> = {
   top_prospects: 'List the highest priority prospects',
   list_clients: 'List the active clients',
   client_summary: "Summarize a client's site numbers",
+  // Never the note itself: this label is shown, saved with the turn and sent back as conversation context.
+  remember: 'Remember a note',
+  recall_memory: 'Show what the assistant remembers',
 }
 
 /** The quiet line above an answer: how the instruction was read, from the validated command only. */
@@ -145,10 +162,12 @@ export const EXAMPLES: readonly { text: string; prefill: string }[] = [
   { text: "How is a client's site doing? Name the client", prefill: 'How is the site doing for ' },
   { text: 'Find new prospects: a number, an industry and a market (you confirm before anything is queued)', prefill: 'Find 10 ' },
   { text: 'Research a saved prospect again, by name or domain (you confirm before anything is queued)', prefill: 'Research again: ' },
+  { text: 'Remember a preference or a note for later answers (you confirm before anything is saved)', prefill: 'Remember that ' },
+  { text: 'What do you remember?', prefill: 'What do you remember?' },
 ]
 
 /** Shown while an instruction is being answered. No duration: a client summary on a cold cache takes longer than the rest. */
 export const WORKING_NOTE = 'Working on it. Most answers come back quickly. A client summary can take longer when its figures have to be fetched fresh from Google and UptimeRobot.'
 
 export const UNSUPPORTED_MESSAGE =
-  'This page answers from data the dashboard already stores. It can summarize the latest briefing, explain a prospect score, compare two to five prospects, review open inbound inquiries, summarize open findings, summarize outreach counts and what is waiting, list the highest priority prospects, show where research requests from this page stand, list the active clients, summarize the site numbers of one client, and tell you the current date and time. It can also queue research, after you confirm: to find new prospects, given a number, an industry and a market, or to research one saved prospect again.'
+  'This page answers from data the dashboard already stores. It can summarize the latest briefing, explain a prospect score, compare two to five prospects, review open inbound inquiries, summarize open findings, summarize outreach counts and what is waiting, list the highest priority prospects, show where research requests from this page stand, list the active clients, summarize the site numbers of one client, and tell you the current date and time. It can also queue research, after you confirm: to find new prospects, given a number, an industry and a market, or to research one saved prospect again. It can remember a preference or a note after you confirm it, and say what it remembers; to change or delete a note, use Memory on this page.'

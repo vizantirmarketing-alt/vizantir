@@ -190,14 +190,16 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
 - Phase 1, Prospect Research: live. `/intel/prospects`, `lib/prospects/`.
 - Phase 2, scheduled research and daily briefing: live. `/intel/briefing`,
   `lib/briefing/`, run by the daily `/api/cron/briefing` (`vercel.json`).
-- Phase 3, command center at `/intel/ai`: live. `lib/assistant/`. Thirteen
+- Phase 3, command center at `/intel/ai`: live. `lib/assistant/`. Fifteen
   commands (`lib/assistant/catalog.ts`): eight read-only answers written by
   the model from data loaded in code (briefing summary, score explanation,
   prospect comparison, inquiry review, findings summary, outreach status, top
-  prospects, client summary), three read-only replies written in code
-  (current time, research request status, list of active clients), and two
-  that queue a research run after the owner confirms (find new prospects;
-  research a saved prospect again, including a targeted run). Not built:
+  prospects, client summary), four read-only replies written in code
+  (current time, research request status, list of active clients, what the
+  assistant remembers), two that queue a research run after the owner
+  confirms (find new prospects; research a saved prospect again, including a
+  targeted run), and one that saves a note to memory after the owner
+  confirms (remember). Not built:
   starting the runner on demand. Scope is in `docs/intel/PLAN.md` section 8.
 - Conversations are saved (migration `0038`, `lib/assistant/conversations.ts`)
   and listed in a Conversations rail, on the right from lg and a closed
@@ -206,6 +208,15 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
 - A refused answer names the kind of rule it broke, one sentence per reason
   written in code (`ANSWER_REFUSED_BECAUSE` in `lib/assistant/run.ts`), never
   the model's text or the data.
+- Memory (migration `0039`, `lib/assistant/memory.ts`): short notes the
+  owner saves, by a confirmed "remember" (action class A1, a signed one-time
+  confirmation over the exact text) or on the Memory panel, where they are
+  also edited and deleted; "Use memory in answers" sits in Controls. Notes
+  go only to the answering call of model-written commands, in their own
+  block beside the data, and may shape emphasis, never facts or what the
+  assistant may do. Never sent to the routing call, never saved in a
+  conversation turn, never in the audit. Credential-like text is refused in
+  code.
 - The briefing summary checks the stored 7:00 AM briefing against live
   state in code (`lib/assistant/since-briefing.ts`), so handled items are
   not presented as waiting.

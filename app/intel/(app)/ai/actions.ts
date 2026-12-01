@@ -21,8 +21,24 @@ import {
   type TurnResult,
 } from '@/lib/assistant/conversations'
 import { createConversationStore } from '@/lib/assistant/conversations-store'
+import {
+  addMemory,
+  deleteAllMemory,
+  deleteMemory,
+  editMemory,
+  listMemory,
+  setMemoryUse,
+  type MemoryActionResult,
+  type MemoryDeps,
+  type MemoryView,
+} from '@/lib/assistant/memory'
+import { createMemoryStore } from '@/lib/assistant/memory-store'
 import { ASSISTANT_OFF, INVALID_REQUEST, NOT_SET_UP, RATE_LIMITED, handleAssistantRequest } from '@/lib/assistant/run'
 import { requireIntelUser } from '@/lib/auth/allowlist'
+
+function memoryDeps(): MemoryDeps {
+  return { authorize: requireIntelUser, store: createMemoryStore() }
+}
 
 function conversationsDeps(): ConversationsDeps {
   return { authorize: requireIntelUser, store: createConversationStore() }
@@ -100,5 +116,49 @@ export async function setAssistantSwitch(change: unknown): Promise<ChangeResult>
     // Turning research requests off can cancel runs, as the Prospect Research cancel does; refresh that page the same way.
     revalidatePath('/intel/prospects')
   }
+  return result
+}
+
+/*
+ * The owner's memory: the owner's own clicks, never assistant commands. Each
+ * runs requireIntelUser first, and the database checks the owner again and
+ * writes the audit row in the same transaction. None checks the assistant
+ * switch, so memory can be viewed, changed and deleted while the assistant
+ * is off. The assistant itself can only save a note after a confirmed
+ * remember (run.ts); it cannot reach any of these.
+ */
+
+export async function listAssistantMemory(): Promise<MemoryView> {
+  return listMemory(memoryDeps())
+}
+
+export async function addAssistantMemory(text: unknown): Promise<MemoryActionResult> {
+  const result = await addMemory(memoryDeps(), text)
+  if (result.ok) revalidatePath('/intel/ai')
+  return result
+}
+
+export async function editAssistantMemory(id: unknown, text: unknown): Promise<MemoryActionResult> {
+  const result = await editMemory(memoryDeps(), id, text)
+  if (result.ok) revalidatePath('/intel/ai')
+  return result
+}
+
+export async function deleteAssistantMemory(id: unknown): Promise<MemoryActionResult> {
+  const result = await deleteMemory(memoryDeps(), id)
+  if (result.ok) revalidatePath('/intel/ai')
+  return result
+}
+
+export async function deleteAllAssistantMemory(): Promise<MemoryActionResult> {
+  const result = await deleteAllMemory(memoryDeps())
+  if (result.ok) revalidatePath('/intel/ai')
+  return result
+}
+
+/** "Use memory in answers". The change and its audit row are written in one transaction (set_assistant_memory_use). */
+export async function setAssistantMemoryUse(on: unknown): Promise<MemoryActionResult> {
+  const result = await setMemoryUse(memoryDeps(), on)
+  if (result.ok) revalidatePath('/intel/ai')
   return result
 }

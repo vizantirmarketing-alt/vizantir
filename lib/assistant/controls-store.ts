@@ -36,6 +36,8 @@ const auditRowSchema = z.object({
   // Added by 0038; absent before it is applied.
   conversation_id: z.string().nullable().optional(),
   item_count: z.number().int().nullable().optional(),
+  // Added by 0039; absent before it is applied. confirmation_id is never shown.
+  memory_id: z.string().nullable().optional(),
 })
 
 export function createControlsStore(): ControlsStore {
@@ -94,7 +96,7 @@ export function createControlsStore(): ControlsStore {
       try {
         const { data, error } = await createSupabaseServiceRole()
           .from('assistant_audit')
-          // Every column, so the view reads the same before and after 0038 adds conversation_id and item_count.
+          // Every column, so the view reads the same before and after 0038 and 0039 add columns.
           .select('*')
           .order('created_at', { ascending: false })
           .limit(limit)
@@ -112,6 +114,7 @@ export function createControlsStore(): ControlsStore {
           runId: row.run_id,
           conversationId: row.conversation_id ?? null,
           itemCount: row.item_count ?? null,
+          memoryId: row.memory_id ?? null,
         }))
       } catch {
         return null

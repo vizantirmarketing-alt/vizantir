@@ -23,9 +23,9 @@ import { createSupabaseServiceRole } from '@/lib/supabase/service'
  * column (42703) or function (42883), and PostgREST's schema cache misses for
  * a table (PGRST205) or a function (PGRST202).
  */
-const MISSING_CODES = new Set(['42P01', '42703', '42883', 'PGRST205', 'PGRST202'])
+export const MISSING_CODES = new Set(['42P01', '42703', '42883', 'PGRST205', 'PGRST202'])
 
-function failure(error: { code?: string } | null | undefined): StoreFailure {
+export function failure(error: { code?: string } | null | undefined): StoreFailure {
   return { ok: false, missing: error?.code !== undefined && MISSING_CODES.has(error.code) }
 }
 

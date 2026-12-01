@@ -16,8 +16,11 @@
  * "choose" turn keeps its message, not its candidates), provider error
  * detail (a failed turn keeps the plain message the owner saw) or anything
  * from the audit path. A turn that showed a confirmation keeps its text only,
- * so a reopened conversation can never queue research or show a live
- * confirmation.
+ * so a reopened conversation can never queue research, save a note or show a
+ * live confirmation. Memory text is never saved in a turn: a remember turn
+ * keeps a fixed line in place of the owner's words and the proposed note, and
+ * a recall turn keeps a fixed line in place of the notes it listed
+ * (MEMORY_TURN_ASKED and the lines beside it in history.ts).
  *
  * Follow-ups in a saved conversation use its turns as the server loaded them,
  * owner-checked, in place of any history the page sent. They are bounded and
@@ -30,7 +33,19 @@ import { z } from 'zod'
 
 import type { RecordLink } from '@/lib/assistant/context'
 import { formatLocalTimestamp } from '@/lib/briefing/dates'
-import { HISTORY_ASKED_MAX, HISTORY_MAX_TURNS, HISTORY_REPLY_MAX, HISTORY_UNDERSTOOD_MAX, historyFrom, type FinishedTurn, type HistoryTurn } from '@/lib/assistant/history'
+import {
+  HISTORY_ASKED_MAX,
+  HISTORY_MAX_TURNS,
+  HISTORY_REPLY_MAX,
+  HISTORY_UNDERSTOOD_MAX,
+  MEMORY_TURN_ASKED,
+  MEMORY_TURN_REPLY,
+  RECALL_TURN_REPLY,
+  historyFrom,
+  memoryTurnKind,
+  type FinishedTurn,
+  type HistoryTurn,
+} from '@/lib/assistant/history'
 import type { AssistantReply } from '@/lib/assistant/run'
 
 /* ---------- Bounds, matching 0038's checks ---------- */
@@ -139,12 +154,21 @@ export function boundedTurn(turn: Omit<SavedTurn, 'links'> & { links: readonly u
  * its token, a run id) is carried over.
  */
 export function turnRecord(asked: string, reply: AssistantReply): TurnRecord {
-  const instruction = clip(asked, HISTORY_ASKED_MAX)
+  const memory = memoryKindOf(reply)
+  const instruction = memory === 'remember' ? MEMORY_TURN_ASKED : clip(asked, HISTORY_ASKED_MAX)
   const understoodAs = reply.understoodAs === null ? null : clip(reply.understoodAs, HISTORY_UNDERSTOOD_MAX)
   if (!reply.ok) return { instruction, command: null, understoodAs, replyKind: 'error', replyText: clip(reply.error, HISTORY_REPLY_MAX), links: [] }
-  const text = reply.kind === 'answer' ? reply.answer : reply.message
+  const shown = reply.kind === 'answer' ? reply.answer : reply.message
+  // The confirmation quotes the note and recall lists every note: neither is kept. Other remember replies are fixed lines written in code.
+  const text = memory === 'recall_memory' ? RECALL_TURN_REPLY : memory === 'remember' && reply.kind === 'confirm' ? `A note to remember was proposed. ${MEMORY_TURN_REPLY}` : shown
   const links = reply.kind === 'answer' || reply.kind === 'reply' || reply.kind === 'queued' ? siteLinks(reply.links) : []
   return { instruction, command: reply.command, understoodAs, replyKind: reply.kind, replyText: clip(text, HISTORY_REPLY_MAX), links }
+}
+
+/** A memory command's turn, by its command or, for a failed one, by its "understood as" label. */
+function memoryKindOf(reply: AssistantReply): 'remember' | 'recall_memory' | null {
+  if (reply.ok && (reply.command === 'remember' || reply.command === 'recall_memory')) return reply.command
+  return memoryTurnKind(reply.understoodAs)
 }
 
 /** A conversation's title, written here from its first instruction. */
@@ -357,7 +381,9 @@ export async function askInConversation(
 
   let saved: StoreResult<string | null>
   try {
-    saved = await deps.store.append(user.id, conversationId, conversationTitle(asked), turnRecord(asked, reply))
+    // The title comes from the turn as saved, so a remember turn never titles a conversation with its note.
+    const record = turnRecord(asked, reply)
+    saved = await deps.store.append(user.id, conversationId, conversationTitle(record.instruction), record)
   } catch {
     saved = { ok: false, missing: false }
   }

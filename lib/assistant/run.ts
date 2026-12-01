@@ -2,7 +2,7 @@
  * The command center's one entry point: an instruction in, a reply out.
  * Pure; every dependency is injected (deps.ts in production). The only writes
  * on this path are the rate limit helper's own row and, after the owner
- * confirms a research request, one queued prospect run.
+ * confirms one, a queued prospect run or a note saved to the owner's memory.
  *
  *   0. authorize (requireIntelUser in production; signed out never gets past it)
  *      then the owner's switches (policy.ts, from the environment and the
@@ -23,7 +23,11 @@
  *      research_prospect then gets the same confirmation, for a targeted run
  *      whose domain comes from the stored prospect record
  *   5. load the command's data through read-only sources, bounded
- *   6. answer: a second model call from that data only
+ *   6. answer: a second model call from that data only, with the owner's
+ *      memory beside it when "Use memory in answers" is on (memory.ts): never
+ *      inside the data, never in the routing call, never in a code-written
+ *      reply. remember proposes one note and saves it only on the owner's
+ *      confirm click; recall_memory lists the notes in code
  * Any model or loader failure returns a plain error and no answer. Every
  * failure path logs one line with a stable reason code and the command name,
  * never the instruction, the answer or any record (see AssistantLog).
@@ -66,7 +70,20 @@ import {
 } from '@/lib/assistant/context'
 import { CLIENTS_LINK, CLIENT_SOURCE_TIMEOUT_MS, chooseClientMessage, clientChoice, listClientsReply, loadClientSummary, noClientMessage, resolveClient, type ClientSourceName } from '@/lib/assistant/clients'
 import type { IntelClient } from '@/lib/clients/load'
-import { historySchema, type HistoryTurn } from '@/lib/assistant/history'
+import { historySchema, withoutMemoryText, type HistoryTurn } from '@/lib/assistant/history'
+import {
+  MEMORY_FULL,
+  MEMORY_MAX_ITEMS,
+  MEMORY_NOT_READ_NOTE,
+  MEMORY_SAVED,
+  MEMORY_UNAVAILABLE,
+  checkMemoryText,
+  memoryBlock,
+  recallReply,
+  rememberConfirmMessage,
+  type AssistantMemory,
+  type MemoryBlock,
+} from '@/lib/assistant/memory'
 import { interpretInstruction } from '@/lib/assistant/interpret'
 import { TOOL_REGISTRY, decide, type AuditEntry, type DenyReason, type PolicyPhase, type Switches } from '@/lib/assistant/policy'
 import { resolveProspect, type ProspectCandidate } from '@/lib/assistant/resolve'
@@ -128,6 +145,12 @@ export const FAILURE_REASONS = [
   'policy_denied',
   'unexpected_error',
   'out_of_time',
+  'memory_text_refused',
+  'memory_unavailable',
+  'memory_full',
+  'memory_error',
+  'memory_confirmation_invalid',
+  'memory_audit_unavailable',
 ] as const satisfies readonly (string | AnswerFailure)[]
 export type FailureReason = (typeof FAILURE_REASONS)[number]
 
@@ -214,19 +237,37 @@ export type AssistantDeps = {
    * queues nothing unless it gets true.
    */
   audit: (entry: AuditEntry) => boolean | Promise<boolean>
+  /**
+   * The owner's memory, as far as this pipeline may reach it: read for an
+   * answer, list for recall, and save one note after a confirmed remember.
+   * No edit or delete. Absent: answers are written without memory, and
+   * remember and recall say memory is not set up.
+   */
+  memory?: AssistantMemory
+  /** A new one-time id for a remember confirmation; crypto.randomUUID when not given. */
+  newId?: () => string
 }
 
 /** A command waiting for the owner to pick a prospect: sent back with the pick, validated again. */
 export type PendingCommand = { instruction: string; command: Command; selections: Record<string, string> }
 
 export type AssistantReply =
-  | { ok: true; kind: 'answer'; command: CommandName; understoodAs: string; answer: string; links: RecordLink[] }
+  | {
+      ok: true
+      kind: 'answer'
+      command: CommandName
+      understoodAs: string
+      answer: string
+      links: RecordLink[]
+      /** One line, written in code, when the owner's memory could not be read for this answer. */
+      memoryNote?: string
+    }
   | { ok: true; kind: 'reply'; command: CommandName | 'unsupported'; understoodAs: string | null; message: string; links: RecordLink[] }
   | { ok: true; kind: 'choose'; command: CommandName; understoodAs: string; message: string; ref: string; candidates: ProspectCandidate[]; pending: PendingCommand }
   | {
       ok: true
       kind: 'confirm'
-      command: 'find_prospects' | 'research_prospect'
+      command: 'find_prospects' | 'research_prospect' | 'remember'
       understoodAs: string
       message: string
       /** Sent back unchanged by the owner's click. The server validates all of it again. */
@@ -240,7 +281,22 @@ export type AssistantReply =
  * and the server's signature over both. A targeted request also carries the
  * prospect id; the server re-reads that prospect's stored domain on confirm.
  */
-export type Confirmation = { command: FindCommand; issuedAt: string; token: string } | { command: ResearchCommand; prospectId: string; issuedAt: string; token: string }
+export type Confirmation =
+  | { command: FindCommand; issuedAt: string; token: string }
+  | { command: ResearchCommand; prospectId: string; issuedAt: string; token: string }
+  /** The exact note, a one-time id, and the signature over both with the owner and the time. */
+  | { command: RememberCommand; nonce: string; issuedAt: string; token: string }
+
+export type RememberCommand = Extract<Command, { command: 'remember' }>
+
+/**
+ * What a remember confirmation signs: the user, the exact note, its one-time
+ * id and when it was issued. A changed note, another owner, a late click or a
+ * reused id saves nothing.
+ */
+export function memoryConfirmationPayload(userId: string, text: string, nonce: string, issuedAt: string): string {
+  return JSON.stringify(['remember', userId, text, nonce, issuedAt])
+}
 
 const instruction = z.string().trim().min(1).max(INSTRUCTION_MAX)
 const requestSchema = z.discriminatedUnion('kind', [
@@ -256,6 +312,7 @@ const requestSchema = z.discriminatedUnion('kind', [
     kind: z.literal('confirm'),
     command: z.unknown(),
     prospectId: z.string().refine(isUuid).optional(),
+    nonce: z.string().refine(isUuid).optional(),
     issuedAt: z.string().max(40),
     token: z.string().min(1).max(200),
   }),
@@ -324,6 +381,9 @@ export const SETTINGS_UNREADABLE =
   "The assistant's settings could not be read just now, so nothing was queued. Read-only answers still work, and research can still be requested on Prospect Research."
 export const AUDIT_UNAVAILABLE = 'The activity record could not be written just now, so nothing was queued. Try again shortly.'
 export const QUEUE_FAILED = 'The research request could not be queued just now, so nothing was queued. Try again shortly.'
+export const MEMORY_CONFIRMATION_INVALID = 'That confirmation is no longer valid, so nothing was saved. Ask again to get a new confirmation.'
+export const MEMORY_AUDIT_UNAVAILABLE = 'The activity record could not be written just now, so nothing was saved. Try again shortly.'
+export const MEMORY_FAILED = 'Memory could not be reached just now, so nothing was saved or read. Try again shortly.'
 
 export function noMatchMessage(ref: string): string {
   return `No prospect matches "${ref}". Check the name or domain, or look it up on Prospect Research.`
@@ -407,6 +467,18 @@ export function messageFor(reason: FailureReason): string {
     case 'interpret_invalid':
     case 'out_of_time':
       return MODEL_FAILED
+    case 'memory_unavailable':
+      return MEMORY_UNAVAILABLE
+    case 'memory_full':
+      return MEMORY_FULL
+    case 'memory_text_refused':
+    case 'memory_error':
+      // A refused note is a reply with its own reason; this is never shown for it.
+      return MEMORY_FAILED
+    case 'memory_confirmation_invalid':
+      return MEMORY_CONFIRMATION_INVALID
+    case 'memory_audit_unavailable':
+      return MEMORY_AUDIT_UNAVAILABLE
   }
 }
 
@@ -426,7 +498,9 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
 
   let commandName: CommandName | 'none' = 'none'
   let label: string | null = null
-  const fail = (reason: FailureReason, extra: Pick<AssistantLog, 'stage' | 'attempts'> = {}): AssistantReply => {
+  const fail = (failure: FailureReason, extra: Pick<AssistantLog, 'stage' | 'attempts'> = {}): AssistantReply => {
+    // remember saves, it does not queue: its refusals say "nothing was saved".
+    const reason = commandName === 'remember' ? (MEMORY_FAILURES[failure as keyof typeof MEMORY_FAILURES] ?? failure) : failure
     deps.log({ reason, command: commandName, ...extra })
     return { ok: false, error: messageFor(reason), understoodAs: label }
   }
@@ -473,7 +547,8 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
   try {
     let command: Command
     let selections: Record<string, string> = {}
-    const history: readonly HistoryTurn[] = request.data.history ?? []
+    // Earlier remember and recall turns carry no note text forward, whatever the page sent.
+    const history: readonly HistoryTurn[] = (request.data.history ?? []).map(withoutMemoryText)
     if (request.data.kind === 'instruction') {
       const interpreted = await interpretInstruction(callModel, request.data.instruction, history)
       if (!interpreted.ok) return modelFailure('interpret')
@@ -500,6 +575,49 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     if (command.command === 'current_time') {
       // From the server clock, in code. No data is loaded and no answer is written by the model.
       return { ok: true, kind: 'reply', command: 'current_time', understoodAs: label, message: currentTimeLine(deps.now()), links: [] }
+    }
+
+    if (command.command === 'recall_memory') {
+      // The owner's own notes, written out in code. No model sees them here.
+      if (deps.memory === undefined) return memoryReply(deps, 'recall_memory', label, 'memory_unavailable')
+      const memory = deps.memory
+      const listed = await bounded(guardedStore(() => memory.list(user.id)))
+      if (listed === OUT_OF_TIME) return fail('out_of_time')
+      if (!listed.ok) return listed.missing ? memoryReply(deps, 'recall_memory', label, 'memory_unavailable') : fail('memory_error')
+      const use = await bounded(memory.forAnswers(user.id).catch(() => ({ state: 'error' as const })))
+      const useInAnswers = use === OUT_OF_TIME || use.state === 'error' || use.state === 'missing' ? null : use.state !== 'off'
+      return { ok: true, kind: 'reply', command: 'recall_memory', understoodAs: label, message: recallReply(listed.value, useInAnswers), links: [] }
+    }
+
+    if (command.command === 'remember') {
+      // Nothing is saved here: the owner sees the exact note and confirms or cancels.
+      const checked = checkMemoryText(command.params.text)
+      if (!checked.ok) {
+        deps.log({ reason: 'memory_text_refused', command: 'remember' })
+        return { ok: true, kind: 'reply', command: 'remember', understoodAs: label, message: checked.message, links: [] }
+      }
+      if (deps.memory === undefined) return memoryReply(deps, 'remember', label, 'memory_unavailable')
+      if (deps.signer === null) return fail('not_configured')
+      const memory = deps.memory
+      const listed = await bounded(guardedStore(() => memory.list(user.id)))
+      if (listed === OUT_OF_TIME) return fail('out_of_time')
+      if (!listed.ok) return listed.missing ? memoryReply(deps, 'remember', label, 'memory_unavailable') : fail('memory_error')
+      if (listed.value.length >= MEMORY_MAX_ITEMS) return memoryReply(deps, 'remember', label, 'memory_full')
+      const issuedAt = deps.now().toISOString()
+      const nonce = (deps.newId ?? (() => globalThis.crypto.randomUUID()))()
+      return {
+        ok: true,
+        kind: 'confirm',
+        command: 'remember',
+        understoodAs: label,
+        message: rememberConfirmMessage(checked.text),
+        confirmation: {
+          command: { command: 'remember', params: { text: checked.text } },
+          nonce,
+          issuedAt,
+          token: deps.signer.sign(memoryConfirmationPayload(user.id, checked.text, nonce, issuedAt)),
+        },
+      }
     }
 
     if (command.command === 'research_status') {
@@ -556,9 +674,10 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
         deps.log({ reason: 'client_source_timeout', command: 'client_summary', source, seconds }),
       )
       if (!loadedClient.ok) return fail(loadedClient.reason === 'too_large' ? 'context_too_large' : 'load_error')
-      const answer = await writeAnswer(callModel, 'client_summary', request.data.instruction, loadedClient.data, undefined, history, deps.now())
+      const memory = await answerMemory(deps, user.id, bounded)
+      const answer = await writeAnswer(callModel, 'client_summary', request.data.instruction, loadedClient.data, undefined, history, deps.now(), memory.block)
       if (!answer.ok) return answer.reason === 'model_error' ? modelFailure('answer', answer.attempts) : fail(answer.reason, { stage: 'answer', attempts: answer.attempts })
-      return { ok: true, kind: 'answer', command: 'client_summary', understoodAs: label, answer: answer.answer, links: loadedClient.links }
+      return { ok: true, kind: 'answer', command: 'client_summary', understoodAs: label, answer: answer.answer, links: loadedClient.links, ...memory.note }
     }
 
     if (command.command === 'find_prospects') {
@@ -671,7 +790,8 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
       return fail(loaded.reason === 'not_found' ? 'prospect_not_found' : loaded.reason === 'too_large' ? 'context_too_large' : 'load_error')
     }
 
-    const answer = await writeAnswer(callModel, command.command, request.data.instruction, loaded.data, loaded.claims, history, deps.now())
+    const memory = await answerMemory(deps, user.id, bounded)
+    const answer = await writeAnswer(callModel, command.command, request.data.instruction, loaded.data, loaded.claims, history, deps.now(), memory.block)
     if (!answer.ok && answer.reason !== 'model_error' && command.command === 'summarize_briefing' && loaded.fallback !== undefined) {
       // The briefing summary is the most asked question: a refused summary shows the recorded figures, written in code
       // from the live check, instead of nothing. Logged with the original reason, so the refusal stays visible.
@@ -679,10 +799,49 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
       return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: briefingFiguresMessage(answer.reason, loaded.fallback), links: loaded.links }
     }
     if (!answer.ok) return answer.reason === 'model_error' ? modelFailure('answer', answer.attempts) : fail(answer.reason, { stage: 'answer', attempts: answer.attempts })
-    return { ok: true, kind: 'answer', command: command.command, understoodAs: label, answer: answer.answer, links: loaded.links }
+    return { ok: true, kind: 'answer', command: command.command, understoodAs: label, answer: answer.answer, links: loaded.links, ...memory.note }
   } catch {
     return fail('unexpected_error')
   }
+}
+
+/** remember's refusals, which save rather than queue. */
+const MEMORY_FAILURES = {
+  confirmation_invalid: 'memory_confirmation_invalid',
+  audit_unavailable: 'memory_audit_unavailable',
+} as const satisfies Partial<Record<FailureReason, FailureReason>>
+
+/** A memory store call that throws is a plain failure. */
+async function guardedStore<T>(call: () => Promise<{ ok: true; value: T } | { ok: false; missing: boolean }>): Promise<{ ok: true; value: T } | { ok: false; missing: boolean }> {
+  try {
+    return await call()
+  } catch {
+    return { ok: false, missing: false }
+  }
+}
+
+/** Memory not set up, or full: a plain reply, nothing saved, logged with its reason. */
+function memoryReply(deps: AssistantDeps, command: 'remember' | 'recall_memory', label: string, reason: 'memory_unavailable' | 'memory_full'): AssistantReply {
+  deps.log({ reason, command })
+  return { ok: true, kind: 'reply', command, understoodAs: label, message: messageFor(reason), links: [] }
+}
+
+/**
+ * The owner's memory for one model-written answer. Nothing when there is no
+ * memory, when "Use memory in answers" is off or when 0039 is not applied
+ * (exactly as before memory existed). When the notes cannot be read, the
+ * answer is written without them and carries one line saying so.
+ */
+async function answerMemory(
+  deps: AssistantDeps,
+  owner: string,
+  bounded: <T>(read: Promise<T>) => Promise<T | typeof OUT_OF_TIME>,
+): Promise<{ block: MemoryBlock | null; note: { memoryNote?: string } }> {
+  if (deps.memory === undefined) return { block: null, note: {} }
+  const read = await bounded(deps.memory.forAnswers(owner).catch(() => ({ state: 'error' as const })))
+  if (read === OUT_OF_TIME || read.state === 'error') return { block: null, note: { memoryNote: MEMORY_NOT_READ_NOTE } }
+  if (read.state !== 'ok') return { block: null, note: {} }
+  return { block: memoryBlock(read.items, deps.now()), note: {} }
 }
 
 /** The active clients, or null when they could not be read. A throw is a failed read. */
@@ -780,7 +939,7 @@ function limitRefusal(
 async function confirmResearch(
   deps: AssistantDeps,
   user: { id: string; email: string },
-  data: { command: unknown; prospectId?: string; issuedAt: string; token: string },
+  data: { command: unknown; prospectId?: string; nonce?: string; issuedAt: string; token: string },
   fail: (reason: FailureReason) => AssistantReply,
   gate: (tool: string, phase: PolicyPhase) => Promise<AssistantReply | null>,
   setCommand: (name: CommandName, label: string) => void,
@@ -788,6 +947,9 @@ async function confirmResearch(
   const parsed = commandSchema.safeParse(data.command)
   if (!parsed.success) return fail('invalid_request')
   const command = parsed.data
+  if (command.command === 'remember') return confirmRemember(deps, user, command, data, fail, gate, setCommand)
+  // Only a remember confirmation carries a one-time id.
+  if (data.nonce !== undefined) return fail('invalid_request')
   if (command.command !== 'find_prospects' && command.command !== 'research_prospect') return fail('invalid_request')
   // A find confirmation carries no prospect; a targeted one must.
   if ((command.command === 'find_prospects') !== (data.prospectId === undefined)) return fail('invalid_request')
@@ -845,4 +1007,44 @@ async function confirmResearch(
     runId: queued.id,
     links: [{ label: 'Recent runs on Prospect Research', href: '/intel/prospects' }],
   }
+}
+
+/**
+ * The owner's click on a remember confirmation: the only step that saves a
+ * note. The note is checked again in code, the gate runs again at the execute
+ * step (with the assistant switched off nothing is saved), and its audit row
+ * must be written first. Then the signature over the owner, the exact note,
+ * the one-time id and the issue time, and its age. The save itself writes
+ * the note and its own audit row in one transaction, and records the one-time
+ * id, so a replayed confirmation saves nothing.
+ */
+async function confirmRemember(
+  deps: AssistantDeps,
+  user: { id: string; email: string },
+  command: RememberCommand,
+  data: { prospectId?: string; nonce?: string; issuedAt: string; token: string },
+  fail: (reason: FailureReason) => AssistantReply,
+  gate: (tool: string, phase: PolicyPhase) => Promise<AssistantReply | null>,
+  setCommand: (name: CommandName, label: string) => void,
+): Promise<AssistantReply> {
+  if (data.prospectId !== undefined || data.nonce === undefined) return fail('invalid_request')
+  const label = understoodAs(command)
+  setCommand('remember', label)
+
+  const denied = await gate('remember', 'execute')
+  if (denied !== null) return denied
+
+  const checked = checkMemoryText(command.params.text)
+  if (!checked.ok) return fail('memory_confirmation_invalid')
+  if (deps.signer === null) return fail('not_configured')
+  if (!confirmationFresh(data.issuedAt, deps.now()) || !deps.signer.verify(memoryConfirmationPayload(user.id, checked.text, data.nonce, data.issuedAt), data.token)) {
+    return fail('memory_confirmation_invalid')
+  }
+  if (deps.memory === undefined) return memoryReply(deps, 'remember', label, 'memory_unavailable')
+  const memory = deps.memory
+  const nonce = data.nonce
+  const saved = await guardedStore(() => memory.save(user.id, user.email, checked.text, nonce))
+  if (!saved.ok) return saved.missing ? memoryReply(deps, 'remember', label, 'memory_unavailable') : fail('memory_error')
+  if (!saved.value.saved) return saved.value.why === 'full' ? memoryReply(deps, 'remember', label, 'memory_full') : fail('memory_confirmation_invalid')
+  return { ok: true, kind: 'reply', command: 'remember', understoodAs: label, message: MEMORY_SAVED, links: [] }
 }

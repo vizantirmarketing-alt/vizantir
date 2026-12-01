@@ -8,7 +8,9 @@ import 'server-only'
  * failure (reason code and command only). The owner's switches are read on
  * every request from the environment and the assistant_settings row, combined
  * (policy.ts). Every policy decision is audited twice: the log line as
- * before, and an assistant_audit row (controls-store.ts).
+ * before, and an assistant_audit row (controls-store.ts). The owner's memory
+ * is reachable only as AssistantMemory (memory.ts): read for an answer, list
+ * for recall, save after a confirmed remember. Never edit or delete.
  *
  * Built once per request (actions.ts), so the signed-in user captured by
  * authorize is the one every audit row of this request names.
@@ -20,6 +22,8 @@ import { combineSwitches, formatAuditEntry, readSwitches } from '@/lib/assistant
 import { assistantRateLimit, formatAssistantLog, type AssistantDeps } from '@/lib/assistant/run'
 import { createConfirmationSigner, createResearchQueue } from '@/lib/assistant/research-store'
 import { createAssistantModel } from '@/lib/assistant/model'
+import { assistantMemory } from '@/lib/assistant/memory'
+import { createMemoryStore } from '@/lib/assistant/memory-store'
 import { assistantSources } from '@/lib/assistant/sources'
 import { requireIntelUser } from '@/lib/auth/allowlist'
 import { checkRateLimit } from '@/lib/forms/rate-limit'
@@ -46,5 +50,6 @@ export function createAssistantDeps(): AssistantDeps {
       if (!written) console.warn(`[assistant-audit] row not written: tool=${entry.tool} phase=${entry.phase} outcome=${entry.outcome}`)
       return written
     },
+    memory: assistantMemory(createMemoryStore()),
   }
 }

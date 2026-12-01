@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 
 import { AssistantConsole } from '@/app/intel/_components/assistant/AssistantConsole'
 import { AssistantActivity, AssistantControls } from '@/app/intel/_components/assistant/AssistantControls'
+import { AssistantMemory } from '@/app/intel/_components/assistant/AssistantMemory'
 import { ACTIVITY_LIMIT, activityLines, controlsView } from '@/lib/assistant/controls'
 import { createControlsStore } from '@/lib/assistant/controls-store'
 import { listResearchRequests } from '@/lib/assistant/research'
@@ -9,6 +10,8 @@ import { readSwitches } from '@/lib/assistant/policy'
 import { createResearchQueue } from '@/lib/assistant/research-store'
 import { listConversations } from '@/lib/assistant/conversations'
 import { createConversationStore } from '@/lib/assistant/conversations-store'
+import { listMemory } from '@/lib/assistant/memory'
+import { createMemoryStore } from '@/lib/assistant/memory-store'
 import { requireIntelUser } from '@/lib/auth/allowlist'
 
 export const dynamic = 'force-dynamic'
@@ -33,10 +36,11 @@ export default async function IntelAssistantPage() {
   const controls = createControlsStore()
   // The conversations list runs the bounded retention cleanup first (conversations.ts), so Activity is read after it.
   const conversations = await listConversations({ authorize: requireIntelUser, store: createConversationStore() })
-  const [requests, settings, audit] = await Promise.all([
+  const [requests, settings, audit, memory] = await Promise.all([
     listResearchRequests(createResearchQueue()),
     controls.readSettings(),
     controls.recentAudit(ACTIVITY_LIMIT),
+    listMemory({ authorize: requireIntelUser, store: createMemoryStore() }),
   ])
   const view = controlsView(readSwitches(process.env), settings)
 
@@ -46,7 +50,8 @@ export default async function IntelAssistantPage() {
         <h1 className="intel-title text-foreground">Assistant</h1>
         <p className="mt-1 intel-secondary text-meta">
           Answers from data the dashboard already stores, and reads a follow-up with the turns before it. The one thing it can change is to
-          queue a prospect research run, to find new prospects or to research a saved one again, and only after you confirm it. It does
+          queue a prospect research run, to find new prospects or to research a saved one again, and only after you confirm it. It can
+          also remember a note you confirm, under Memory, which may shape the emphasis of later answers but never their facts. It does
           nothing else. Each conversation is saved under Conversations, where you can open, continue or delete it.
         </p>
       </div>
@@ -56,7 +61,8 @@ export default async function IntelAssistantPage() {
         switches={view.effective}
         after={
           <>
-            <AssistantControls view={view} />
+            <AssistantControls view={view} memory={memory} />
+            <AssistantMemory view={memory} />
             <AssistantActivity lines={audit === null ? null : activityLines(audit)} />
           </>
         }

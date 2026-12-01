@@ -12,6 +12,8 @@
 
 import { z } from 'zod'
 
+import { COMMAND_LABELS } from '@/lib/assistant/catalog'
+
 /** Earlier turns sent with an instruction. */
 export const HISTORY_MAX_TURNS = 6
 export const HISTORY_ASKED_MAX = 800
@@ -39,11 +41,38 @@ function clip(text: string, max: number): string {
 /** A finished turn as the page holds it. */
 export type FinishedTurn = { asked: string; understoodAs: string | null; reply: string; records: readonly string[] }
 
+/*
+ * Memory text is never carried in a conversation. A remember turn's own words
+ * and its confirmation hold the note, and a recall turn's reply lists every
+ * note, so both are replaced with these lines wherever a turn becomes
+ * conversation context (here) or is saved (conversations.ts turnRecord). The
+ * notes live only in assistant_memory, where a delete removes them.
+ */
+export const MEMORY_TURN_ASKED = 'Asked the assistant to remember a note.'
+export const MEMORY_TURN_REPLY = 'The note itself is kept only under Memory on this page, not in conversations.'
+export const RECALL_TURN_REPLY = 'Listed what the assistant remembers. The notes are kept only under Memory on this page, not in conversations.'
+
+/** Which memory command a turn was, read from its "understood as" label. */
+export function memoryTurnKind(understoodAs: string | null): 'remember' | 'recall_memory' | null {
+  if (understoodAs === COMMAND_LABELS.remember) return 'remember'
+  if (understoodAs === COMMAND_LABELS.recall_memory) return 'recall_memory'
+  return null
+}
+
+/** A turn with any note text replaced. Every other turn is returned as it was. */
+export function withoutMemoryText<T extends { asked: string; understoodAs: string | null; reply: string }>(turn: T): T {
+  const kind = memoryTurnKind(turn.understoodAs)
+  if (kind === 'remember') return { ...turn, asked: MEMORY_TURN_ASKED, reply: MEMORY_TURN_REPLY }
+  if (kind === 'recall_memory') return { ...turn, reply: RECALL_TURN_REPLY }
+  return turn
+}
+
 /** The last turns, oldest first, clipped to what the server accepts. */
 export function historyFrom(turns: readonly FinishedTurn[]): HistoryTurn[] {
   return turns
     .filter((turn) => turn.asked.trim().length > 0)
     .slice(-HISTORY_MAX_TURNS)
+    .map(withoutMemoryText)
     .map((turn) => ({
       asked: clip(turn.asked.trim(), HISTORY_ASKED_MAX),
       understoodAs: turn.understoodAs === null ? null : clip(turn.understoodAs, HISTORY_UNDERSTOOD_MAX),

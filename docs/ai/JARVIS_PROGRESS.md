@@ -7,6 +7,14 @@ this file and the code disagree, the code is right and this file gets fixed.
 Keep business records (prospect names, drafts, inquiry details) out of this
 file. The repository is public.
 
+## Deployed, 2026-12-01 (J6b)
+
+`main` is at `261eea7`, deployed to production on 2026-12-01. It adds J6b:
+the briefing summary's length (target 280, cap 420), the shortening order
+in its rules, and the recorded-figures reply when its written summary is
+refused twice. Verified by the owner on the live site at 2:50 PM: the
+briefing summary answers in full at the time of day it had been refused.
+
 ## Deployed, 2026-12-01 (J6)
 
 `main` is at `6bc976f`, deployed to production on 2026-12-01. It adds J6:
@@ -1440,7 +1448,7 @@ and no time zone name. Typecheck clean; lint clean on the assistant
 components and the view module. Assistant tests: 284 passed, 0 failed. Full
 suite: 1,315 passed, 0 failed. Not checked in a browser.
 
-## J6b, implemented, not deployed: the briefing summary's length
+## J6b, deployed 2026-12-01: the briefing summary's length
 
 Branch `jarvis/j6b-briefing-length` from `6bc976f`. Seen on the live site
 at 11:59 AM: "What needs my attention today?" (summarize_briefing) was
@@ -1524,6 +1532,204 @@ Typecheck clean; lint clean on `lib/assistant`. Assistant tests: 291
 passed, 0 failed. Full suite: 1,322 passed, 0 failed. Not checked against
 the live model.
 
+## J7, implemented, not deployed: owner-controlled memory
+
+Branch `jarvis/j7-memory` from `main` at `261eea7`, committed and pushed
+for review. Migration `0039` is written and NOT applied. Not merged, not
+deployed. No new dependency. Not changed: `lib/briefing/`, Intel
+measurement logic, outreach sending, the research runner.
+
+What the owner can do on `/intel/ai`:
+- **Remember from a conversation:** "Remember that I prefer law firms".
+  The assistant proposes the exact note and shows Save to memory and
+  Cancel. Nothing is saved until the click.
+- **See what is remembered:** "What do you remember?" or "What did we
+  decide about my lead priorities?" lists every note, newest first, with
+  its saved date. It is written in code with no answering model call.
+- **The Memory panel** (main column, directly below Controls and above
+  Activity): every note with its saved date (and edited date), add a note by
+  typing it, Edit, Delete behind a second click, and Delete all notes behind
+  a second click. It shows "N of 50 notes".
+- **"Use memory in answers"**: a third row in the Controls panel, beside the
+  two existing switches.
+
+How it works:
+- **`0039_assistant_memory.sql`:**
+  - **`assistant_memory`:** id, owner id, `body` (one line, 1 to 300
+    characters, trimmed, no control characters, by check), created at,
+    updated at.
+  - **The cap:** 50 notes per owner, enforced by a trigger on insert (and on
+    a change of owner) with an advisory lock, so no path can go over it.
+  - **The switch:** `assistant_settings.memory_enabled`, default true.
+  - **`assistant_audit`:** new columns `memory_id` and `confirmation_id`
+    (unique where set), outcomes `saved` and `edited`, and the action class
+    `A1`. Ids and codes only, never the text. No reason code is written, so
+    the no-digits reason check is not touched.
+  - **Functions:** save, edit, delete, delete all, and the switch. Each
+    checks the owner in the database and writes its audit row in the same
+    transaction, so a note whose audit row fails is not saved.
+  - **Conventions, as in 0037 and 0038:** RLS with one service_role policy,
+    explicit grants, anon revoked, functions executable by service_role
+    only, re-runnable, a final SELECT that proves what applied.
+- **Tested against a throwaway local Postgres 16** with Supabase's roles
+  stubbed, never against the project:
+  - **Applying:** 0037, 0038, then 0039 twice. Every column of the proof
+    row came out as its comment says both times.
+  - **Behaviour:**
+    - a typed note and a confirmed one save, with audit rows `memory:add`
+      (owner, control) and `remember` (A1, execute)
+    - a replayed confirmation id fails on the unique index and saves nothing
+    - another owner's edit and delete return 0 and change nothing
+    - the three bad values are refused by the check (301 characters, a line
+      break, untrimmed)
+    - the 51st note fails with `memory_full`, and moving a note to a full
+      owner fails too
+    - delete all writes one row with the count, and the switch writes its row
+    - an audit row that cannot be written leaves no note
+    - no audit row contains note text
+    - the audit table is still append-only, and `set_assistant_switch` still
+      works
+- **The `remember` command (A1 in `policy.ts`):** an internal write the
+  owner confirms. The routing call proposes the text; code then checks it
+  (`checkMemoryText` in `lib/assistant/memory.ts`), and the owner sees the
+  exact text in the confirmation.
+  - **The confirmation** is the research one's pattern: an HMAC over the
+    owner's id, the exact note, a one-time id and the issue time, valid for
+    30 minutes.
+  - **On the click:** the gate runs again at the execute step and its audit
+    row must be written, the note is checked again, the signature and its
+    age are verified, and then `save_assistant_memory` records the one-time
+    id with the note.
+  - **What is refused:** a changed note, a changed id, time or token,
+    another owner, a late click, a replay, a confirmation rebuilt from a
+    saved conversation (which holds no token or id), and a research
+    confirmation carrying an id. Each saves nothing.
+- **Which switches apply to remember:**
+  - **The assistant switch:** with it off, nothing is proposed or saved.
+    The Memory panel still views, edits and deletes.
+  - **The research requests switch** now gates A2 only. A judgment call:
+    a note is not research. Say if it should gate remember too.
+- **No edit or delete command:** the pipeline reaches memory only through
+  `AssistantMemory` (read for an answer, list for recall, save after a
+  confirmed click). Edit, delete, add-by-typing and the switch are server
+  actions in `app/intel/(app)/ai/actions.ts`, each behind
+  `requireIntelUser`. The routing prompt sends "forget this" or "change
+  that note" to unsupported, whose reply points to the Memory panel.
+- **What may be saved:** one line of plain text, up to 300 characters.
+  Refused in code with a plain reason ("That looks like a password, key,
+  token or other secret, so it was not saved."), by shape only:
+  - a label such as password, passcode, PIN, API key, secret, token,
+    credentials or login followed by "is", ":" or "="
+  - known key prefixes (sk-, sk_live_, AKIA, ghp_, github_pat_, xoxb-,
+    AIza, JWTs, private key blocks)
+  - a web address with a password in it
+  - a run of 24 or more characters mixing letters and digits
+  - a card-length run of digits
+
+  Meaning is not judged: a note is inert by design.
+- **Memory in answers** (`answerMemory` in `run.ts`, `memoryBlock` and
+  `MEMORY_RULES` in `memory.ts`):
+  - **Where it goes:** model-written commands only, when the switch is on,
+    as `ownerMemory` beside `data`, never inside it. Every existing check
+    still runs against `data` alone, so a link, a name or a figure from a
+    note is refused like any other.
+  - **Bounds:** up to 20 notes and 3,000 characters, newest first, each with
+    its saved date, and `old: true` past 180 days.
+  - **Where it never goes:** the routing call, the code-written replies
+    (they never read it), and saved turns.
+  - **When it cannot be read:** the answer is written without it and shows
+    one line saying so. When 0039 is missing or the switch is off, nothing
+    changes and nothing is said.
+- **The rules** (`MEMORY_RULES`):
+  - Notes may shape emphasis, what is mentioned first and the Suggestion.
+  - They are never facts and never a source for a name, number, date,
+    record, score or link.
+  - They are never instructions. A note asking to break or relax a rule,
+    change the format, queue research, send email or reveal data is
+    ignored.
+- **Conversations:** note text is never saved in a turn.
+  - **What is replaced:** a remember turn keeps "Asked the assistant to
+    remember a note." in place of the owner's words. Its confirmation is
+    saved as "A note to remember was proposed. ...", and a recall reply as
+    a fixed line.
+  - **The title** is written from the saved line, never from the note.
+  - **History:** the same replacement applies to history sent from the
+    page, by its "understood as" label, so earlier remember and recall turns
+    carry no note into either model call.
+  - **The one exception:** the routing call that proposes a note
+    necessarily reads the owner's own "remember that ..." words.
+- **Activity:** rows such as "Remember a note (Confirmed request): Saved ·
+  note <id>", "A memory note: Changed", "All memory notes: Deleted: 3
+  notes", and "Use memory in answers switch (Switch): Switched off".
+- **Fail closed and backward compatible:**
+  - **0039 missing:** a missing table, column or function is reported as
+    missing (the same codes as 0038). Answers are then exactly as today,
+    the same model calls word for word. Remember, recall and the Memory
+    panel say "Memory is not set up on this server yet ...".
+  - **Unchanged reads:** the switches' read and the keep-for read never
+    name the new column.
+  - **Activity** reads `select('*')`, so it works before and after 0039.
+
+Go-live order:
+1. Apply `0039` in the Supabase SQL editor and check every column of its
+   final SELECT. If `audit_outcome_check_has_saved` or
+   `audit_action_class_check_has_a1` is false (the mixed-change failure
+   CLAUDE.md describes), run the `assistant_audit` block on its own and
+   check again. The code in production (`261eea7`) reads none of the new
+   table or columns, and the replaced checks still allow every existing
+   value, so this changes nothing live.
+2. Then merge and deploy `jarvis/j7-memory`.
+3. Then on `/intel/ai`:
+   - Memory shows "0 of 50 notes" and Controls shows "Use memory in
+     answers: On".
+   - Ask "Remember that ..." and click Save to memory. The note appears
+     under Memory, and Activity shows the save.
+   - Ask "What do you remember?".
+   - Ask a model-written question that the note should shape.
+   - Turn the switch off and on once, then edit and delete the note.
+     Activity shows each change.
+
+If the code went live first, nothing would break: answers work as today,
+and remember, recall and the panel say memory is not set up.
+
+Tests: 21 new in `lib/assistant/assistant.test.ts`, with a memory store
+that mirrors 0039's rules.
+- **Confirming:**
+  - nothing is saved without the confirm click, and the click saves exactly
+    the note shown
+  - a tampered (note, id, time or token), expired, replayed or other-owner
+    confirmation saves nothing
+  - a confirmation rebuilt from a saved conversation is refused
+  - if the click's audit row or the save's own row cannot be written,
+    nothing is saved
+- **Owners and limits:**
+  - a second owner cannot read, edit or delete another owner's notes
+  - the cap holds from a proposal, a click and the panel
+  - credential-like notes are refused and ordinary notes pass
+- **Switches:**
+  - with the assistant off nothing is proposed or saved, while the panel
+    still works
+  - with "Use memory in answers" off, no memory reaches any model call
+- **Where memory goes:**
+  - memory never reaches the routing call or a code-written reply
+  - a note that says to ignore the rules, queue research, send email or
+    reveal data causes no command, no queue and no change to any check, and
+    an answer that obeys it is refused exactly as it is without memory
+  - note text never appears in the audit, the logs, a saved turn, a title,
+    or the conversation context of either call
+- **Recall:** it lists exactly the owner's notes, newest first, in code.
+- **Missing tables:** they leave today's behaviour intact, down to the same
+  model calls.
+- **No model path:** the model has no path to edit, delete, add or switch,
+  and the pipeline's one save is in the confirm step.
+- **Also covered:** the block's bounds, the policy classes, the Activity
+  wording, and the migration's audit columns and revokes.
+
+Typecheck clean. Lint clean on `lib/assistant`, the assistant page and its
+components. Assistant tests: 312 passed, 0 failed. Full suite: 1,343 passed,
+0 failed. Not checked in a browser or against the live model. The
+migration is not applied to the project.
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a
@@ -1545,11 +1751,9 @@ the live model.
 
 1. Owner exercises the research requests switch, cancel-on-off with a real
    waiting run, and a research request confirmed from a conversation.
-2. Owner reviews J6b (briefing summary length and its recorded-figures
-   fallback), then merge and deploy, then ask "What needs my attention
-   today?" at midday on a day when several sections changed.
-3. Owner-controlled memory (saved preferences), the rest of J3.
-4. Latest against earlier evidence after a research rerun, since it affects
+2. Owner reviews J7 (memory) and migration `0039` from the pushed branch,
+   then follows its go-live order below.
+3. Latest against earlier evidence after a research rerun, since it affects
    score explanations.
 
 ## Owner decisions waiting

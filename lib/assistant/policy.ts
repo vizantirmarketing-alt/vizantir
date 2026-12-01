@@ -6,17 +6,24 @@
  * Deny by default: a tool that is not in TOOL_REGISTRY is refused. Each tool
  * has an action class, set here in code:
  *   A0  read-only: loads stored data and answers from it
+ *   A1  an internal write the owner confirms: saves one note to the owner's
+ *       own memory, and only after the owner confirms the exact text (run.ts,
+ *       memory.ts). Memory is never an authority: it cannot change this
+ *       registry, a switch or what any command may do
  *   A2  bounded internal work: queues one research run, and only after the
  *       owner confirms it (run.ts, research.ts)
  * Nothing above A2 is exposed to the assistant: it cannot send, publish,
- * delete, buy, deploy or change a record.
+ * delete, buy, deploy or change a record, and it cannot edit or delete a
+ * memory note (those are the owner's own clicks on the page).
  *
  * Two owner-controlled switches sit above the registry, read on every request
  * (deps.ts) from two places, the server environment and the assistant_settings
  * row (0037), which the owner changes from /intel/ai:
  *   assistant  off: the assistant answers nothing
  *   actions    off: read-only answers still work, but no research can be
- *              proposed or queued, including a confirmation issued earlier
+ *              proposed or queued, including a confirmation issued earlier.
+ *              It is the research requests switch and gates A2 only:
+ *              remembering a note (A1) is not research
  * A switch is on only when both say on (combineSwitches). In the environment,
  * INTEL_ASSISTANT_ENABLED and INTEL_ASSISTANT_ACTIONS_ENABLED unset means on,
  * and any value other than a recognised "on" is off, so a typo fails closed.
@@ -29,18 +36,19 @@
 
 import { COMMANDS, type CommandName } from '@/lib/assistant/catalog'
 
-export type ActionClass = 'A0' | 'A2'
+export type ActionClass = 'A0' | 'A1' | 'A2'
 
 export type ToolPolicy = {
   actionClass: ActionClass
   /** Whether running it needs the owner's confirmation. Decided here, never by the model. */
   requiresConfirmation: boolean
   /** The one thing it may change, or null for a read. */
-  effect: 'queue_research_run' | null
+  effect: 'queue_research_run' | 'save_memory' | null
 }
 
 const READ: ToolPolicy = { actionClass: 'A0', requiresConfirmation: false, effect: null }
 const QUEUE: ToolPolicy = { actionClass: 'A2', requiresConfirmation: true, effect: 'queue_research_run' }
+const REMEMBER: ToolPolicy = { actionClass: 'A1', requiresConfirmation: true, effect: 'save_memory' }
 
 export const TOOL_REGISTRY: Record<CommandName, ToolPolicy> = {
   summarize_briefing: READ,
@@ -62,6 +70,10 @@ export const TOOL_REGISTRY: Record<CommandName, ToolPolicy> = {
   list_clients: READ,
   // Read-only: one client's measured totals through the client page's own loaders; never generateReport, which writes.
   client_summary: READ,
+  // One note to the owner's own memory, after the owner confirms the exact text. Never an edit or a delete.
+  remember: REMEMBER,
+  // Read-only: the owner's own notes, written out in code (no model answer).
+  recall_memory: READ,
 }
 
 /** settingsUnreadable: the stored row could not be read, so actions are off whatever it says. */
@@ -113,7 +125,7 @@ export function decide(tool: string, phase: PolicyPhase, switches: Switches): Po
   const policy = TOOL_REGISTRY[tool]
   // A read never runs through the propose or execute steps, and the reverse.
   if ((policy.effect === null) !== (phase === 'read')) return { allowed: false, reason: 'phase_mismatch' }
-  if (policy.actionClass !== 'A0' && !switches.actions) return { allowed: false, reason: switches.settingsUnreadable === true ? 'settings_unreadable' : 'actions_off' }
+  if (policy.actionClass === 'A2' && !switches.actions) return { allowed: false, reason: switches.settingsUnreadable === true ? 'settings_unreadable' : 'actions_off' }
   return { allowed: true, tool, policy }
 }
 

@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, useTransition, type ReactNode, type RefObject } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { ChevronRight } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -90,7 +91,7 @@ function RecordLinks({ links }: { links: RecordLink[] }) {
 }
 
 const SAVED_KIND_NOTES: Partial<Record<SavedTurn['replyKind'], string>> = {
-  confirm: 'A confirmation was shown here. It cannot be used from a saved conversation: ask again to queue research.',
+  confirm: 'A confirmation was shown here. It cannot be used from a saved conversation: ask again to get a new one.',
   choose: 'A choice was offered here. Ask again to choose.',
 }
 
@@ -143,7 +144,10 @@ function EntryView({
             {reply.error}
           </p>
         ) : reply.kind === 'answer' ? (
-          <p className="whitespace-pre-wrap intel-body leading-relaxed text-body [overflow-wrap:anywhere]">{reply.answer}</p>
+          <>
+            <p className="whitespace-pre-wrap intel-body leading-relaxed text-body [overflow-wrap:anywhere]">{reply.answer}</p>
+            {reply.memoryNote === undefined ? null : <p className="intel-secondary text-meta">{reply.memoryNote}</p>}
+          </>
         ) : (
           <p className="whitespace-pre-wrap intel-body leading-relaxed text-body [overflow-wrap:anywhere]">{reply.message}</p>
         )}
@@ -168,11 +172,11 @@ function EntryView({
           entry.decision === 'confirmed' ? (
             <p className="intel-secondary text-meta">Confirmed. The result is below.</p>
           ) : entry.decision === 'cancelled' ? (
-            <p className="intel-secondary text-meta">Cancelled. Nothing was queued.</p>
+            <p className="intel-secondary text-meta">{reply.command === 'remember' ? 'Cancelled. Nothing was saved.' : 'Cancelled. Nothing was queued.'}</p>
           ) : (
             <div className="flex flex-wrap items-center gap-3">
               <Button type="button" size="sm" disabled={pending} onClick={() => onConfirm(entry)} className={primaryButtonClassName}>
-                Queue this research
+                {reply.command === 'remember' ? 'Save to memory' : 'Queue this research'}
               </Button>
               <TextAction disabled={pending} onClick={() => onCancel(entry)}>
                 Cancel
@@ -497,6 +501,7 @@ export function AssistantConsole({
   /** Panels that follow Research requests in the main column, in order. */
   after?: ReactNode
 }) {
+  const router = useRouter()
   const [instruction, setInstruction] = useState('')
   const [entries, setEntries] = useState<Entry[]>([])
   /** The saved conversation this page is in, or null for a new one (created by its first saved turn). */
@@ -580,6 +585,8 @@ export function AssistantConsole({
       }
       setEntries((current) => [...current, { id: nextId.current++, saved: null, asked, reply, chosen: null, decision: null, notice }])
       if (reply.ok && reply.kind === 'queued') refresh()
+      // A note saved from the conversation: the Memory panel is the server's render, so refresh it.
+      if (reply.ok && reply.kind === 'reply' && reply.command === 'remember') router.refresh()
     })
   }
 
@@ -821,8 +828,8 @@ export function AssistantConsole({
                 ))}
               </ul>
               <p className="intel-secondary text-meta">
-                It reads what the dashboard already stores. The one thing it can do beyond reading is queue a prospect research run, to find new
-                prospects or to research a saved prospect again, and only after you confirm it. It does nothing else.
+                It reads what the dashboard already stores. Beyond reading, it can queue a prospect research run, to find new prospects or to
+                research a saved prospect again, and remember a note under Memory, each only after you confirm it. It does nothing else.
               </p>
             </div>
           </Panel>
