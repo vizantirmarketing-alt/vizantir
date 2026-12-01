@@ -7,6 +7,15 @@ this file and the code disagree, the code is right and this file gets fixed.
 Keep business records (prospect names, drafts, inquiry details) out of this
 file. The repository is public.
 
+## Deployed, 2026-12-01 (J5)
+
+`main` is at `fa61274`, deployed to production on 2026-12-01. It adds J5:
+`list_clients`, `client_summary`, the 165 second request deadline and the
+separate timed out, failed and not connected states. Verified by the owner
+on localhost and on the live site: `list_clients` and `client_summary`
+work, the figures matched the client page, and a failing Search Console
+source read as "returned an error".
+
 ## Deployed, 2026-12-01 (J4b)
 
 `main` is at `221218e`, deployed to production on 2026-12-01. It adds J4b:
@@ -736,7 +745,7 @@ After the follow-up: assistant tests 195 passed, 0 failed. Full suite:
 1,213 passed, 0 failed. Typecheck clean; lint clean on `lib/assistant`. Not
 checked in a browser.
 
-## J5, implemented, not deployed: list_clients and client_summary
+## J5, deployed 2026-12-01: list_clients and client_summary
 
 Branch `jarvis/j5-client-summary`, from `main` at `221218e`. Uncommitted.
 No migration, no new dependency, no new secret. No change to `lib/intel/`,
@@ -1072,6 +1081,175 @@ Three existing tests were updated to the new state names.
 Assistant tests: 230 passed, 0 failed. Full suite: 1,248 passed, 0 failed.
 Typecheck clean; lint clean on `lib/assistant`. Not checked in a browser.
 
+## J6, implemented, not deployed: saved conversations
+
+Branch `jarvis/j6-conversations`, from `main` at `fa61274`. Uncommitted.
+Migration `0038` is written and NOT applied. No new dependency. Not changed:
+`lib/briefing/`, Intel measurement logic, outreach sending, the research
+runner, and the assistant's own pipeline (`run.ts` does not know
+conversations exist). Memory (saved preferences) is not part of this slice.
+
+What the owner sees on `/intel/ai`:
+- **Saved conversations:** a conversation is saved from its first answered
+  instruction, titled from that instruction (clipped to 80 characters, in
+  code).
+- **The Conversations panel:**
+  - each conversation's title and last update, in Los Angeles time
+  - opening one shows its turns as text and lets the owner continue it
+  - New conversation
+  - Delete this conversation and Delete all conversations, each behind a
+    second click
+  - Keep conversations for: 30 days, 90 days (the default), 1 year, or
+    until I delete them
+- **A turn that was not saved** says so under its reply.
+- **Activity** also lists deleted and removed conversations, as ids and
+  counts.
+
+How it works:
+- **`0038_assistant_conversations.sql`:**
+  - **Tables:** `assistant_conversations` (id, owner id, title, created,
+    updated) and `assistant_messages` (one row per finished turn: position,
+    instruction, command, understood as, reply kind, reply text, links as
+    label and href). Messages are deleted with their conversation (on
+    delete cascade).
+  - **Length checks:** every text column has one, and so does the links
+    jsonb.
+  - **The keep-for setting:** a column on the existing single
+    `assistant_settings` row, `conversation_keep_days` (30, 90, 365 or
+    null for until I delete them; default 90). It fits cleanly there, but
+    it does need this new column.
+  - **`assistant_audit`:** `conversation_id` and `item_count` columns and
+    three outcomes (`deleted`, `expired`, `changed`), so deletes, cleanup
+    and keep-for changes are recorded as ids, counts and codes, never text.
+  - **Functions** that check the owner in the database and write the audit
+    row in the same transaction: append a turn, delete one, delete all,
+    expire, set keep-for.
+  - **Conventions, as in 0037:** RLS on with one service_role policy each,
+    explicit grants, anon revoked, functions executable by service_role
+    only, re-runnable, and a final SELECT that proves what applied.
+- **Tested against a throwaway local Postgres 16** with Supabase's roles
+  stubbed, never against the project:
+  - **Applying:** 0037 then 0038, and 0038 a second time. Every column of
+    the proof row came out as its comment says.
+  - **Behaviour:**
+    - turns go in at positions 1, 2 in one conversation
+    - another owner's append is refused (`conversation_not_found`), and
+      another owner's delete deletes nothing and records nothing
+    - a delete removes its turns and writes one audit row with the id and
+      the turn count
+    - the cleanup removes only that owner's expired conversations, oldest
+      first, up to its limit, and nothing on "until I delete them"
+    - bad values are refused by the checks
+    - the audit table is still append-only, and `set_assistant_switch` still
+      works
+  - **A real bug caught:** 0037's audit reason check allows letters and
+    underscores only, so the keep-for codes are words (`keep_thirty_days`,
+    `keep_ninety_days`, `keep_one_year`, `keep_until_deleted`), written by
+    `assistant_keep_for_code`.
+- **Never stored** (`turnRecord` in `lib/assistant/conversations.ts` builds
+  the row field by field):
+  - the data sent to the model
+  - confirmation tokens, signatures or issue times
+  - the owner's prospect choices (a "choose" turn keeps its message, not its
+    candidates; a pick keeps the typed instruction, not the selection)
+  - provider error detail (a failed turn keeps the plain message the owner
+    saw)
+  - anything from the audit path
+
+  A turn that showed a confirmation is stored as text only. A reopened
+  conversation renders saved turns as text with no buttons, so it can never
+  queue research or show a live confirmation.
+- **Saving** (`askInConversation`, called by the page's `askAssistant`
+  action around the unchanged `handleAssistantRequest`):
+  - each finished turn is saved after the reply is produced
+  - it is best effort: a failed write leaves the reply as it was and adds "This turn was not saved ..."
+  - requests refused before they were read as an instruction are not saved:
+    assistant switched off, invalid, over the hourly cap, not set up
+- **Follow-up history from the server:**
+  - **What is loaded:** with a conversation id, the server checks the
+    conversation is the signed-in owner's and loads its last six turns,
+    through `historyFrom`, the same bounds and shape as page-sent history.
+    These replace whatever history the page sent.
+  - **Still untrusted:** the turns grant nothing. Every command still
+    passes the policy gate and every answer is still written from data
+    loaded fresh.
+  - **Another owner's or a missing conversation:** refused with "That
+    conversation could not be found". There is no model call and nothing
+    is saved.
+  - **An unreadable conversation:** falls back to the validated page-sent
+    history, with a notice.
+- **No path from the model:** conversation functions are not catalog
+  commands or registry tools. `run.ts` does not import them and
+  `AssistantDeps` has none. They are server actions in
+  `app/intel/(app)/ai/actions.ts`, each behind `requireIntelUser`.
+- **Retention cleanup, exactly:** it runs each time the Conversations list
+  is loaded: the page itself, and the list reload after a saved turn, a
+  delete or a keep-for change.
+  - It removes at most 100 (`CLEANUP_LIMIT`) of the signed-in owner's
+    conversations last updated before the keep-for period, oldest first,
+    with their turns, and writes one audit row with the count when any
+    went.
+  - It removes nothing on "until I delete them" or when the setting cannot
+    be read, and never touches another owner's conversations.
+  - A failed cleanup does not stop the list.
+- **Switches:** with the assistant switched off, no new turn is answered or
+  saved. Viewing, opening and deleting saved conversations, and the keep-for
+  setting, do not check the switch and keep working.
+- **Activity:** it now reads `select('*')`, so it works before and after
+  0038 adds columns. Conversation rows read, for example, "A saved
+  conversation: Deleted: 2 turns · conversation <id>".
+- **Fail closed and backward compatible:** a missing 0038 table, column or
+  function (Postgres 42P01, 42703, 42883; PostgREST PGRST205, PGRST202) is
+  reported as missing. The assistant then answers exactly as today, from
+  page-sent history, unsaved, with "Conversations are not being saved:
+  their storage is not set up on this server yet". The Conversations panel
+  shows the same notice. The switches' own read never names the new
+  column, so 0037 behaviour is untouched.
+
+Go-live order:
+1. Apply `0038` in the Supabase SQL editor and check every column of its
+   final SELECT. If any `audit_outcome_check_has_*` flag is false (the
+   mixed-change failure CLAUDE.md describes), run the `assistant_audit`
+   block on its own and check again. The code in production (`fa61274`)
+   does not read any of it, so this changes nothing live.
+2. Then merge and deploy `jarvis/j6-conversations`.
+3. Then on `/intel/ai`:
+   - ask one question and see it under Conversations
+   - reopen it and continue it
+   - delete it (Activity shows one row with the turn count)
+   - change Keep conversations for once (Activity shows the change)
+
+If the code went live first, nothing would break: answers work unsaved with
+the notice, and the panel says storage is not set up.
+
+Tests: 16 new in `lib/assistant/assistant.test.ts`, with a memory store that
+mirrors the SQL's rules:
+- the saved fields, with the data the model saw, a confirmation token, a
+  choice, a selection and provider error detail each planted and checked
+  absent from the write
+- a second owner cannot read, continue or delete
+- server history replaces page history and stays bounded to six
+- planted instructions in a saved turn cannot queue research or reach a
+  tool outside the catalog
+- a reopened confirmation cannot queue (a new routing gives at most a new
+  confirmation; a forged confirm from the saved text is refused)
+- a failed save (error or throw) still answers and says so
+- switched off: nothing answered or saved, but view and delete still work
+- deletes cascade and are audited as ids and counts, with the Activity
+  wording
+- the migration's cascade, audit column lists, revokes and owner checks
+- retention removes only that owner's expired conversations, bounded, and
+  nothing on "until I delete them"
+- missing tables give the same reply as today, from page history, with the
+  notice
+- an unreadable conversation falls back to page history
+- the model has no path to any conversation function
+
+Assistant tests: 246 passed, 0 failed. Full suite: 1,264 passed, 0 failed.
+Typecheck clean; lint clean on `lib/assistant` and the assistant page and
+components. Not checked in a browser. The migration is not applied to the
+project.
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a
@@ -1093,12 +1271,11 @@ Typecheck clean; lint clean on `lib/assistant`. Not checked in a browser.
 
 1. Owner exercises the research requests switch, cancel-on-off with a real
    waiting run, and a research request confirmed from a conversation.
-2. Owner reviews J5 (`list_clients`, `client_summary`) and checks both in a
-   browser against a real client page: the same numbers, each missing-data
-   state worded right, and how long a cold-cache answer takes; then merge and
-   deploy (no migration). CLAUDE.md's assistant section still says eleven
-   commands; update it with the merge.
-3. J3: saved conversations and owner-controlled memory.
+2. Owner reviews J6 (saved conversations), applies `0038` and checks its
+   proof row, then merge and deploy, then the checks in J6's go-live order.
+   CLAUDE.md's assistant section does not mention saved conversations yet;
+   update it with the merge.
+3. Owner-controlled memory (saved preferences), the rest of J3.
 4. Latest against earlier evidence after a research rerun, since it affects
    score explanations.
 

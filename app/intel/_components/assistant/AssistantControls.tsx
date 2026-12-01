@@ -89,7 +89,7 @@ export function AssistantActivity({ lines }: { lines: ActivityLine[] | null }) {
     <Panel title="Activity">
       <div className="flex min-w-0 flex-col gap-2">
         <p className="intel-secondary text-meta">
-          What the assistant was allowed or refused to do, research it queued, switch changes and the waiting requests a switch cancelled, newest first. Instructions and answers are not recorded.
+          What the assistant was allowed or refused to do, research it queued, switch changes, the waiting requests a switch cancelled, and saved conversations deleted or removed, newest first. Instructions and answers are not recorded here.
         </p>
         {lines === null ? (
           <p className="intel-body text-body">Activity could not be loaded just now.</p>
@@ -105,6 +105,7 @@ export function AssistantActivity({ lines }: { lines: ActivityLine[] | null }) {
                 <p className="intel-secondary text-meta [overflow-wrap:anywhere]">
                   {line.when} · {line.who}
                   {line.runId === null ? null : ` · run ${line.runId}`}
+                  {line.conversationId === null ? null : ` · conversation ${line.conversationId}`}
                 </p>
               </li>
             ))}

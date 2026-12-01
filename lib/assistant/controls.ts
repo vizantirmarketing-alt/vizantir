@@ -39,6 +39,10 @@ export type AuditRow = {
   outcome: string
   reason: string | null
   runId: string | null
+  /** A deleted conversation's id (0038), or null. */
+  conversationId?: string | null
+  /** How many turns or conversations a delete or cleanup removed (0038), or null. */
+  itemCount?: number | null
 }
 
 export interface ControlsStore {
@@ -183,6 +187,9 @@ const OUTCOME_LABELS: Record<string, string> = {
   switched_on: 'Switched on',
   switched_off: 'Switched off',
   cancelled: 'Cancelled a waiting research request',
+  deleted: 'Deleted',
+  expired: 'Removed after the keep-for period',
+  changed: 'Changed',
 }
 
 const REASON_LABELS: Record<string, string> = {
@@ -192,29 +199,57 @@ const REASON_LABELS: Record<string, string> = {
   unknown_tool: 'not something the assistant may do',
   phase_mismatch: 'not allowed at that step',
   actions_switched_off: 'research requests were switched off',
+  keep_thirty_days: 'keep for 30 days',
+  keep_ninety_days: 'keep for 90 days',
+  keep_one_year: 'keep for 1 year',
+  keep_until_deleted: 'keep until deleted',
+}
+
+const CONVERSATION_TOOLS: Record<string, string> = {
+  'conversation:delete': 'A saved conversation',
+  'conversation:delete_all': 'All saved conversations',
+  'conversation:expire': 'Saved conversations past the keep-for period',
+  'conversation:keep_for': 'Keep conversations for',
+}
+
+/** What a conversation row's count was a count of. */
+function countLabel(row: AuditRow): string | null {
+  if (row.itemCount === null || row.itemCount === undefined) return null
+  const n = row.itemCount
+  if (row.tool === 'conversation:delete') return n === 1 ? '1 turn' : `${n} turns`
+  return n === 1 ? '1 conversation' : `${n} conversations`
 }
 
 function toolLabel(tool: string): string {
   if (tool === 'switch:assistant') return 'Assistant switch'
   if (tool === 'switch:actions') return 'Research requests switch'
   if (tool === 'none') return 'Any instruction'
+  if (Object.hasOwn(CONVERSATION_TOOLS, tool)) return CONVERSATION_TOOLS[tool]!
   return (COMMANDS as readonly string[]).includes(tool) ? COMMAND_LABELS[tool as CommandName] : 'Unrecognised tool'
 }
 
-export type ActivityLine = { key: string; when: string; who: string; what: string; outcome: string; runId: string | null }
+export type ActivityLine = { key: string; when: string; who: string; what: string; outcome: string; runId: string | null; conversationId: string | null }
 
 /** Rows as the activity view shows them: every word chosen here, from codes. */
 export function activityLines(rows: readonly AuditRow[]): ActivityLine[] {
   return rows.map((row, index) => {
     const reason = row.reason === null ? null : (REASON_LABELS[row.reason] ?? row.reason.replace(/_/g, ' '))
     const outcome = OUTCOME_LABELS[row.outcome] ?? row.outcome
+    const conversation = Object.hasOwn(CONVERSATION_TOOLS, row.tool)
+    const count = countLabel(row)
+    const detail = [count, reason].filter((part): part is string => part !== null).join(', ')
     return {
       key: `${row.createdAt}-${index}`,
       when: laStamp(row.createdAt) ?? row.createdAt,
       who: row.actorEmail ?? 'Unknown user',
-      what: row.outcome === 'cancelled' ? `${toolLabel(row.tool)} (from the assistant)` : `${toolLabel(row.tool)} (${PHASE_LABELS[row.phase] ?? row.phase})`,
-      outcome: reason === null ? outcome : `${outcome}: ${reason}`,
+      what: conversation
+        ? toolLabel(row.tool)
+        : row.outcome === 'cancelled'
+          ? `${toolLabel(row.tool)} (from the assistant)`
+          : `${toolLabel(row.tool)} (${PHASE_LABELS[row.phase] ?? row.phase})`,
+      outcome: detail.length === 0 ? outcome : `${outcome}: ${detail}`,
       runId: row.runId,
+      conversationId: row.conversationId ?? null,
     }
   })
 }

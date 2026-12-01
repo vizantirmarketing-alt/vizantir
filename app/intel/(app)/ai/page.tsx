@@ -7,6 +7,8 @@ import { createControlsStore } from '@/lib/assistant/controls-store'
 import { listResearchRequests } from '@/lib/assistant/research'
 import { readSwitches } from '@/lib/assistant/policy'
 import { createResearchQueue } from '@/lib/assistant/research-store'
+import { listConversations } from '@/lib/assistant/conversations'
+import { createConversationStore } from '@/lib/assistant/conversations-store'
 import { requireIntelUser } from '@/lib/auth/allowlist'
 
 export const dynamic = 'force-dynamic'
@@ -29,6 +31,8 @@ export const metadata: Metadata = {
 export default async function IntelAssistantPage() {
   await requireIntelUser()
   const controls = createControlsStore()
+  // The conversations list runs the bounded retention cleanup first (conversations.ts), so Activity is read after it.
+  const conversations = await listConversations({ authorize: requireIntelUser, store: createConversationStore() })
   const [requests, settings, audit] = await Promise.all([
     listResearchRequests(createResearchQueue()),
     controls.readSettings(),
@@ -43,10 +47,10 @@ export default async function IntelAssistantPage() {
         <p className="mt-1 intel-secondary text-meta">
           Answers from data the dashboard already stores, and follows a conversation: ask a follow-up and it reads it with the turns before
           it. The one thing it can change is to queue a prospect research run, to find new prospects or to research a saved one again, and
-          only after you confirm it. It does nothing else, and the conversation is not saved.
+          only after you confirm it. It does nothing else. Conversations are saved so you can reopen and continue them; you can delete them at any time.
         </p>
       </div>
-      <AssistantConsole initialRequests={requests} switches={view.effective} />
+      <AssistantConsole initialRequests={requests} initialConversations={conversations} switches={view.effective} />
       <AssistantControls view={view} />
       <AssistantActivity lines={audit === null ? null : activityLines(audit)} />
     </div>
