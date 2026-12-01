@@ -286,6 +286,18 @@ export const ANSWER_REFUSED_BECAUSE: Record<AnswerRefusal, string> = {
   answer_relative_period: 'It named a period loosely, such as "last month", instead of by its dates.',
 }
 
+export const BRIEFING_FIGURES_INTRO = 'The written summary could not be produced, so these are the recorded figures from the briefing and the live check.'
+
+/**
+ * summarize_briefing only, after the written summary was refused twice: one
+ * line saying so, the same one-sentence reason a refusal gives, then the
+ * figures written in code (since-briefing.ts briefingFigureLines). No model
+ * text is used.
+ */
+export function briefingFiguresMessage(reason: AnswerRefusal, lines: readonly string[]): string {
+  return [`${BRIEFING_FIGURES_INTRO} ${ANSWER_REFUSED_BECAUSE[reason]}`, ...lines].join('\n')
+}
+
 /** The refused-answer message: what happened, which kind of rule, what to try. */
 export function answerRefused(reason: AnswerRefusal): string {
   return `The assistant could not produce an answer that met its rules, so nothing was shown. ${ANSWER_REFUSED_BECAUSE[reason]} Try asking a narrower question, or ask again.`
@@ -660,6 +672,12 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     }
 
     const answer = await writeAnswer(callModel, command.command, request.data.instruction, loaded.data, loaded.claims, history, deps.now())
+    if (!answer.ok && answer.reason !== 'model_error' && command.command === 'summarize_briefing' && loaded.fallback !== undefined) {
+      // The briefing summary is the most asked question: a refused summary shows the recorded figures, written in code
+      // from the live check, instead of nothing. Logged with the original reason, so the refusal stays visible.
+      deps.log({ reason: answer.reason, command: command.command, stage: 'answer', attempts: answer.attempts })
+      return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: briefingFiguresMessage(answer.reason, loaded.fallback), links: loaded.links }
+    }
     if (!answer.ok) return answer.reason === 'model_error' ? modelFailure('answer', answer.attempts) : fail(answer.reason, { stage: 'answer', attempts: answer.attempts })
     return { ok: true, kind: 'answer', command: command.command, understoodAs: label, answer: answer.answer, links: loaded.links }
   } catch {

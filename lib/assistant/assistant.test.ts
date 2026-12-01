@@ -31,6 +31,7 @@ import { searchTerm, type ProspectCandidate } from './resolve'
 import {
   ACTIONS_OFF,
   ANSWER_REFUSED_BECAUSE,
+  BRIEFING_FIGURES_INTRO,
   answerRefused,
   messageFor,
   type AnswerRefusal,
@@ -1966,10 +1967,12 @@ describe('the current date and time', () => {
     assert.match(t.calls[2]!.system, /said "Good morning", which does not match the current time/)
   })
 
-  it('a wrong greeting on both attempts shows nothing; the right greeting for the hour is allowed', async () => {
+  it('a wrong greeting on both attempts is not shown (the recorded figures are); the right greeting for the hour is allowed', async () => {
     const wrong = deps([BRIEFING, { answer: 'Good morning. One inquiry.' }, { answer: 'Good afternoon. One inquiry.' }], { now: () => EVENING })
     const refused = await handleAssistantRequest(wrong.deps, ask('What needs my attention today?'))
-    assert.deepEqual(refused, { ok: false, error: answerRefused('answer_wrong_time_of_day'), understoodAs: 'Summarize the latest briefing' })
+    assert.ok(refused.ok && refused.kind === 'reply', 'the briefing summary falls back to the figures written in code')
+    assert.ok(refused.message.startsWith(`${BRIEFING_FIGURES_INTRO} ${ANSWER_REFUSED_BECAUSE.answer_wrong_time_of_day}`))
+    assert.equal(/Good (morning|afternoon)/.test(refused.message), false)
     assert.deepEqual(wrong.logs, [{ reason: 'answer_wrong_time_of_day', command: 'summarize_briefing', stage: 'answer', attempts: 2 }])
 
     const right = deps([BRIEFING, { answer: 'Good evening. One inquiry is still marked New.' }], { now: () => EVENING })
@@ -2192,10 +2195,12 @@ describe('briefing summary: facts in the body, a judgment only in a marked Sugge
     assert.deepEqual(rankingPhrases('Overdue? No. Suggestion: none.\nSuggestion: the most urgent thing is the inquiry.'), ['Overdue'])
   })
 
-  it('two ranked answers fail with the new reason and the usual refusal message', async () => {
+  it('two ranked answers fail with the new reason, and the briefing summary shows the recorded figures instead', async () => {
     const ranked = { answer: 'The most pressing item is an open inquiry.' }
     const { reply } = await summarize([ranked, ranked])
-    assert.deepEqual([reply.ok, reply.ok ? null : reply.error], [false, answerRefused('answer_unsupported_ranking')])
+    assert.ok(reply.ok && reply.kind === 'reply')
+    assert.ok(reply.message.startsWith(`${BRIEFING_FIGURES_INTRO} ${ANSWER_REFUSED_BECAUSE.answer_unsupported_ranking}`))
+    assert.equal(reply.message.includes('most pressing'), false)
     assert.ok(FAILURE_REASONS.includes('answer_unsupported_ranking'))
   })
 
@@ -2601,6 +2606,119 @@ describe('summarize_briefing: the morning briefing checked against live state in
     const changed = sent.sinceBriefing.changedSinceBriefing.listed.filter((row) => row.kind === 'Finding')
     assert.deepEqual(changed.map((row) => row.now), ['Now Seen', FINDING_NO_LONGER_OPEN, FINDING_NO_LONGER_OPEN, FINDING_NO_LONGER_OPEN])
     assert.match(sent.sinceBriefing.sections.findings!.statement, /Open findings: 7 at the briefing, 2 now\./)
+  })
+
+  /* ---------- Length, and the recorded figures when the written summary is refused ---------- */
+
+  /** A busier live world: inquiries and prospects changed (LIVE), findings changed too, and a data source failed at the briefing. */
+  const BUSY: Partial<AssistantSources> = {
+    ...LIVE,
+    findings: async () => [finding(STORED_KEYS[0]!, 'x'), finding(STORED_KEYS[2]!, 'x')],
+    latestBriefing: async () => ({
+      ok: true,
+      briefing: {
+        ...BRIEFING,
+        content: {
+          ...BRIEFING.content,
+          sources: [
+            { provider: 'gsc', label: 'Search Console', state: 'failed', lastRunAt: '2026-11-10T13:00:00.000Z', message: 'PROVIDER ERROR DETAIL 403' },
+            { provider: 'ga4', label: 'Google Analytics', state: 'ok', lastRunAt: '2026-11-10T13:00:00.000Z', message: null },
+          ],
+        },
+      },
+    }),
+  }
+
+  /** A faithful answer for a day when three sections changed since the briefing: about 310 words. */
+  const BUSY_DAY_ANSWER = [
+    "This is today's briefing, generated at 7:00 AM. Since then, three of its four sections have changed; outreach has not.",
+    'Inquiries: 8 were marked New at the briefing; 3 are now. The inquiry from Fictional Canyon Ridge Realty is no longer in the inquiries list, and the inquiry from Fictional Three is now marked Reviewing, so neither is waiting. Still marked New: Fictional Two, Fictional Four and Fictional Five.',
+    'Outreach: no change since the briefing. 2 drafts need review, and the other outreach figures are as the briefing recorded them.',
+    'Prospects: the briefing did not record an unreviewed total; 2 are unreviewed now. Fictional Harbor Legal Group is now Accepted and Fictional Null Score Partners is no longer in Prospect Research. Still unreviewed in the briefing lists: Fictional Desert Bloom Dental in the top unreviewed list and Fictional Mesa Verde Realty among the new prospects.',
+    'Findings: 7 were open at the briefing; 2 are now. Five of the findings the briefing listed are no longer on the open findings feed: completed, dismissed or no longer raised. The two still open are as the briefing listed them, with their recorded status and section.',
+    'Research runs: the briefing lists the runs that finished since its window, with how many prospects each saved against how many were requested, and any errors recorded for a run.',
+    'Data sources: Search Console failed on its last run before the briefing, so its figures in the briefing may be out of date. Google Analytics ran normally. No section of the briefing was unavailable.',
+    'Suggestion: the three inquiries still marked New and the two drafts waiting for review are what the data records as waiting on you now, and the failed Search Console run may need checking before the next briefing.',
+  ].join('\n\n')
+
+  it('a faithful answer for a busy day fits the new limit, though it was over the old one', async () => {
+    const words = BUSY_DAY_ANSWER.trim().split(/\s+/).length
+    assert.ok(words > ANSWER_MAX_WORDS, `over the old cap of ${ANSWER_MAX_WORDS}: ${words}`)
+    assert.ok(words <= ANSWER_LENGTHS.summarize_briefing.max, `within the new cap: ${words}`)
+    assert.ok(ANSWER_LENGTHS.summarize_briefing.max <= 450, 'still bounded')
+    const t = deps([SUMMARIZE, { answer: BUSY_DAY_ANSWER }], {}, BUSY)
+    const reply = answered(await handleAssistantRequest(t.deps, ask('What needs my attention today?')))
+    assert.equal(reply.answer, BUSY_DAY_ANSWER)
+    assert.equal(t.calls.length, 2, 'no retry')
+    assert.match(t.calls[1]!.system, /When space is tight, shorten in this order/)
+    assert.match(t.calls[1]!.system, /Never drop anything recorded as changed/)
+  })
+
+  it('an answer over the new cap is still refused and retried once', async () => {
+    const over = { answer: Array.from({ length: ANSWER_LENGTHS.summarize_briefing.max + 1 }, () => 'word').join(' ') }
+    const t = deps([SUMMARIZE, over, ANSWER], {}, BUSY)
+    const reply = answered(await handleAssistantRequest(t.deps, ask('What needs my attention today?')))
+    assert.equal(reply.answer, ANSWER.answer)
+    assert.equal(t.calls.length, 3)
+    assert.match(t.calls[2]!.system, new RegExp(`must be ${ANSWER_LENGTHS.summarize_briefing.max} words or fewer`))
+  })
+
+  it('refused twice: the recorded figures written in code, with the reason and the Briefing link, no model text, and the original reason logged', async () => {
+    const planted = 'PLANTED MODEL TEXT'
+    const over = { answer: `${planted} ${Array.from({ length: ANSWER_LENGTHS.summarize_briefing.max + 1 }, () => 'word').join(' ')}` }
+    const t = deps([SUMMARIZE, over, over], {}, BUSY)
+    const reply = await handleAssistantRequest(t.deps, ask('What needs my attention today?'))
+    assert.ok(reply.ok && reply.kind === 'reply', JSON.stringify(reply))
+    assert.equal(reply.command, 'summarize_briefing')
+    const lines = reply.message.split('\n')
+    assert.equal(lines[0], `${BRIEFING_FIGURES_INTRO} ${ANSWER_REFUSED_BECAUSE.answer_too_long}`)
+    // Each section's own statement, as the live check wrote it and sent it to the model.
+    const sent = data(t.calls[1]!) as unknown as Sent
+    assert.equal(lines[1], sent.briefingDay.statement)
+    for (const name of ['inquiries', 'outreach', 'prospects', 'findings']) assert.ok(lines.includes(sent.sinceBriefing.sections[name]!.statement), name)
+    // Every changed record, and the failed data source without its provider detail.
+    for (const row of sent.sinceBriefing.changedSinceBriefing.listed) assert.ok(lines.includes(`${row.name}: ${row.inBriefingAs} at the briefing. ${row.now}.`), row.name)
+    assert.ok(lines.some((line) => line.startsWith('Search Console: its last run failed')))
+    assert.equal(lines.some((line) => line.startsWith('Google Analytics')), false, 'only sources with a problem')
+    for (const leaked of [planted, 'word word', 'PROVIDER ERROR DETAIL', '403']) assert.equal(reply.message.includes(leaked), false, leaked)
+    assert.doesNotMatch(reply.message, /[—–]/)
+    assert.deepEqual(reply.links, [{ label: 'Briefing for Tuesday, November 10, 2026', href: '/intel/briefing?date=2026-11-10' }])
+    assert.deepEqual(t.logs, [{ reason: 'answer_too_long', command: 'summarize_briefing', stage: 'answer', attempts: 2 }])
+    assert.equal(t.calls.length, 3, 'no third model call')
+  })
+
+  it('the figures name sections that could not be checked and records that could not be confirmed', async () => {
+    const bad = { answer: 'https://planted.example' }
+    const t = deps([SUMMARIZE, bad, bad], {}, { ...BUSY, outreach: async () => null, prospectStatuses: statuses({ [TOP]: 'mystery_status' }) })
+    const reply = await handleAssistantRequest(t.deps, ask('What needs my attention today?'))
+    assert.ok(reply.ok && reply.kind === 'reply')
+    assert.ok(reply.message.includes(notCheckedStatement('outreach', laTime(BRIEFING.generatedAt)!)))
+    assert.ok(reply.message.includes('Could not be confirmed:'))
+    assert.ok(reply.message.includes('Its current state could not be confirmed.'))
+    assert.ok(reply.message.startsWith(`${BRIEFING_FIGURES_INTRO} ${ANSWER_REFUSED_BECAUSE.answer_invalid_url}`))
+    assert.equal(reply.message.includes('planted.example'), false)
+    assert.equal(t.logs[0]!.reason, 'answer_invalid_url')
+  })
+
+  it('a failed model call is not a refusal: no figures, the usual message', async () => {
+    const t = deps([SUMMARIZE, null], {}, BUSY)
+    const reply = await handleAssistantRequest(t.deps, ask('What needs my attention today?'))
+    assert.deepEqual(reply, { ok: false, error: MODEL_FAILED, understoodAs: 'Summarize the latest briefing' })
+  })
+
+  it('the safety net is for the briefing summary only: other commands refused twice still show nothing', async () => {
+    const long = { answer: Array.from({ length: ANSWER_MAX_WORDS + 1 }, () => 'word').join(' ') }
+    for (const command of [{ command: 'summarize_findings', params: {} }, { command: 'outreach_status', params: {} }, { command: 'review_inquiries', params: {} }]) {
+      const t = deps([command, long, long], {}, BUSY)
+      const reply = await handleAssistantRequest(t.deps, ask('Status?'))
+      assert.ok(!reply.ok, command.command)
+      assert.equal(reply.error, answerRefused('answer_too_long'), command.command)
+    }
+  })
+
+  it('a normal briefing answer is unaffected', async () => {
+    const { reply, t } = await summarize(BUSY)
+    assert.deepEqual([reply.kind, reply.answer, t.calls.length, t.logs], ['answer', ANSWER.answer, 2, []])
   })
 
   it('regression: a named prospect outside the first page of unreviewed is confirmed by id, not reported as unconfirmed', async () => {

@@ -55,7 +55,7 @@ import {
 import type { ProspectSearch } from '@/lib/assistant/resolve'
 import type { DashboardCruxResult, DashboardGa4Result, DashboardGscResult, DashboardUptimeResult, DashboardWindow } from '@/lib/clients/dashboard'
 import type { IntelClient } from '@/lib/clients/load'
-import { checkBriefing, namedIds, SECTION_NAMES, type BriefingCheck, type LiveReads, type SectionName, type StatusesById } from '@/lib/assistant/since-briefing'
+import { briefingFigureLines, checkBriefing, namedIds, SECTION_NAMES, type BriefingCheck, type LiveReads, type SectionName, type StatusesById } from '@/lib/assistant/since-briefing'
 
 /** Largest context sent to the answering call, in characters of JSON. Over it, nothing is answered. */
 export const CONTEXT_MAX_CHARS = 30_000
@@ -141,7 +141,10 @@ export type AssistantSources = {
 }
 
 /** claims: what the absolute-claim check needs (explain_score and compare_prospects only). */
-export type Loaded = { ok: true; data: Record<string, unknown>; links: RecordLink[]; claims?: ClaimFacts } | { ok: false; reason: 'failed' | 'not_found' | 'too_large' | 'empty' }
+/** fallback (summarize_briefing only): the recorded figures written in code, shown when the written summary is refused twice. */
+export type Loaded =
+  | { ok: true; data: Record<string, unknown>; links: RecordLink[]; claims?: ClaimFacts; fallback?: string[] }
+  | { ok: false; reason: 'failed' | 'not_found' | 'too_large' | 'empty' }
 
 type Listed<T> = { total: number; listedCount: number; listed: T[] }
 
@@ -647,9 +650,12 @@ export async function loadBriefing(sources: AssistantSources, now: Date): Promis
   const { briefing } = read
   const live = await liveReads(sources, briefing.content, now)
   const check = checkBriefing(briefing.content, briefing.briefingDate, laTime(briefing.generatedAt) ?? 'an unknown time', live, now)
-  return sized({ briefingDay: check.day, sinceBriefing: sinceBriefingData(check, now), briefing: briefingData(briefing, check) }, [
+  const loaded = sized({ briefingDay: check.day, sinceBriefing: sinceBriefingData(check, now), briefing: briefingData(briefing, check) }, [
     { label: `Briefing for ${formatBriefingDate(briefing.briefingDate)}`, href: `/intel/briefing?date=${encodeURIComponent(briefing.briefingDate)}` },
   ])
+  if (!loaded.ok) return loaded
+  const sourceStates = briefing.content.sources.map((source) => ({ label: source.label, state: source.state, lastRunAt: laTime(source.lastRunAt) }))
+  return { ...loaded, fallback: briefingFigureLines(check, sourceStates) }
 }
 
 export async function loadExplain(sources: AssistantSources, prospectId: string): Promise<Loaded> {

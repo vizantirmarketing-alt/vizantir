@@ -231,3 +231,33 @@ export function briefingDay(briefingDate: string, generatedAt: string, now: Date
     statement: `This briefing is from ${formatBriefingDate(briefingDate)}, not today. No briefing has been generated today (${formatBriefingDate(today)}).${due}`,
   }
 }
+
+/* ---------- The recorded figures, written in code ---------- */
+
+/** Data sources whose last run failed or partly failed, as the briefing recorded them. */
+export type SourceState = { label: string; state: string; lastRunAt: string | null }
+
+const SOURCE_PROBLEMS: Readonly<Record<string, string>> = { failed: 'its last run failed', partial: 'its last run partly failed' }
+
+/**
+ * The briefing's recorded figures as lines of plain text, written here from
+ * the live check only: whether the briefing is today's, each section's
+ * statement (the figure at the briefing, the figure now, whether it changed,
+ * or that it could not be checked), every record that changed or could not
+ * be confirmed, and every data source whose last run failed. Used when the
+ * written summary cannot be produced; nothing in it comes from the model.
+ */
+export function briefingFigureLines(check: BriefingCheck, sources: readonly SourceState[]): string[] {
+  const lines = [check.day.statement, ...SECTION_NAMES.map((name) => check.sections[name].statement)]
+  if (check.changed.length > 0) {
+    lines.push('Changed since the briefing:')
+    for (const record of check.changed) lines.push(`${record.name}: ${record.inBriefingAs} at the briefing. ${record.now}.`)
+  }
+  if (check.notConfirmed.length > 0) {
+    lines.push('Could not be confirmed:')
+    for (const record of check.notConfirmed) lines.push(`${record.name}: ${record.inBriefingAs} at the briefing. Its current state could not be confirmed.`)
+  }
+  const problems = sources.filter((source) => Object.hasOwn(SOURCE_PROBLEMS, source.state))
+  for (const source of problems) lines.push(`${source.label}: ${SOURCE_PROBLEMS[source.state]}${source.lastRunAt === null ? '' : ` (${source.lastRunAt})`}, as the briefing recorded.`)
+  return lines
+}

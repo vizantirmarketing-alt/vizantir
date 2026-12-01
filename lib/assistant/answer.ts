@@ -28,7 +28,10 @@ export const ANSWER_MAX_WORDS = 250
  * they get more room. Every other command keeps the default.
  */
 export const ANSWER_LENGTHS: Record<CommandName, AnswerLength> = {
-  summarize_briefing: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
+  // The briefing summary covers whether the briefing is today's, four live-checked sections (outreach alone has
+  // five figures), every changed record, the briefing's lists, failed data sources and a Suggestion. A faithful
+  // midday answer with three sections changed ran to about 310 words, so it gets room for that, still capped.
+  summarize_briefing: { target: 280, max: 420 },
   explain_score: { target: ANSWER_TARGET_WORDS, max: 350 },
   compare_prospects: { target: 200, max: 350 },
   review_inquiries: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
@@ -203,7 +206,8 @@ Rules for the briefing and the live state:
 - Present an item as waiting only if it is still in the briefing's lists, which keep only records confirmed live in the state the briefing recorded. Never present a record from changedSinceBriefing or notConfirmed as waiting.
 - For a section whose checked is false, say that its live state could not be checked, and give its figures only as of the briefing time.
 - Describe each list only by its own meaning. Never describe one list using another list's meaning: Intel findings are never described as prospects or as coming from prospects, and prospects, inquiries and outreach figures are never described as findings. Do not call a list a "portion" or the "listed portion".
-- When briefingDay.isToday is false, say plainly, as briefingDay.statement does, that the briefing is from an earlier day and that no briefing has been generated today.`
+- When briefingDay.isToday is false, say plainly, as briefingDay.statement does, that the briefing is from an earlier day and that no briefing has been generated today.
+- When space is tight, shorten in this order. First, a section with no change since the briefing gets one short line, for example "Findings: no change, 6 open." Second, a list names only the records the data lists (listed), never more, and may give the rest as its total. Never drop anything recorded as changed (a changed section, a record in changedSinceBriefing or notConfirmed), a section that could not be checked, a data source whose state is failed or partial, or an unavailable section.`
 
 /** Extra rules for client_summary, on top of FACTS_ANSWER_RULES: measured numbers, real dates, changes from code. */
 export const CLIENT_SUMMARY_RULES = `

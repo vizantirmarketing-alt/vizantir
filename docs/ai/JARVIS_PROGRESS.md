@@ -7,6 +7,14 @@ this file and the code disagree, the code is right and this file gets fixed.
 Keep business records (prospect names, drafts, inquiry details) out of this
 file. The repository is public.
 
+## Deployed, 2026-12-01 (J6)
+
+`main` is at `6bc976f`, deployed to production on 2026-12-01. It adds J6:
+saved conversations (migration `0038`), the Conversations rail, refused
+answers naming the rule they broke, and the comparison check fixes. Verified
+by the owner on the live site: conversations save and reopen, the rail
+layout works, and a refused answer names its rule.
+
 ## Deployed, 2026-12-01 (J5)
 
 `main` is at `fa61274`, deployed to production on 2026-12-01. It adds J5:
@@ -1081,7 +1089,7 @@ Three existing tests were updated to the new state names.
 Assistant tests: 230 passed, 0 failed. Full suite: 1,248 passed, 0 failed.
 Typecheck clean; lint clean on `lib/assistant`. Not checked in a browser.
 
-## J6, implemented, not deployed: saved conversations
+## J6, deployed 2026-12-01: saved conversations
 
 Branch `jarvis/j6-conversations`, from `main` at `fa61274`. Uncommitted.
 Migration `0038` is written and NOT applied. No new dependency. Not changed:
@@ -1432,6 +1440,90 @@ and no time zone name. Typecheck clean; lint clean on the assistant
 components and the view module. Assistant tests: 284 passed, 0 failed. Full
 suite: 1,315 passed, 0 failed. Not checked in a browser.
 
+## J6b, implemented, not deployed: the briefing summary's length
+
+Branch `jarvis/j6b-briefing-length` from `6bc976f`. Seen on the live site
+at 11:59 AM: "What needs my attention today?" (summarize_briefing) was
+refused with "It was longer than this kind of answer allows" after the
+retry, though the same question answered at 7:40 and 8:39 AM.
+
+### The numbers
+
+- The length was the default: target 180 words, cap 250, set before the
+  briefing summary gained the live check.
+- What it must now cover (the briefing rules and the data sent): whether
+  the briefing is today's; four live-checked sections (inquiries, outreach
+  with five figures, prospects, findings), each with the briefing figure
+  beside the live one; every record in changedSinceBriefing and
+  notConfirmed; the briefing's lists (new prospects, top unreviewed,
+  inquiries and notification problems, outreach, findings, research runs,
+  data sources, unavailable sections), each described by its own meaning;
+  and a Suggestion paragraph. About a dozen required parts.
+- A faithful but compact answer for a midday with three sections changed
+  (five changed records, a failed data source, the remaining lists named)
+  came to about 310 words. In the morning, with nothing changed, each
+  section is one line, which is why 7:40 and 8:39 fit and 11:59 did not.
+
+### What changed
+
+- `ANSWER_LENGTHS.summarize_briefing` is now target 280, cap 420
+  (`lib/assistant/answer.ts`): room for the busy day above, still capped and
+  still retried once with the word count.
+- The briefing rules tell the model what to shorten first: an unchanged
+  section gets one short line ("Findings: no change, 6 open."); a list names
+  only what the data lists; and nothing recorded as changed, a section that
+  could not be checked, a failed or partial data source, or an unavailable
+  section is ever dropped.
+- Safety net, summarize_briefing only: when the written summary is refused
+  twice for any reason (not a failed model call), the reply is written in
+  code instead of an empty refusal. Its first line is "The written summary
+  could not be produced, so these are the recorded figures from the briefing
+  and the live check." followed by the same one-sentence reason a refusal
+  gives; then the briefing day statement, each section's own statement (the
+  figure at the briefing, the figure now, whether it changed, or that it
+  could not be checked), every changed and unconfirmed record, and every
+  data source whose last run failed or partly failed (its label and time
+  only, never its stored message); and the Briefing link. Built by
+  `briefingFigureLines` in `lib/assistant/since-briefing.ts` from the live
+  check, passed by `loadBriefing` as `fallback`, and used in
+  `lib/assistant/run.ts`. No model text is used. It is a code-written reply
+  (kind "reply"), and the log line carries the original reason, for example
+  `reason=answer_too_long command=summarize_briefing stage=answer
+  attempts=2`.
+
+### Other model-written commands, checked
+
+Measured the same way, with faithful answers:
+
+| Command | Cap | Faithful answer | Verdict |
+|---|---|---|---|
+| client_summary, all four sources read | 250 (target 180) | about 186 words | Fits with about 60 words spare. A source that failed or timed out replaces its figures with one statement, so it does not grow. Closest after the briefing; not changed. |
+| compare_prospects, two prospects | 350 (target 200) | about 247 words | Fits. Three to five prospects would be longer, but the rules require the three score leads, not every factor for every prospect, so not changed. |
+| explain_score | 350 | 250 to 290 words, as measured when its cap was raised | Fits; not changed. |
+| summarize_findings, up to 20 | 250 | about 10 words per finding | Close at 20 findings if each is named; the rules do not require naming every one. Not changed. |
+| outreach_status, up to 15 named | 250 | short per business | Close at 15 if each is named; not required. Not changed. |
+| review_inquiries, top_prospects | 250 | lists of at most 20 and 10 | Fit; not changed. |
+
+No other limit was changed.
+
+### Tests
+
+Seven new: a faithful busy-day answer (over the old cap of 250, within the
+new one) is accepted with no retry and the shortening rule is in the
+prompt; an answer over the new cap is still refused and retried once; two
+refusals return the code-written figures (intro and reason, each section's
+own statement, every changed record, the failed source without its stored
+message, the Briefing link) with no model text, the original reason logged
+and no third call; unchecked sections and unconfirmed records are named; a
+failed model call still gives the usual message; findings, outreach and
+inquiries refused twice still show nothing; a normal answer is unaffected.
+Two existing briefing refusal tests now expect the figures instead of an
+empty refusal.
+
+Typecheck clean; lint clean on `lib/assistant`. Assistant tests: 291
+passed, 0 failed. Full suite: 1,322 passed, 0 failed. Not checked against
+the live model.
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a
@@ -1453,10 +1545,9 @@ suite: 1,315 passed, 0 failed. Not checked in a browser.
 
 1. Owner exercises the research requests switch, cancel-on-off with a real
    waiting run, and a research request confirmed from a conversation.
-2. Owner reviews J6 (saved conversations), applies `0038` and checks its
-   proof row, then merge and deploy, then the checks in J6's go-live order.
-   CLAUDE.md's assistant section does not mention saved conversations yet;
-   update it with the merge.
+2. Owner reviews J6b (briefing summary length and its recorded-figures
+   fallback), then merge and deploy, then ask "What needs my attention
+   today?" at midday on a day when several sections changed.
 3. Owner-controlled memory (saved preferences), the rest of J3.
 4. Latest against earlier evidence after a research rerun, since it affects
    score explanations.
