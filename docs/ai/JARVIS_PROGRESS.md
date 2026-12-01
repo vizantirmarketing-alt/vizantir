@@ -9,15 +9,22 @@ file. The repository is public.
 
 ## Deployed, 2026-11-28
 
-`main` is at `afd0476` and was deployed to production on 2026-11-28; the
-Vercel build passed. It carries slice 1, slice 1b and the three fixes below.
+`main` is at `a148676`, deployed to production on 2026-11-28; the Vercel
+build passed. It carries slice 1, slice 1b, the three fixes below and
+slice 2.
+
+Migration `0037_assistant_controls.sql` was applied to production on
+2026-11-28 and its proof row matched on every column. (The file keeps its
+"has not been applied" header line, as every applied migration in this repo
+does.)
 
 Verified by the owner in the browser and on the live site: the conversation
 thread, follow-ups, the server clock, score explanations, the briefing
-summary and the phone layout.
+summary, the phone layout, the assistant switch (off, refused, on,
+answering) and the Activity panel recording each event.
 
-Still unverified: both kill switches on a running server, and a research
-request confirmed from a conversation.
+Not yet exercised by hand: the research requests switch, cancel-on-off with
+a real waiting run, and a research request confirmed from a conversation.
 
 ## Baseline, verified 2026-11-28
 
@@ -206,13 +213,16 @@ made up a ranking and stated it as fact.
   `answer_unsupported_ranking`. "highest priority" is allowed: the briefing
   lists prospects by priority score.
 - `lib/briefing/` and stored briefings are unchanged.
+- Since generalized to more commands (slice 3, "Facts and suggestions"
+  below): the rule block is now `FACTS_ANSWER_RULES` and the check runs for
+  every command in `FACTS_COMMANDS`.
 
 Assistant tests after this fix: 126 passed, 0 failed (6 new).
 
-## Slice 2, implemented, not deployed: instant switches and a durable audit
+## Slice 2, deployed 2026-11-28: instant switches and a durable audit
 
-Branch `jarvis/j2-controls`, from `main` at `afd0476`. Uncommitted. Migration
-`0037` is written and NOT applied. No new dependency, no new secret, no new
+Built on `jarvis/j2-controls`, merged and deployed in `a148676`. Migration
+`0037` applied 2026-11-28. No new dependency, no new secret, no new
 environment variable.
 
 What the owner sees on `/intel/ai`, below the conversation:
@@ -323,6 +333,148 @@ service_role (permission) and for the table owner (trigger); free text was
 refused by the checks; anon and authenticated were refused; and re-running
 the whole file kept the rows and the settings.
 
+## Slice 3, implemented, not deployed: more read-only tools
+
+Branch `jarvis/j3-read-tools`, from `main` at `a148676`. Uncommitted. No
+migration, no new dependency, no new secret.
+
+Three new commands, each a catalog entry with a strict schema, an A0 entry
+in the policy registry (gated and audited like every command), a line in the
+routing prompt and an example on the page:
+
+- `research_status` ("how is my research going?", "did the Henderson run
+  finish?"): the Research requests panel's own rows (`listResearchRequests`),
+  newest first, written out in code (`researchStatusReply`), with the pickup
+  note when one is queued. No model-written answer: the rows are already
+  plain sentences with Los Angeles times, so a model could only restate them
+  and risk getting a state wrong. The routing call still runs.
+- `outreach_status`: the counts the briefing computes (`outreachBriefingCounts`
+  on the same select-only reads as `loadOutreachBriefingCounts`), with their
+  names and meanings from `outreachCounts`, and the businesses behind each
+  count (up to 15 listed beside the true total) plus emails sent in the last
+  7 days. Reduced in `lib/assistant/outreach.ts` (pure) to business name,
+  lead type, a status written in code and sent time. No address, phone
+  number, contact name, subject, body, footer or send error reaches the
+  model; the tests plant all of these and assert on the actual model calls.
+  `isDraftToCall` in `lib/outreach/briefing-counts.ts` is now exported (the
+  keyword only; no behaviour change) so each list is split exactly as its
+  count.
+- `top_prospects` (review status, default unreviewed; count 1 to 10, default
+  5): page 1 of `fetchProspects` with the priority sort Prospect Research
+  uses, with the true total for that status, the three recorded scores and
+  research confidence. A link to each record is built in code from its id,
+  so a follow-up ("compare the top three") is routed with those names and
+  resolved in code against the real records. None with that status: a plain
+  reply, no model answer.
+
+Replies written in code keep their line breaks on the page
+(`AssistantConsole`, `whitespace-pre-wrap`).
+
+Tests: 12 new in `lib/assistant/assistant.test.ts`. Assistant tests: 156
+passed, 0 failed. Full suite: 1,174 passed, 0 failed. Typecheck clean; lint
+clean on the changed folders. Not checked in a browser.
+
+### Facts and suggestions, generalized
+
+Observed on localhost: an `outreach_status` answer opened "Two things need
+your attention" and closed "the two drafts needing review are your most
+immediate action items". Nothing in that data ranks urgency, and the
+briefing's ranking check did not apply.
+
+- One rule block (`FACTS_ANSWER_RULES`) and one check (`rankingPhrases`) in
+  `answer.ts`, for every command in `FACTS_COMMANDS`: the body states only
+  what the data records; one optional final paragraph beginning exactly
+  "Suggestion:" is the only place a judgment may appear. A ranking phrase
+  before it is refused, retried once with the phrases named, then fails as
+  `answer_unsupported_ranking`.
+- The refused list gained "most immediate". "highest priority" and ordering
+  by priority score stay allowed (`top_prospects` and the briefing list by
+  priority score).
+- A data string that itself holds a ranking word (a business named "Urgent
+  Care Henderson", a finding title) is blanked before matching, so a
+  recorded name is never refused; the same word anywhere else still is.
+- "Needs your attention" openers are not refused in code: the page's own
+  example asks "What needs my attention today?", the briefing records
+  `nothingNeedsAttention`, and a findings category is named "Needs
+  attention", so a neutral echo would be refused. The prompt rule covers it
+  ("Do not open by telling the owner what needs their attention or what
+  their action items are").
+
+Which commands it covers, and why:
+
+- `summarize_briefing`, `outreach_status`, `top_prospects`: as above.
+- `review_inquiries`: covered. Its data supports one order only: inquiries
+  are listed by status in follow-up order (New, Reviewing, Contacted,
+  Discovery scheduled, Proposal sent) and newest first within a status, with
+  `daysSinceReceived`. Nothing records urgency or value, and budget is what
+  the person chose on the form. So which to follow up first is a judgment:
+  the task now asks for the inquiries as recorded, and gives which-first
+  advice only in the Suggestion paragraph.
+- `summarize_findings`: covered. The findings feed orders by section and a
+  decayed internal score that is not sent to the model, and the data says
+  category, confidence and status are not a priority, severity or deadline.
+  Each finding's recorded recommended action may be stated in the body as
+  recorded; what to look at first goes in the Suggestion paragraph.
+- `explain_score`, `compare_prospects`: not covered. They have their own
+  rules and checks (`SCORE_ANSWER_RULES`, absolute claims, point figures).
+- `current_time`, `research_status`: written in code. The research commands
+  answer with a proposal, not prose.
+
+Two wording fixes in code-written text, both only in `lib/assistant/`:
+
+- `research_status` lines no longer say a state twice ("Finished and
+  updated: Finished."). When the detail already opens with the state, the
+  label is dropped (`stateLine` in `research.ts`). The Research requests
+  panel shows the label and detail on separate lines and is unchanged.
+- Timestamps state the zone once: "Nov 28, 2026, 8:17 PM PST", not "PST
+  (Los Angeles time)". Changed in `laTime` (`context.ts`, the data sent to the
+  model) and the Activity view's stamp (`controls.ts`). Neither is used
+  outside the assistant. `formatLocalTimestamp` (`lib/briefing/dates.ts`) is
+  shared with the briefing and other Intel pages and is unchanged.
+
+Tests: 11 new. Assistant tests: 167 passed, 0 failed. Full suite: 1,185
+passed, 0 failed. Typecheck clean; lint clean on the assistant folders. Not
+checked in a browser.
+
+### Client Intel summary: investigated, not built
+
+What a `client_summary` tool would call (all read-only; verified in code):
+
+- Naming and resolving: `loadActiveClients()` (`lib/clients/load.ts`), one
+  select of active clients ordered by name. Clients have a UUID `id`, a
+  unique `slug` and a non-unique `name`; there is no lookup by name today.
+  Resolve as prospects are: match the owner's words against the active
+  clients' names and slugs in code, one match runs, several offer a choice,
+  none says so. Then `loadClient(id)` (`isClientId` checks the UUID).
+- Data: `loadClientDashboard(client)` (`lib/clients/dashboard.ts`), the
+  client page's own loader: GA4 (`fetchGa4Report`, current and prior 28
+  days), GA4 audience, Search Console (`fetchGscReport`), CrUX
+  (`fetchCruxReport`), PageSpeed from the stored `psi_results` row only when
+  CrUX has nothing, and uptime (`fetchUptimeReport`). Each live call is
+  wrapped in `unstable_cache` (5 to 60 minutes); a cold cache means live
+  Google and UptimeRobot calls of up to the client page's 60 seconds, so the
+  assistant route's `maxDuration` would need to cover it.
+- Local presence is not per client: `fetchLocalPresence()` reads places with
+  no client and is shown on the Intel home page only. Leave it out.
+- Reusable: `buildReportSummary` (`lib/reports/summary.ts`, pure, up to four
+  plain sentences from a report snapshot) and the formatters in
+  `lib/reports/format.ts`. Not reusable: `generateReport`, which writes.
+
+What it would send to the model: the client's name, site and care tier;
+session, user and conversion totals with their prior-period deltas; channel
+groups; Search Console clicks, impressions, CTR and position with deltas;
+CrUX p75 and pass or fail per metric (or the stored PageSpeed score);
+uptime percentage, coverage and incident count; every window and time
+written out in Los Angeles time in code; each list with its true total.
+
+What must be left out: the client's `contact_email`; its `reporting_context`
+and `engagement_metrics` (owner free text); Search Console query strings
+and page URLs and GA4 page paths, which can carry names or personal
+details (counts only, or present them labelled as outside text if ever
+needed); UptimeRobot incident reasons (outside text); raw UTC timestamps.
+Intel measurement logic stays untouched; the tool would only call the
+existing loaders.
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a
@@ -342,20 +494,19 @@ the whole file kept the rows and the settings.
 
 ## Next, in order
 
-1. Owner reviews slice 2, approves `0037`, applies it, then deploys the
-   branch, in the go-live order above. Then checks both switches on the
-   running server, which also covers the two items still unverified from
-   slice 1.
-2. Read tools that are still missing for the owner's examples: research
-   request status in conversation, outreach counts, client Intel summary
-   (read-only adapters over existing loaders, no measurement changes).
-3. J3: saved conversations and owner-controlled memory.
-4. Latest against earlier evidence after a research rerun, since it affects
+1. Owner exercises the research requests switch, cancel-on-off with a real
+   waiting run, and a research request confirmed from a conversation.
+2. Owner reviews slice 3 and checks it in a browser; then merge and deploy
+   (no migration).
+3. `client_summary`, as investigated above, after the owner's go-ahead.
+4. J3: saved conversations and owner-controlled memory.
+5. Latest against earlier evidence after a research rerun, since it affects
    score explanations.
 
 ## Owner decisions waiting
 
-- Approve applying `0037` for slice 2 (settings and audit tables).
+- Go-ahead for `client_summary`, and whether Search Console queries may be
+  shown at all.
 - GitHub: this session could read the repository but not push. Installing the
   Claude GitHub App on the repository would let a session push a branch.
 - Whether to fix the Gmail timing test.

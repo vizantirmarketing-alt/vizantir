@@ -8,7 +8,7 @@
 
 import type { CallModel } from '@/lib/briefing/narrative'
 
-import { COMPARE_MAX, COMPARE_MIN, FINDINGS_LIMIT_MAX, interpretationSchema, type Interpretation } from '@/lib/assistant/catalog'
+import { COMPARE_MAX, COMPARE_MIN, FINDINGS_LIMIT_MAX, TOP_PROSPECTS_DEFAULT, TOP_PROSPECTS_MAX, interpretationSchema, type Interpretation } from '@/lib/assistant/catalog'
 import { interpretHistory, type HistoryTurn } from '@/lib/assistant/history'
 import { RUN_TARGET_COUNT_MAX } from '@/lib/prospects/params'
 
@@ -23,6 +23,9 @@ The user message is the owner's typed instruction. Return only a JSON object, wi
 {"command": "find_prospects", "params": {"market": string, "industry": string, "count": number}}
 {"command": "research_prospect", "params": {"prospect": string}}
 {"command": "current_time", "params": {}}
+{"command": "research_status", "params": {}}
+{"command": "outreach_status", "params": {}}
+{"command": "top_prospects", "params": {"review": "unreviewed" | "accepted" | "rejected" | "archived", "count": number}}
 {"command": "unsupported"}
 
 Commands:
@@ -34,6 +37,9 @@ Commands:
 - find_prospects: queue research to find a number of new prospects (1 to ${RUN_TARGET_COUNT_MAX}) in a named market and industry. All three are required.
 - research_prospect: queue research of one existing prospect again.
 - current_time: say the current date, day of the week or time. Only when that is all the owner asks.
+- research_status: say where research requested from this page stands: queued, being researched, finished, failed or cancelled. For questions such as "how is my research going?" or "did the Henderson run finish?".
+- outreach_status: outreach counts and what is waiting: drafts needing review, approved emails not sent, leads to call, accepted leads with no email yet, and emails sent recently.
+- top_prospects: list the highest priority saved prospects for one review status. review and count are optional: review defaults to unreviewed (use accepted, rejected or archived only when the owner says so); count is 1 to ${TOP_PROSPECTS_MAX} and defaults to ${TOP_PROSPECTS_DEFAULT}. Use it for "my strongest prospects", "top prospects" or "best leads to review". To compare prospects already listed in the conversation, use compare_prospects with their names instead.
 
 Rules:
 - prospect and prospects hold the owner's own words for each prospect, a business name or a domain, copied as written. Never invent an id, a name or a domain.

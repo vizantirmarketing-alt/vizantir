@@ -25,9 +25,9 @@ import { performanceRatingsFor } from '@/lib/briefing/context'
 import { DECISION_CONFIDENCE_LABELS, DECISION_STATUS_LABELS, type DecisionCategory } from '@/lib/intel/decision-params'
 import type { DecisionFeedItem } from '@/lib/intel/decisions/feed'
 import { LEAD_STATUS_LABELS, type LeadListRow, type LeadStatus } from '@/lib/intel/lead-params'
-import type { ProspectDetail, ProspectEvidenceRow } from '@/lib/prospects/load'
+import type { ProspectDetail, ProspectEvidenceRow, ProspectListRow } from '@/lib/prospects/load'
 import { PERFORMANCE_FACTOR } from '@/lib/prospects/measure'
-import { EVIDENCE_KIND_LABELS, PROSPECT_REVIEW_LABELS, PROSPECT_RUN_STATE_LABELS } from '@/lib/prospects/params'
+import { EVIDENCE_KIND_LABELS, PROSPECT_REVIEW_LABELS, PROSPECT_RUN_STATE_LABELS, type ProspectReviewStatus } from '@/lib/prospects/params'
 import {
   CONFIDENCE_LABELS,
   FACTOR_DEFINITIONS,
@@ -84,6 +84,28 @@ export type InquiryRow = LeadListRow & { budget: string | null }
 
 export type InquiryStatusRead = { status: LeadStatus; total: number; rows: InquiryRow[] }
 
+/** One business in an outreach list: its name, its kind and where it stands. Nothing else reaches the model. */
+export type OutreachLeadLine = { name: string; leadType: 'Prospect' | 'New business'; status: string }
+
+/**
+ * Outreach as outreach_status reads it, already reduced at the source: the
+ * counts the briefing computes (outreachBriefingCounts) and, per count, the
+ * businesses behind it by name and status. No email address, phone number,
+ * contact name, subject or body is in this type.
+ */
+export type OutreachStatusRead = {
+  counts: BriefingOutreach
+  needsReview: OutreachLeadLine[]
+  approvedNotSent: OutreachLeadLine[]
+  leadsToCall: OutreachLeadLine[]
+  acceptedLeadsWaitingForEmail: OutreachLeadLine[]
+  /** Emails marked sent in the last SENT_RECENT_DAYS days, newest first. */
+  sentRecently: (Omit<OutreachLeadLine, 'status'> & { sentAt: string })[]
+}
+
+/** The highest priority prospects for one review status, and that status's true total. */
+export type TopProspectsRead = { total: number; rows: ProspectListRow[] }
+
 /** Every read the assistant makes. Each returns null (or ok: false) when it fails. */
 export type AssistantSources = {
   /** The latest stored briefing; null inside ok when there is none yet. */
@@ -94,6 +116,10 @@ export type AssistantSources = {
   openInquiries: () => Promise<InquiryStatusRead[] | null>
   /** The default Intel findings feed (completed and dismissed are hidden), as the briefing reads it. */
   findings: () => Promise<DecisionFeedItem[] | null>
+  /** Live outreach counts and the businesses behind them, reduced to names and statuses. */
+  outreach: (now: Date) => Promise<OutreachStatusRead | null>
+  /** Prospects with this review status, highest priority first (the Prospect Research order), and the true total. */
+  topProspects: (review: ProspectReviewStatus, limit: number) => Promise<TopProspectsRead | null>
 }
 
 /** claims: what the absolute-claim check needs (explain_score and compare_prospects only). */
@@ -112,10 +138,14 @@ function clip(text: string, max: number): string {
 
 /* ---------- Dates and times ---------- */
 
-/** An instant as Los Angeles time with the zone stated, e.g. "Nov 19, 2026, 7:00 AM PST (Los Angeles time)". Null stays null. */
+/**
+ * An instant as Los Angeles time with the zone stated once, e.g. "Nov 19,
+ * 2026, 7:00 AM PST" (PDT in summer), as the briefing and Prospect Research
+ * write it. Null stays null.
+ */
 export function laTime(iso: string | null | undefined): string | null {
   if (iso === null || iso === undefined || Number.isNaN(Date.parse(iso))) return null
-  return `${formatLocalTimestamp(iso)} (Los Angeles time)`
+  return formatLocalTimestamp(iso)
 }
 
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/
@@ -402,6 +432,66 @@ export function briefingData(stored: StoredBriefingRead) {
   }
 }
 
+/* ---------- Outreach ---------- */
+
+export const OUTREACH_LISTED_MAX = 15
+export const SENT_RECENT_DAYS = 7
+export const OUTREACH_LINK: RecordLink = { label: 'Outreach', href: '/intel/outreach' }
+
+const OUTREACH_NOTE =
+  'Live outreach counts, as the Outreach page computes them now, and the businesses behind each count by name and status only. No email addresses, phone numbers, contact names or draft text are included, so never guess at them.'
+
+/** One outreach list: its true total beside the businesses listed. */
+function outreachList<T>(rows: readonly T[], meaning: string) {
+  return { meaning, ...listed(rows.length, rows.slice(0, OUTREACH_LISTED_MAX)) }
+}
+
+export function outreachData(read: OutreachStatusRead) {
+  return {
+    note: OUTREACH_NOTE,
+    counts: outreachCounts(read.counts),
+    businesses: {
+      needsReview: outreachList(read.needsReview, 'The businesses behind draftsNeedingReview.'),
+      approvedNotSent: outreachList(read.approvedNotSent, 'The businesses behind approvedEmailsNotSent.'),
+      leadsToCall: outreachList(read.leadsToCall, 'The businesses behind leadsToCall.'),
+      acceptedLeadsWaitingForEmail: outreachList(
+        read.acceptedLeadsWaitingForEmail,
+        'The businesses behind acceptedLeadsWaitingForEmail, each with its next step on the Outreach page.',
+      ),
+      sentRecently: outreachList(
+        read.sentRecently.map((row) => ({ ...row, sentAt: laTime(row.sentAt) })),
+        `Outreach emails marked sent in the last ${SENT_RECENT_DAYS} days, newest first. emailsSentYesterday counts only the previous day.`,
+      ),
+    },
+  }
+}
+
+/* ---------- Top prospects ---------- */
+
+export function topProspectsData(read: TopProspectsRead, review: ProspectReviewStatus) {
+  return {
+    note: TIME_ZONE_NOTE,
+    reviewStatus: { value: PROSPECT_REVIEW_LABELS[review], meaning: "The owner's decision these prospects share: Unreviewed, Accepted, Rejected or Archived." },
+    order:
+      'Highest priority first, as Prospect Research sorts them: priorityScore is 60% of fitScore plus 40% of opportunityScore, rounded to a whole number. Prospects missing a score sort last.',
+    prospects: listed(
+      read.total,
+      read.rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        domain: row.domain,
+        market: row.market,
+        industry: row.industry,
+        fitScore: row.fitScore,
+        opportunityScore: row.opportunityScore,
+        priorityScore: displayedPriority(row.fitScore, row.opportunityScore),
+        researchConfidence: researchConfidence(row.confidence),
+        lastResearchedAt: laTime(row.lastResearchedAt),
+      })),
+    ),
+  }
+}
+
 /* ---------- Loaders ---------- */
 
 function sized(data: Record<string, unknown>, links: RecordLink[], claims?: ClaimFacts): Loaded {
@@ -414,6 +504,21 @@ function sized(data: Record<string, unknown>, links: RecordLink[], claims?: Clai
 function compared(read: Extract<ProspectDetailRead, { ok: true }>, label: string): ComparedProspect {
   const scores = scoreProspect(read.prospect.factorRatings)
   return { label, fitScore: read.prospect.fitScore, opportunityScore: read.prospect.opportunityScore, fit: scores.fit, opportunity: scores.opportunity }
+}
+
+export async function loadOutreach(sources: AssistantSources, now: Date): Promise<Loaded> {
+  const read = await sources.outreach(now)
+  if (read === null) return { ok: false, reason: 'failed' }
+  return sized({ note: TIME_ZONE_NOTE, outreach: outreachData(read) }, [OUTREACH_LINK])
+}
+
+/** Links to each listed prospect, built here from ids: a follow-up ("compare the top three") names them from these. */
+export async function loadTopProspects(sources: AssistantSources, review: ProspectReviewStatus, count: number): Promise<Loaded> {
+  const read = await sources.topProspects(review, count)
+  if (read === null) return { ok: false, reason: 'failed' }
+  const rows = read.rows.slice(0, count)
+  if (rows.length === 0) return { ok: false, reason: 'empty' }
+  return sized(topProspectsData({ total: read.total, rows }, review), [...rows.map(prospectLink), PROSPECT_RESEARCH_LINK])
 }
 
 export async function loadBriefing(sources: AssistantSources): Promise<Loaded> {

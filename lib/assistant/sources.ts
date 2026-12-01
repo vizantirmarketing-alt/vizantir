@@ -6,6 +6,11 @@ import 'server-only'
  *   prospectDetail     fetchProspectDetail                 lib/prospects/load.ts
  *   openInquiries      fetchLeads, one status at a time    lib/intel/leads.ts
  *   findings           fetchDecisionFeed                   lib/intel/decisions/feed.ts
+ *   outreach           the loaders loadOutreachBriefingCounts reads
+ *                      (lib/outreach/briefing-load.ts) and the same counting,
+ *                      outreachBriefingCounts; reduced to business names and
+ *                      statuses (outreach.ts) before anything leaves this file
+ *   topProspects       fetchProspects, priority sort, page 1   lib/prospects/load.ts
  * plus two select-only reads below: a prospect search by name or domain
  * (searchProspects), which reads id, name, domain, market and industry only,
  * and the budget of the listed inquiries (inquiryBudgets), which reads id and
@@ -13,13 +18,19 @@ import 'server-only'
  * Nothing here inserts, updates, deletes, calls an RPC or fetches a URL.
  */
 
-import type { AssistantSources, InquiryRow, InquiryStatusRead } from '@/lib/assistant/context'
+import type { AssistantSources, InquiryRow, InquiryStatusRead, OutreachStatusRead } from '@/lib/assistant/context'
 import { OPEN_INQUIRY_STATUSES } from '@/lib/assistant/context'
+import { outreachStatusFrom } from '@/lib/assistant/outreach'
 import type { ProspectCandidate } from '@/lib/assistant/resolve'
 import { createBriefingStore } from '@/lib/briefing/store'
 import { fetchDecisionFeed } from '@/lib/intel/decisions/feed'
 import { fetchLeads } from '@/lib/intel/leads'
-import { fetchProspectDetail } from '@/lib/prospects/load'
+import { loadCallSummaries } from '@/lib/outreach/calls-store'
+import { loadWorklistContacts } from '@/lib/outreach/contacts/load'
+import { createOutreachStore } from '@/lib/outreach/deps'
+import { loadLeadFacts } from '@/lib/outreach/lead-facts'
+import { loadSiteReviewStates } from '@/lib/outreach/site-reviews/load'
+import { fetchProspectDetail, fetchProspects } from '@/lib/prospects/load'
 import { createSupabaseServiceRole } from '@/lib/supabase/service'
 
 function toCandidate(row: unknown): ProspectCandidate | null {
@@ -69,6 +80,28 @@ async function inquiryBudgets(ids: readonly string[]): Promise<Map<string, strin
   return budgets
 }
 
+/* ---------- Outreach: the Outreach page's reads, reduced in outreach.ts ---------- */
+
+const DRAFTS_LIMIT = 300
+const SENT_LIMIT = 2000
+
+/** The same select-only reads loadOutreachBriefingCounts makes, handed to the pure reduction. */
+async function outreachStatus(now: Date): Promise<OutreachStatusRead | null> {
+  const store = createOutreachStore()
+  const [drafts, sent, states, suppressions, worklist, facts, calls, siteReviews] = await Promise.all([
+    store.listDrafts(DRAFTS_LIMIT),
+    store.listSent(SENT_LIMIT),
+    store.listSubjectStates(),
+    store.listSuppressions(),
+    loadWorklistContacts(),
+    loadLeadFacts(),
+    loadCallSummaries(),
+    loadSiteReviewStates(),
+  ])
+  if (worklist === null || facts === null) return null
+  return outreachStatusFrom({ drafts, sent, states, suppressions, worklist, facts, calls, siteReviews, now })
+}
+
 export const assistantSources: AssistantSources = {
   async latestBriefing() {
     try {
@@ -116,5 +149,17 @@ export const assistantSources: AssistantSources = {
   async findings() {
     const feed = await fetchDecisionFeed()
     return feed.ok ? feed.sections.flatMap((section) => section.items) : null
+  },
+  async outreach(now) {
+    try {
+      return await outreachStatus(now)
+    } catch {
+      return null
+    }
+  },
+  async topProspects(review, limit) {
+    // Page 1 of the Prospect Research list, sorted by priority as that page sorts it, with the true total.
+    const result = await fetchProspects({ review, industry: null, market: null, sort: 'priority', page: 1 })
+    return result.ok ? { total: result.total, rows: result.rows.slice(0, limit) } : null
   },
 }

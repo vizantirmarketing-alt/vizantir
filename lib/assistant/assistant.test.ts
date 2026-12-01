@@ -13,14 +13,18 @@ import type { LeadListRow } from '@/lib/intel/lead-params'
 import type { ProspectDetail, ProspectEvidenceRow } from '@/lib/prospects/load'
 import { scoreProspect, type FactorRatings } from '@/lib/prospects/rubric'
 
-import { ANSWER_CONVERSATION_RULES, ANSWER_LENGTHS, ANSWER_MAX_WORDS, ANSWER_SYSTEM_PROMPT, escapeRawControls, rankingPhrases, validateAnswer, writesLink } from './answer'
-import { ASSISTANT_MAX_PER_HOUR, ASSISTANT_RATE_LIMIT_KEY, COMMANDS, INSTRUCTION_MAX, UNSUPPORTED_MESSAGE } from './catalog'
-import { CONTEXT_MAX_CHARS, FINDINGS_NOTE, OUTSIDE_TEXT_NOTE, laTime, localizeInstants, type AssistantSources, type InquiryRow, type InquiryStatusRead, type StoredBriefingRead } from './context'
+import { ANSWER_CONVERSATION_RULES, ANSWER_LENGTHS, ANSWER_MAX_WORDS, ANSWER_SYSTEM_PROMPT, FACTS_COMMANDS, escapeRawControls, rankingPhrases, validateAnswer, writesLink } from './answer'
+import { ASSISTANT_MAX_PER_HOUR, ASSISTANT_RATE_LIMIT_KEY, COMMANDS, EXAMPLES, INSTRUCTION_MAX, TOP_PROSPECTS_MAX, UNSUPPORTED_MESSAGE } from './catalog'
+import { CONTEXT_MAX_CHARS, FINDINGS_NOTE, OUTREACH_LINK, OUTSIDE_TEXT_NOTE, laTime, localizeInstants, type AssistantSources, type InquiryRow, type InquiryStatusRead, type StoredBriefingRead } from './context'
 import { ANSWER_HISTORY_REPLY_CHARS, HISTORY_ASKED_MAX, HISTORY_MAX_TURNS, HISTORY_REPLY_MAX, historyFrom, historySchema, type HistoryTurn } from './history'
 import { INTERPRET_CONVERSATION_RULES, INTERPRET_SYSTEM_PROMPT, parseInterpretation } from './interpret'
 import { TOOL_REGISTRY, combineSwitches, decide, formatAuditEntry, readSwitches, type AuditEntry, type StoredSwitches, type Switches } from './policy'
 import { ACTIONS_OFF_NOTE as ACTIONS_SWITCH_OFF_NOTE, CHANGE_FAILED, CHANGE_INVALID, activityLines, changeMessage, changeSwitch, controlsView, type AuditRow, type ControlsStore, type StoredSettings } from './controls'
 import { readFileSync } from 'node:fs'
+import { NEXT_STEP, outreachStatusFrom, type OutreachInputs } from './outreach'
+import type { OutreachDraft } from '@/lib/outreach/types'
+import type { OutreachSubjectType } from '@/lib/outreach/params'
+import type { StoredContact } from '@/lib/outreach/contacts/runs'
 import { currentTime, currentTimeLine, partOfDay, wrongGreeting } from './clock'
 import { searchTerm, type ProspectCandidate } from './resolve'
 import {
@@ -28,6 +32,7 @@ import {
   ANSWER_REFUSED,
   FAILURE_REASONS,
   ASSISTANT_OFF,
+  NO_TOP_PROSPECTS,
   AUDIT_UNAVAILABLE,
   SETTINGS_UNREADABLE,
   CONFIRMATION_INVALID,
@@ -56,14 +61,17 @@ import { abandonedReasonLine } from '@/lib/prospects/claim'
 import { buildComparison, checkAbsoluteClaims, checkPointFigures, claimFactsFor, displayedPriority, leader, ratingCounts, ratingCountsLine, type ComparedProspect } from './comparison'
 import {
   CANCELLED_BY_SWITCH_DETAIL,
+  NO_RESEARCH_REQUESTS,
   PICKUP_NOTE,
   RESEARCH_REQUESTS_PER_DAY,
   confirmationPayload,
   describeRun,
   listResearchRequests,
+  researchStatusReply,
   type ConfirmationSigner,
   type FindRequest,
   type ResearchQueue,
+  type ResearchRequestView,
   type ResearchRunRecord,
   type TargetRequest,
 } from './research'
@@ -184,10 +192,81 @@ const BRIEFING: StoredBriefingRead = {
   content: { ...assembleBriefingContent(fixtureInputs(), { now: FIXTURE_NOW, windows: FIXTURE_WINDOWS }), outreach: OUTREACH },
 }
 
-type Counts = { briefing: number; detail: number; search: number; inquiries: number; findings: number }
+type Counts = { briefing: number; detail: number; search: number; inquiries: number; findings: number; outreach: number; top: number }
+
+/* Raw outreach reads, as the Outreach page's loaders return them, with personal data planted: none of it may reach the model. */
+const PII = ['jane@acme.example', 'bob@bravo.example', 'hello@delta.example', 'fox@foxtrot.example', '702-555-0101', '702-555-0199', 'Jane Contact', 'SECRET SUBJECT', 'SECRET BODY', 'SECRET FOOTER', 'mailbox refused']
+
+function outreachDraft(id: string, subjectType: OutreachSubjectType, subjectRef: string, leadName: string, status: OutreachDraft['status'], toEmail: string | null, sentAt: string | null = null): OutreachDraft {
+  return {
+    id,
+    subjectType,
+    subjectRef,
+    leadId: subjectRef,
+    leadName,
+    toEmail,
+    subject: 'SECRET SUBJECT for Jane Contact',
+    body: 'Hi Jane Contact, SECRET BODY. Call 702-555-0101.',
+    footer: 'SECRET FOOTER',
+    status,
+    model: 'test',
+    promptVersion: 'test',
+    createdAt: '2026-11-08T18:00:00.000Z',
+    updatedAt: '2026-11-08T18:00:00.000Z',
+    approvedAt: status === 'approved' || status === 'sent' ? '2026-11-08T19:00:00.000Z' : null,
+    sentAt,
+    sentVia: sentAt === null ? null : 'gmail',
+    gmailMessageId: null,
+    gmailThreadId: null,
+    sendError: 'mailbox refused',
+  }
+}
+
+function contactRow(subjectType: OutreachSubjectType, subjectRef: string, status: StoredContact['status'], email: string | null): StoredContact {
+  return { subjectType, subjectRef, id: `c-${subjectRef}`, leadId: subjectRef, status, email, sourceUrl: null, kind: 'none' as StoredContact['kind'], rejectedCount: 0, namedCount: 1, evidence: { name: 'Jane Contact' }, rulesVersion: null, checkedAt: null, heldByRunId: null }
+}
+
+const OUTREACH_INPUTS: Omit<OutreachInputs, 'now'> = {
+  drafts: [
+    outreachDraft('d-a', 'prospect', 'p-a', 'Acme Dental', 'draft', 'jane@acme.example'),
+    outreachDraft('d-b', 'new_business', 'nb-b', 'Bravo Plumbing', 'approved', 'bob@bravo.example'),
+    outreachDraft('d-e', 'new_business', 'nb-e', 'Echo Salon', 'draft', null),
+  ],
+  sent: [outreachDraft('d-f', 'new_business', 'nb-f', 'Foxtrot Gym', 'sent', 'fox@foxtrot.example', '2026-11-09T18:00:00.000Z')],
+  states: [
+    { subjectType: 'prospect', subjectRef: 'p-a', status: 'draft' },
+    { subjectType: 'new_business', subjectRef: 'nb-b', status: 'approved' },
+    { subjectType: 'new_business', subjectRef: 'nb-e', status: 'draft' },
+    { subjectType: 'new_business', subjectRef: 'nb-f', status: 'sent' },
+  ],
+  suppressions: [],
+  worklist: {
+    leads: [
+      { subjectType: 'prospect', subjectRef: 'p-a', leadId: 'p-a', name: 'Acme Dental', site: null },
+      { subjectType: 'new_business', subjectRef: 'nb-b', leadId: 'nb-b', name: 'Bravo Plumbing', site: null },
+      { subjectType: 'new_business', subjectRef: 'nb-c', leadId: 'nb-c', name: 'Charlie Cafe', site: null },
+      { subjectType: 'prospect', subjectRef: 'p-d', leadId: 'p-d', name: 'Delta Law', site: null },
+      { subjectType: 'new_business', subjectRef: 'nb-e', leadId: 'nb-e', name: 'Echo Salon', site: null },
+      { subjectType: 'new_business', subjectRef: 'nb-f', leadId: 'nb-f', name: 'Foxtrot Gym', site: null },
+    ],
+    contacts: [
+      contactRow('new_business', 'nb-c', 'none_found', null),
+      contactRow('prospect', 'p-d', 'found', 'hello@delta.example'),
+      contactRow('new_business', 'nb-e', 'none_found', null),
+    ],
+    generalRunQueued: false,
+  },
+  facts: new Map([
+    ['new_business:nb-c', { phone: '702-555-0101', hasFinding: false }],
+    ['prospect:p-d', { phone: null, hasFinding: true }],
+    ['new_business:nb-e', { phone: '702-555-0199', hasFinding: true }],
+  ]),
+  calls: new Map(),
+  siteReviews: null,
+}
 
 function memorySources(overrides: Partial<AssistantSources> = {}): { sources: AssistantSources; counts: Counts } {
-  const counts: Counts = { briefing: 0, detail: 0, search: 0, inquiries: 0, findings: 0 }
+  const counts: Counts = { briefing: 0, detail: 0, search: 0, inquiries: 0, findings: 0, outreach: 0, top: 0 }
   const candidates: ProspectCandidate[] = Object.values(PROSPECTS).map(({ prospect: p }) => ({ id: p.id, name: p.name, domain: p.domain, market: p.market, industry: p.industry }))
   const sources: AssistantSources = {
     async latestBriefing() {
@@ -210,6 +289,20 @@ function memorySources(overrides: Partial<AssistantSources> = {}): { sources: As
     async findings() {
       counts.findings++
       return [finding('f-1', 'Missing meta description'), finding('f-2', 'Thin services page'), finding('f-3', 'Slow blog')]
+    },
+    async outreach(now) {
+      counts.outreach++
+      return outreachStatusFrom({ ...OUTREACH_INPUTS, now })
+    },
+    async topProspects(review, limit) {
+      counts.top++
+      // Unreviewed by default in the fixture; the scores make the priority order Halcyon, Desert Bloom Law, Desert Bloom Tacos.
+      const scores: Record<string, [number, number]> = { [HALCYON]: [90, 80], [BLOOM_LAW]: [80, 70], [BLOOM_TACOS]: [60, 50] }
+      const rows = Object.values(PROSPECTS)
+        .map(({ prospect: p }) => ({ ...p, fitScore: scores[p.id]![0], opportunityScore: scores[p.id]![1] }))
+        .filter((p) => p.reviewStatus === review)
+        .sort((a, b) => b.fitScore - a.fitScore)
+      return { total: rows.length + (review === 'unreviewed' ? 9 : 0), rows: rows.slice(0, limit) }
     },
     ...overrides,
   }
@@ -766,10 +859,10 @@ describe('labelled data', () => {
 
   it('dates and times are Los Angeles time with the zone stated, and no UTC timestamp reaches the model in any command', async () => {
     const generatedAt = laTime(FIXTURE_NOW.toISOString())
-    assert.equal(generatedAt, `${formatLocalTimestamp(FIXTURE_NOW.toISOString())} (Los Angeles time)`)
-    assert.equal(generatedAt, 'Nov 10, 2026, 8:00 AM PST (Los Angeles time)')
+    assert.equal(generatedAt, formatLocalTimestamp(FIXTURE_NOW.toISOString()))
+    assert.equal(generatedAt, 'Nov 10, 2026, 8:00 AM PST')
     assert.deepEqual(localizeInstants({ a: ['2026-07-01T14:00:00.000Z'], b: '2026-07-01', c: 'text' }), {
-      a: ['Jul 1, 2026, 7:00 AM PDT (Los Angeles time)'],
+      a: ['Jul 1, 2026, 7:00 AM PDT'],
       b: '2026-07-01',
       c: 'text',
     })
@@ -1883,7 +1976,7 @@ describe('briefing summary: facts in the body, a judgment only in a marked Sugge
   it('the task and rules ask for no ranking, with an optional final Suggestion paragraph', async () => {
     const { t } = await summarize([ANSWER])
     assert.doesNotMatch(JSON.parse(t.calls[1]!.user).task, /most needs attention/)
-    assert.match(t.calls[1]!.system, /The briefing records items; it does not rank them/)
+    assert.match(t.calls[1]!.system, /The data records items; it does not rank them/)
     assert.match(t.calls[1]!.system, /begins exactly "Suggestion:"/)
   })
 
@@ -1916,12 +2009,13 @@ describe('briefing summary: facts in the body, a judgment only in a marked Sugge
     assert.ok(FAILURE_REASONS.includes('answer_unsupported_ranking'))
   })
 
-  it('other commands are unaffected', async () => {
-    const text = 'The most urgent open inquiry is the newest one, 2 days old.'
-    const t = deps([{ command: 'review_inquiries', params: {} }, { answer: text }])
-    assert.equal(answered(await handleAssistantRequest(t.deps, ask('Which inquiries first?'))).answer, text)
+  it('explain_score and compare_prospects keep their own rules and are not checked for ranking words', async () => {
+    const text = 'For Halcyon Dental, the most important factor recorded is navigation.'
+    const t = deps([{ command: 'explain_score', params: { prospect: 'halcyon-dental.example' } }, { answer: text }])
+    assert.equal(answered(await handleAssistantRequest(t.deps, ask('Explain the Halcyon score'))).answer, text)
     assert.equal(t.calls.length, 2)
-    assert.doesNotMatch(t.calls[1]!.system, /Rules for the briefing summary/)
+    assert.doesNotMatch(t.calls[1]!.system, /Rules for facts and suggestions/)
+    assert.match(t.calls[1]!.system, /Rules for scores and comparisons/)
   })
 })
 
@@ -2067,7 +2161,7 @@ describe("the owner's switch control", () => {
     const view = controlsView({ assistant: true, actions: true }, c.settings())
     assert.deepEqual(view.effective, { assistant: true, actions: false })
     assert.equal(view.switches[1]!.status, 'Off: turned off here.')
-    assert.equal(view.lastChanged, 'Last changed by owner@example.com on Nov 28, 2026, 8:17 PM PST (Los Angeles time)')
+    assert.equal(view.lastChanged, 'Last changed by owner@example.com on Nov 28, 2026, 8:17 PM PST')
     const [line] = activityLines(await c.store.recentAudit(10) ?? [])
     assert.deepEqual([line!.what, line!.outcome, line!.who], ['Research requests switch (Switch)', 'Switched off', 'owner@example.com'])
   })
@@ -2215,5 +2309,316 @@ describe('turning research requests off cancels waiting assistant runs', () => {
     assert.match(sql, /if p_switch = 'actions' and not p_on then/)
     // No "held" runs: the claim path is not changed.
     assert.doesNotMatch(sql, /\bheld\b/i)
+  })
+})
+
+/* ---------- Slice 3: research_status, outreach_status, top_prospects ---------- */
+
+describe('research_status: answered in code from the stored runs', () => {
+  const STATUS = { command: 'research_status', params: {} }
+  const stored = (n: number, state: ResearchRunRecord['state'], saved = 0): ResearchRunRecord & { source: string; requestedBy: string | null } => ({
+    id: `00000000-0000-4000-8000-00000000010${n}`,
+    state,
+    config: { market: 'Henderson', industry: 'Dentists', targetCount: 10, exclusions: [] },
+    counts: { saved, rejected: 0 },
+    errorSummary: null,
+    requestedAt: `2026-11-0${n}T18:00:00.000Z`,
+    claimedAt: null,
+    finishedAt: null,
+    source: 'assistant',
+    requestedBy: 'owner@example.com',
+  })
+
+  it('lists the requests newest first with their plain states, makes no answering model call and links each', async () => {
+    const t = deps([STATUS])
+    t.research.runs.push(stored(1, 'completed', 7), stored(2, 'requested'))
+    t.research.runs.push({ ...stored(3, 'requested'), source: 'dashboard' })
+    const reply = await handleAssistantRequest(t.deps, ask('How is my research going?'))
+    assert.ok(reply.ok && reply.kind === 'reply' && reply.command === 'research_status')
+    assert.equal(t.calls.length, 1, 'only the routing call; no model-written answer')
+    assert.equal(
+      reply.message,
+      [
+        'The 2 newest research requests from this page, newest first:',
+        'Find 10 companies in the Dentists industry in Henderson. Requested Nov 2, 2026, 10:00 AM PST. Queued: Waiting for the next scheduled research pass, or for the research runner to be started by hand.',
+        'Find 10 companies in the Dentists industry in Henderson. Requested Nov 1, 2026, 10:00 AM PST. Finished with 7 of 10 saved.',
+        PICKUP_NOTE,
+      ].join('\n\n'),
+    )
+    assert.deepEqual(reply.links.map((link) => link.label), ['Recent runs on Prospect Research', 'Prospects in this market and industry'])
+    assert.equal(reply.message.includes('—'), false)
+  })
+
+  it('with no requests it says so; an unreadable store is a plain failure', async () => {
+    const t = deps([STATUS])
+    const empty = await handleAssistantRequest(t.deps, ask('Did the Henderson run finish?'))
+    assert.ok(empty.ok && empty.kind === 'reply' && empty.message === NO_RESEARCH_REQUESTS)
+    const u = deps([STATUS])
+    u.research.queue.listAssistantRuns = async () => null
+    assert.deepEqual(await handleAssistantRequest(u.deps, ask('How is my research going?')), { ok: false, error: LOAD_FAILED, understoodAs: 'Show where research requests from this page stand' })
+  })
+})
+
+describe('outreach_status: live counts and names, nothing personal', () => {
+  const OUTREACH = { command: 'outreach_status', params: {} }
+
+  it('sends the counts with their names and meanings and the businesses behind them, and no address, phone, contact name or draft text', async () => {
+    const t = deps([OUTREACH, ANSWER])
+    const reply = answered(await handleAssistantRequest(t.deps, ask('How is my outreach going?')))
+    assert.deepEqual(reply.links, [OUTREACH_LINK])
+    assert.equal(t.counts.outreach, 1)
+    const sent = JSON.stringify(t.calls)
+    for (const secret of PII) assert.equal(sent.includes(secret), false, secret)
+
+    const outreach = data(t.calls[1]!).outreach as {
+      counts: Record<string, { count: number; meaning: string }>
+      businesses: Record<string, { total: number; listedCount: number; listed: { name: string; leadType: string; status?: string; sentAt?: string }[] }>
+    }
+    assert.match(outreach.counts.leadsToCall!.meaning, /Nothing is scheduled/)
+    // Each list is exactly what its count counts.
+    for (const [count, list] of [['draftsNeedingReview', 'needsReview'], ['approvedEmailsNotSent', 'approvedNotSent'], ['leadsToCall', 'leadsToCall'], ['acceptedLeadsWaitingForEmail', 'acceptedLeadsWaitingForEmail']] as const) {
+      assert.equal(outreach.counts[count]!.count, outreach.businesses[list]!.total, count)
+    }
+    const names = (list: string) => outreach.businesses[list]!.listed.map((row) => `${row.name}|${row.leadType}|${row.status}`)
+    assert.deepEqual(names('needsReview'), ['Acme Dental|Prospect|Draft waiting for review'])
+    assert.deepEqual(names('approvedNotSent'), ['Bravo Plumbing|New business|Approved, not sent yet'])
+    assert.deepEqual(names('leadsToCall'), ['Charlie Cafe|New business|Accepted lead with no email address: call', 'Echo Salon|New business|Draft has no recipient: call instead'])
+    assert.equal(outreach.businesses.sentRecently!.listed[0]!.name, 'Foxtrot Gym')
+    assert.match(outreach.businesses.sentRecently!.listed[0]!.sentAt!, /^Nov 9, 2026, 10:00 AM PST$/)
+    assert.equal(outreach.counts.emailsSentYesterday!.count, 1)
+  })
+
+  it('the reduction keeps only names, lead types, fixed statuses and sent times', () => {
+    const read = outreachStatusFrom({ ...OUTREACH_INPUTS, now: FIXTURE_NOW })
+    const keys = new Set([...read.needsReview, ...read.approvedNotSent, ...read.leadsToCall, ...read.acceptedLeadsWaitingForEmail].flatMap((row) => Object.keys(row)))
+    assert.deepEqual([...keys].sort(), ['leadType', 'name', 'status'])
+    assert.deepEqual(Object.keys(read.sentRecently[0]!).sort(), ['leadType', 'name', 'sentAt'])
+    const statuses = new Set(read.acceptedLeadsWaitingForEmail.map((row) => row.status))
+    for (const status of statuses) assert.ok(Object.values(NEXT_STEP).includes(status), status)
+  })
+
+  it('an unreadable outreach store is a plain failure, with nothing sent to the model', async () => {
+    const t = deps([OUTREACH, ANSWER], {}, { outreach: async () => null })
+    assert.deepEqual(await handleAssistantRequest(t.deps, ask('How is my outreach going?')), { ok: false, error: LOAD_FAILED, understoodAs: 'Summarize outreach: counts and what is waiting' })
+    assert.equal(t.calls.length, 1)
+  })
+})
+
+describe('top_prospects: totals, order and links from code', () => {
+  it('lists the highest priority unreviewed prospects with the true total, scores, confidence and a link to each', async () => {
+    const t = deps([{ command: 'top_prospects', params: {} }, ANSWER])
+    const reply = answered(await handleAssistantRequest(t.deps, ask('Show my strongest prospects')))
+    assert.equal(reply.understoodAs, 'List the highest priority prospects: up to 5, unreviewed')
+    assert.deepEqual(reply.links, [
+      { label: 'Halcyon Dental', href: `/intel/prospects/${HALCYON}` },
+      { label: 'Desert Bloom Law', href: `/intel/prospects/${BLOOM_LAW}` },
+      { label: 'Desert Bloom Tacos', href: `/intel/prospects/${BLOOM_TACOS}` },
+      { label: 'Prospect Research', href: '/intel/prospects' },
+    ])
+    const sent = data(t.calls[1]!) as { reviewStatus: { value: string }; prospects: { total: number; listedCount: number; listed: { id: string; name: string; priorityScore: number; fitScore: number; opportunityScore: number; researchConfidence: { level: string } }[] } }
+    assert.deepEqual([sent.reviewStatus.value, sent.prospects.total, sent.prospects.listedCount], ['Unreviewed', 12, 3])
+    assert.deepEqual(sent.prospects.listed.map((p) => [p.name, p.fitScore, p.opportunityScore, p.priorityScore, p.researchConfidence.level]), [
+      ['Halcyon Dental', 90, 80, 86, 'Medium'],
+      ['Desert Bloom Law', 80, 70, 76, 'Medium'],
+      ['Desert Bloom Tacos', 60, 50, 56, 'Medium'],
+    ])
+    assert.equal(JSON.stringify(t.calls).includes('Owner private note.'), false)
+  })
+
+  it('count and review are passed through within their caps; a status with none says so without a model answer', async () => {
+    let asked: [string, number] | null = null
+    const t = deps([{ command: 'top_prospects', params: { count: 2 } }, ANSWER], {}, {
+      async topProspects(review, limit) {
+        asked = [review, limit]
+        return { total: 0, rows: [] }
+      },
+    })
+    const reply = await handleAssistantRequest(t.deps, ask('Top two'))
+    assert.deepEqual(asked, ['unreviewed', 2])
+    assert.ok(reply.ok && reply.kind === 'reply' && reply.message === NO_TOP_PROSPECTS)
+    const a = deps([{ command: 'top_prospects', params: { review: 'accepted' } }])
+    const accepted = await handleAssistantRequest(a.deps, ask('My best accepted prospects'))
+    assert.ok(accepted.ok && accepted.kind === 'reply' && accepted.message === NO_TOP_PROSPECTS)
+  })
+
+  it('"compare the top three" after top_prospects resolves in code against the real records', async () => {
+    const t = deps([
+      { command: 'top_prospects', params: { count: 3 } },
+      ANSWER,
+      { command: 'compare_prospects', params: { prospects: ['Halcyon Dental', 'Desert Bloom Law', 'Desert Bloom Tacos'] } },
+      ANSWER,
+    ])
+    const first = answered(await handleAssistantRequest(t.deps, ask('Show my top three prospects')))
+    const turn: HistoryTurn = { asked: 'Show my top three prospects', understoodAs: first.understoodAs, reply: first.answer, records: first.links.map((link) => link.label) }
+    const second = answered(await handleAssistantRequest(t.deps, { kind: 'instruction', instruction: 'Compare the top three', history: [turn] }))
+    // The routing call saw the records shown, by name, from the links built in code.
+    assert.deepEqual(JSON.parse(t.calls[2]!.user).conversation[0].recordsShown, ['Halcyon Dental', 'Desert Bloom Law', 'Desert Bloom Tacos', 'Prospect Research'])
+    // Each name was resolved in code by search, and each record loaded by its id.
+    assert.equal(t.counts.search, 3)
+    assert.equal(t.counts.detail, 3)
+    assert.deepEqual(second.links.map((link) => link.href), [`/intel/prospects/${HALCYON}`, `/intel/prospects/${BLOOM_LAW}`, `/intel/prospects/${BLOOM_TACOS}`])
+  })
+})
+
+describe('facts in the body, a judgment only in a marked Suggestion, for every command it fits', () => {
+  const OUTREACH = { command: 'outreach_status', params: {} }
+  const TOP = { command: 'top_prospects', params: {} }
+
+  it('applies to the briefing, outreach, top prospects, inquiries and findings, and not to the score commands', () => {
+    assert.deepEqual([...FACTS_COMMANDS].sort(), ['outreach_status', 'review_inquiries', 'summarize_briefing', 'summarize_findings', 'top_prospects'])
+    for (const command of ['explain_score', 'compare_prospects', 'current_time', 'research_status', 'find_prospects', 'research_prospect'] as const) assert.equal(FACTS_COMMANDS.has(command), false, command)
+  })
+
+  it('an outreach_status answer that ranks in its body is refused, retried with the reason, and the corrected answer shown', async () => {
+    const ranked = { answer: 'One draft is waiting for review and one is approved. Acme Dental is your most immediate item, and a timely reply matters.' }
+    const fixed = { answer: 'One draft is waiting for review (Acme Dental) and one is approved, not sent yet (Bravo Plumbing).\n\nSuggestion: review the Acme Dental draft first, since it is the only one waiting for review.' }
+    const t = deps([OUTREACH, ranked, fixed])
+    const reply = answered(await handleAssistantRequest(t.deps, ask('How is my outreach going?')))
+    assert.equal(reply.answer, fixed.answer)
+    assert.equal(t.calls.length, 3)
+    assert.match(t.calls[1]!.system, /Rules for facts and suggestions/)
+    assert.match(t.calls[1]!.system, /Do not open by telling the owner what needs their attention/)
+    assert.match(JSON.parse(t.calls[1]!.user).task, /"Suggestion:" paragraph/)
+    assert.match(t.calls[2]!.system, /ranked items outside the Suggestion paragraph: "most immediate", "timely"/)
+  })
+
+  it('the same phrases inside the Suggestion paragraph pass on the first answer', async () => {
+    const text = 'One draft is waiting for review (Acme Dental).\n\nSuggestion: Acme Dental looks the most immediate item, and a timely review would let it go out today.'
+    const t = deps([OUTREACH, { answer: text }])
+    assert.equal(answered(await handleAssistantRequest(t.deps, ask('How is my outreach going?'))).answer, text)
+    assert.equal(t.calls.length, 2)
+  })
+
+  it('two ranked outreach answers fail with the usual refusal message', async () => {
+    const ranked = { answer: 'The most urgent thing is the Acme Dental draft.' }
+    const t = deps([OUTREACH, ranked, ranked])
+    const reply = await handleAssistantRequest(t.deps, ask('How is my outreach going?'))
+    assert.deepEqual([reply.ok, reply.ok ? null : reply.error], [false, ANSWER_REFUSED])
+  })
+
+  it('"needs your attention" is left to the prompt rule: the owner\'s own phrasing and a recorded category use it', () => {
+    assert.deepEqual(rankingPhrases('Two drafts need your attention: both are waiting for review.'), [])
+    assert.deepEqual(rankingPhrases('Three findings are in Needs attention.'), [])
+  })
+
+  it('top_prospects may say "highest priority" and list by priority score; "top priority" in the body is still refused', async () => {
+    const ok = 'The highest priority unreviewed prospect is Halcyon Dental, priority 86, then Desert Bloom Law at 76 and Desert Bloom Tacos. These are 3 of 12.'
+    const t = deps([TOP, { answer: ok }])
+    assert.equal(answered(await handleAssistantRequest(t.deps, ask('Show my strongest prospects'))).answer, ok)
+    assert.equal(t.calls.length, 2)
+    assert.match(t.calls[1]!.system, /"highest priority" may be used for the prospect with the highest priorityScore/)
+    const u = deps([TOP, { answer: 'Halcyon Dental is your top priority.' }, { answer: ok }])
+    assert.equal(answered(await handleAssistantRequest(u.deps, ask('Show my strongest prospects'))).answer, ok)
+    assert.match(u.calls[2]!.system, /"top priority"/)
+  })
+
+  it('review_inquiries gives which-first advice only in a Suggestion paragraph', async () => {
+    const t = deps([{ command: 'review_inquiries', params: {} }, { answer: 'The most urgent open inquiry is the newest one, 2 days old.' }, { answer: 'Two inquiries are open, both marked New.\n\nSuggestion: follow up the newest first, since it is 2 days old.' }])
+    const reply = answered(await handleAssistantRequest(t.deps, ask('Which inquiries should I follow up first?')))
+    assert.match(reply.answer, /^Two inquiries are open/)
+    assert.match(JSON.parse(t.calls[1]!.user).task, /which to follow up first, give that view only in the final "Suggestion:" paragraph/)
+    assert.match(t.calls[2]!.system, /"most urgent"/)
+  })
+
+  it('summarize_findings gets the same rules', async () => {
+    const t = deps([{ command: 'summarize_findings', params: {} }, ANSWER])
+    answered(await handleAssistantRequest(t.deps, ask('Summarize my findings')))
+    assert.match(t.calls[1]!.system, /Rules for facts and suggestions/)
+  })
+
+  it('a recorded name that holds a ranking word is not refused; the same word elsewhere still is', () => {
+    const context = JSON.stringify({ businesses: { listed: [{ name: 'Urgent Care Henderson' }, { name: 'Timely Tax Prep' }] } })
+    assert.deepEqual(rankingPhrases('Urgent Care Henderson and timely tax prep each have a draft waiting.', context), [])
+    assert.deepEqual(rankingPhrases('Urgent Care Henderson has an urgent draft.', context), ['urgent'])
+    assert.deepEqual(rankingPhrases('Urgent Care Henderson has a draft waiting.'), ['Urgent'])
+  })
+})
+
+describe('code-written wording', () => {
+  const view = (stateLabel: ResearchRequestView['stateLabel'], detail: string): ResearchRequestView => ({
+    id: 'r',
+    asked: 'Research Halcyon Dental again',
+    requestedAt: 'Nov 1, 2026, 10:00 AM PST',
+    stateLabel,
+    detail,
+    link: { label: 'Halcyon Dental', href: `/intel/prospects/${HALCYON}` },
+  })
+
+  it('a research_status line never says its state twice', () => {
+    const lines = researchStatusReply([
+      view('Finished and updated', 'Finished. The prospect was updated from the new research.'),
+      view('Failed', 'Failed: the site did not load.'),
+      view('Finished with nothing saved', 'Finished with nothing saved. No reason was recorded.'),
+      view('Being researched', 'The research runner has picked it up.'),
+    ]).message.split('\n\n').slice(1)
+    assert.deepEqual(lines, [
+      'Research Halcyon Dental again. Requested Nov 1, 2026, 10:00 AM PST. Finished. The prospect was updated from the new research.',
+      'Research Halcyon Dental again. Requested Nov 1, 2026, 10:00 AM PST. Failed: the site did not load.',
+      'Research Halcyon Dental again. Requested Nov 1, 2026, 10:00 AM PST. Finished with nothing saved. No reason was recorded.',
+      'Research Halcyon Dental again. Requested Nov 1, 2026, 10:00 AM PST. Being researched: The research runner has picked it up.',
+    ])
+    for (const line of lines) assert.doesNotMatch(line, /\b(\w+)\b[^.]*: \1\b/)
+  })
+
+  it('a timestamp states its zone once: no "PST (Los Angeles time)" in model data or on the Activity view', async () => {
+    assert.equal(laTime('2026-11-28T20:17:00-08:00'), 'Nov 28, 2026, 8:17 PM PST')
+    assert.equal(laTime('2026-07-01T14:00:00.000Z'), 'Jul 1, 2026, 7:00 AM PDT')
+    for (const command of [{ command: 'summarize_briefing', params: {} }, { command: 'outreach_status', params: {} }, { command: 'top_prospects', params: {} }, { command: 'summarize_findings', params: {} }]) {
+      const t = deps([command, ANSWER])
+      answered(await handleAssistantRequest(t.deps, ask('Go')))
+      assert.doesNotMatch(t.calls[1]!.user, /\(Los Angeles time\)/, command.command)
+    }
+    const [line] = activityLines([{ createdAt: '2026-11-29T04:17:00.000Z', actorEmail: 'owner@example.com', tool: 'outreach_status', actionClass: 'A0', phase: 'read', outcome: 'allowed', reason: null, runId: null }])
+    assert.equal(line!.when, 'Nov 28, 2026, 8:17 PM PST')
+  })
+})
+
+describe('slice 3 commands under the policy gate', () => {
+  const NEW = [
+    { command: 'research_status', params: {} },
+    { command: 'outreach_status', params: {} },
+    { command: 'top_prospects', params: {} },
+  ] as const
+
+  it('each is A0 in the registry, needs no confirmation and changes nothing', () => {
+    for (const { command } of NEW) assert.deepEqual(TOOL_REGISTRY[command], { actionClass: 'A0', requiresConfirmation: false, effect: null })
+  })
+
+  it('each is audited when allowed and refused when the assistant switch is off', async () => {
+    for (const interpretation of NEW) {
+      const on = deps([interpretation, ANSWER])
+      const reply = await handleAssistantRequest(on.deps, ask('x'))
+      assert.ok(reply.ok, interpretation.command)
+      assert.deepEqual(on.audits, [{ actor: 'user-1', tool: interpretation.command, actionClass: 'A0', phase: 'read', outcome: 'allowed' }])
+      const off = deps([interpretation, ANSWER], { switches: () => ({ assistant: false, actions: true }) })
+      assert.deepEqual(await handleAssistantRequest(off.deps, ask('x')), { ok: false, error: ASSISTANT_OFF, understoodAs: null })
+      assert.equal(off.calls.length, 0)
+      // Research requests switched off: these reads still work.
+      const noActions = deps([interpretation, ANSWER], { switches: () => ({ assistant: true, actions: false }) })
+      assert.ok((await handleAssistantRequest(noActions.deps, ask('x'))).ok, interpretation.command)
+    }
+  })
+
+  it('unknown or out-of-range parameters are refused as unsupported, before anything is read', async () => {
+    for (const forged of [
+      { command: 'top_prospects', params: { count: TOP_PROSPECTS_MAX + 1 } },
+      { command: 'top_prospects', params: { count: 0 } },
+      { command: 'top_prospects', params: { review: 'all' } },
+      { command: 'top_prospects', params: { review: 'unreviewed', sort: 'fit' } },
+      { command: 'outreach_status', params: { includeEmails: true } },
+      { command: 'research_status', params: { runId: '00000000-0000-4000-8000-000000000001' } },
+    ]) {
+      const t = deps([forged])
+      const reply = await handleAssistantRequest(t.deps, ask('x'))
+      assert.ok(reply.ok && reply.kind === 'reply' && reply.command === 'unsupported', JSON.stringify(forged))
+      assert.deepEqual([t.counts.outreach, t.counts.top, t.audits.length], [0, 0, 0])
+    }
+  })
+
+  it('the routing prompt and examples name the new commands; the older commands are all still there', () => {
+    for (const command of ['research_status', 'outreach_status', 'top_prospects']) assert.match(INTERPRET_SYSTEM_PROMPT, new RegExp(`"command": "${command}"`))
+    assert.deepEqual(COMMANDS.slice(0, 8), ['summarize_briefing', 'explain_score', 'compare_prospects', 'review_inquiries', 'summarize_findings', 'find_prospects', 'research_prospect', 'current_time'])
+    assert.ok(EXAMPLES.some((example) => example.text === 'How is my outreach going?'))
+    assert.match(UNSUPPORTED_MESSAGE, /summarize outreach counts and what is waiting, list the highest priority prospects/)
   })
 })

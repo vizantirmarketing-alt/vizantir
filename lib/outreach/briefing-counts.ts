@@ -55,8 +55,8 @@ export type DraftCallFacts = {
 
 type CountedDraft = Pick<OutreachDraft, 'status' | 'subjectType' | 'subjectRef' | 'toEmail'>
 
-/** A draft in review whose next step is a call: Needs review offers Log a call for it (draftCallPhone, the Outreach page's own rule). */
-function isDraftToCall(draft: CountedDraft, facts: DraftCallFacts | undefined): boolean {
+/** A draft in review whose next step is a call: Needs review offers Log a call for it (draftCallPhone, the Outreach page's own rule). Exported for the assistant's outreach_status, so its lists split as these counts do. */
+export function isDraftToCall(draft: CountedDraft, facts: DraftCallFacts | undefined): boolean {
   if (draft.status !== 'draft' || facts === undefined) return false
   const key = `${draft.subjectType}:${draft.subjectRef}`
   const phone = draftCallPhone({

@@ -92,7 +92,7 @@ function EntryView({
         ) : reply.kind === 'answer' ? (
           <p className="whitespace-pre-wrap intel-body leading-relaxed text-body [overflow-wrap:anywhere]">{reply.answer}</p>
         ) : (
-          <p className="intel-body leading-relaxed text-body [overflow-wrap:anywhere]">{reply.message}</p>
+          <p className="whitespace-pre-wrap intel-body leading-relaxed text-body [overflow-wrap:anywhere]">{reply.message}</p>
         )}
 
         {reply.ok && reply.kind === 'choose' ? (

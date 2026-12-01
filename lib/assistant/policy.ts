@@ -52,6 +52,12 @@ export const TOOL_REGISTRY: Record<CommandName, ToolPolicy> = {
   research_prospect: QUEUE,
   // Answered from the server clock in code: no stored data and no model answer.
   current_time: READ,
+  // Read-only: the stored research runs from this page, written out in code (no model answer).
+  research_status: READ,
+  // Read-only: outreach counts and business names; no addresses, phone numbers or draft text.
+  outreach_status: READ,
+  // Read-only: the highest priority prospects for one review status.
+  top_prospects: READ,
 }
 
 /** settingsUnreadable: the stored row could not be read, so actions are off whatever it says. */

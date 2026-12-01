@@ -11,7 +11,7 @@
 
 import { z } from 'zod'
 
-import { RUN_TARGET_COUNT_MAX, RUN_TEXT_MAX } from '@/lib/prospects/params'
+import { PROSPECT_REVIEW_LABELS, PROSPECT_REVIEW_STATUSES, RUN_TARGET_COUNT_MAX, RUN_TEXT_MAX } from '@/lib/prospects/params'
 
 export const COMMANDS = [
   'summarize_briefing',
@@ -22,6 +22,9 @@ export const COMMANDS = [
   'find_prospects',
   'research_prospect',
   'current_time',
+  'research_status',
+  'outreach_status',
+  'top_prospects',
 ] as const
 export type CommandName = (typeof COMMANDS)[number]
 
@@ -36,6 +39,9 @@ export const COMPARE_MIN = 2
 export const COMPARE_MAX = 5
 export const FINDINGS_LIMIT_MAX = 20
 export const FINDINGS_LIMIT_DEFAULT = 10
+/** top_prospects: how many to list, at most. Enough for "compare my five strongest" and a little more. */
+export const TOP_PROSPECTS_MAX = 10
+export const TOP_PROSPECTS_DEFAULT = 5
 /** Instructions per signed-in user per hour. */
 export const ASSISTANT_MAX_PER_HOUR = 30
 export const ASSISTANT_RATE_LIMIT_KEY = 'intel-assistant'
@@ -62,6 +68,17 @@ export const commandSchema = z.discriminatedUnion('command', [
   }),
   z.strictObject({ command: z.literal('research_prospect'), params: z.strictObject({ prospect: prospectRef }) }),
   z.strictObject({ command: z.literal('current_time'), params: z.strictObject({}).default({}) }),
+  z.strictObject({ command: z.literal('research_status'), params: z.strictObject({}).default({}) }),
+  z.strictObject({ command: z.literal('outreach_status'), params: z.strictObject({}).default({}) }),
+  z.strictObject({
+    command: z.literal('top_prospects'),
+    params: z
+      .strictObject({
+        review: z.enum(PROSPECT_REVIEW_STATUSES).optional(),
+        count: z.number().int().min(1).max(TOP_PROSPECTS_MAX).optional(),
+      })
+      .default({}),
+  }),
 ])
 export type Command = z.infer<typeof commandSchema>
 
@@ -78,6 +95,9 @@ export const COMMAND_LABELS: Record<CommandName, string> = {
   find_prospects: 'Find new prospects',
   research_prospect: 'Research a prospect further',
   current_time: 'Say the current date and time',
+  research_status: 'Show where research requests from this page stand',
+  outreach_status: 'Summarize outreach: counts and what is waiting',
+  top_prospects: 'List the highest priority prospects',
 }
 
 /** The quiet line above an answer: how the instruction was read, from the validated command only. */
@@ -93,6 +113,8 @@ export function understoodAs(command: Command): string {
       return command.params.limit === undefined ? label : `${label}, up to ${command.params.limit}`
     case 'find_prospects':
       return `${label}: ${command.params.count} ${command.params.industry} in ${command.params.market}`
+    case 'top_prospects':
+      return `${label}: up to ${command.params.count ?? TOP_PROSPECTS_DEFAULT}, ${PROSPECT_REVIEW_LABELS[command.params.review ?? 'unreviewed'].toLowerCase()}`
     default:
       return label
   }
@@ -106,9 +128,12 @@ export const EXAMPLES: readonly { text: string; prefill: string }[] = [
   { text: 'Compare two to five prospects', prefill: 'Compare ' },
   { text: 'Which inquiries should I follow up first?', prefill: 'Which inquiries should I follow up first?' },
   { text: 'Summarize the open findings', prefill: 'Summarize the open findings' },
+  { text: 'How is my outreach going?', prefill: 'How is my outreach going?' },
+  { text: 'Show my five highest priority unreviewed prospects', prefill: 'Show my five highest priority unreviewed prospects' },
+  { text: 'How is my research going?', prefill: 'How is my research going?' },
   { text: 'Find new prospects: a number, an industry and a market (you confirm before anything is queued)', prefill: 'Find 10 ' },
   { text: 'Research a saved prospect again, by name or domain (you confirm before anything is queued)', prefill: 'Research again: ' },
 ]
 
 export const UNSUPPORTED_MESSAGE =
-  'This page answers from data the dashboard already stores. It can summarize the latest briefing, explain a prospect score, compare two to five prospects, review open inbound inquiries, summarize open findings, and tell you the current date and time. It can also queue research, after you confirm: to find new prospects, given a number, an industry and a market, or to research one saved prospect again.'
+  'This page answers from data the dashboard already stores. It can summarize the latest briefing, explain a prospect score, compare two to five prospects, review open inbound inquiries, summarize open findings, summarize outreach counts and what is waiting, list the highest priority prospects, show where research requests from this page stand, and tell you the current date and time. It can also queue research, after you confirm: to find new prospects, given a number, an industry and a market, or to research one saved prospect again.'

@@ -307,3 +307,36 @@ export async function listResearchRequests(queue: ResearchQueue): Promise<Resear
   const prospects = (domains.length === 0 ? null : await queue.prospectsByDomain(domains)) ?? new Map<string, { id: string; name: string }>()
   return { ok: true, requests: runs.map((run) => describeRun(run, prospects)) }
 }
+
+/* ---------- research_status: the same rows, written out in code ---------- */
+
+export const NO_RESEARCH_REQUESTS = 'No research has been requested from this page yet. Requests made on Prospect Research are listed there.'
+
+/**
+ * The state and its detail as one sentence. Most details already open with
+ * the state ("Finished with 3 of 10 saved.", "Failed: ..."), so the label is
+ * dropped there rather than said twice ("Finished and updated: Finished.").
+ * The panel shows the two on separate lines and keeps both.
+ */
+function stateLine(request: ResearchRequestView): string {
+  const firstWord = request.stateLabel.split(' ')[0]!
+  return request.detail.startsWith(firstWord) ? request.detail : `${request.stateLabel}: ${request.detail}`
+}
+
+/**
+ * research_status's reply: the Research requests panel's own rows, written
+ * out here with no model call. The rows are already plain sentences with Los
+ * Angeles times; a model would only restate them, and could get a state
+ * wrong. Links are each row's own link, deduplicated.
+ */
+export function researchStatusReply(requests: readonly ResearchRequestView[]): { message: string; links: RecordLink[] } {
+  if (requests.length === 0) return { message: NO_RESEARCH_REQUESTS, links: [{ label: 'Prospect Research', href: '/intel/prospects' }] }
+  const heading =
+    requests.length === 1
+      ? 'One research request from this page:'
+      : `The ${requests.length} newest research requests from this page, newest first:`
+  const rows = requests.map((request) => `${request.asked}. Requested ${request.requestedAt}. ${stateLine(request)}`)
+  const waiting = requests.some((request) => request.stateLabel === 'Queued')
+  const links = [...new Map(requests.map((request) => [request.link.href, request.link])).values()]
+  return { message: [heading, ...rows, ...(waiting ? [PICKUP_NOTE] : [])].join('\n\n'), links }
+}

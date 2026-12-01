@@ -130,7 +130,7 @@ export type SwitchView = {
 export type ControlsView = {
   readable: boolean
   switches: SwitchView[]
-  /** "Last changed by owner@example.com on Nov 28, 2026, 8:17 PM (Los Angeles time)", or null. */
+  /** "Last changed by owner@example.com on Nov 28, 2026, 8:17 PM PST", or null. */
   lastChanged: string | null
   effective: Switches
 }
@@ -157,7 +157,8 @@ function switchStatus(name: SwitchName, stored: boolean | null, environment: boo
 
 function laStamp(iso: string | null): string | null {
   if (iso === null || Number.isNaN(Date.parse(iso))) return null
-  return `${formatLocalTimestamp(iso)} (Los Angeles time)`
+  // The zone is stated once, as the formatter writes it (PST or PDT).
+  return formatLocalTimestamp(iso)
 }
 
 export function controlsView(env: Switches, settings: StoredSettings | null): ControlsView {

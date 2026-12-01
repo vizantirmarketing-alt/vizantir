@@ -42,6 +42,7 @@ import {
   ASSISTANT_RATE_LIMIT_KEY,
   COMPARE_MAX,
   FINDINGS_LIMIT_DEFAULT,
+  TOP_PROSPECTS_DEFAULT,
   INSTRUCTION_MAX,
   UNSUPPORTED_MESSAGE,
   commandSchema,
@@ -56,6 +57,9 @@ import {
   loadExplain,
   loadFindings,
   loadInquiries,
+  loadOutreach,
+  loadTopProspects,
+  LINKS_MAX,
   type AssistantSources,
   type Loaded,
   type RecordLink,
@@ -70,6 +74,8 @@ import {
   confirmationFresh,
   confirmationPayload,
   findRequest,
+  listResearchRequests,
+  researchStatusReply,
   queuedMessage,
   targetConfirmMessage,
   targetQueuedMessage,
@@ -210,6 +216,7 @@ export const LOAD_FAILED = 'The data for this could not be loaded, so nothing wa
 export const TOO_LARGE = 'The data for this is too large to answer from in one go, so nothing was answered. Ask about fewer records.'
 export const PROSPECT_GONE = 'That prospect could not be found. It may have been removed.'
 export const NO_BRIEFING = 'There is no stored briefing yet. One is written each morning, or from the Briefing page.'
+export const NO_TOP_PROSPECTS = 'No saved prospects have that review status yet.'
 export const SAME_PROSPECT = 'Those name the same prospect. Name at least two different prospects to compare.'
 export const RESOLVE_FAILED = 'Prospects could not be looked up just now, so nothing was answered. Try again shortly.'
 
@@ -378,6 +385,14 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
       return { ok: true, kind: 'reply', command: 'current_time', understoodAs: label, message: currentTimeLine(deps.now()), links: [] }
     }
 
+    if (command.command === 'research_status') {
+      // The Research requests panel's own rows, written out in code. No model answer.
+      const result = await listResearchRequests(deps.research)
+      if (!result.ok) return fail('load_error')
+      const reply = researchStatusReply(result.requests)
+      return { ok: true, kind: 'reply', command: 'research_status', understoodAs: label, message: reply.message, links: reply.links.slice(0, LINKS_MAX) }
+    }
+
     if (command.command === 'find_prospects') {
       // Nothing is queued here: the owner sees exactly what would be, and confirms or cancels.
       const findCommand: FindCommand = command
@@ -467,8 +482,17 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
       case 'summarize_findings':
         loaded = await loadFindings(deps.sources, command.params.limit ?? FINDINGS_LIMIT_DEFAULT)
         break
+      case 'outreach_status':
+        loaded = await loadOutreach(deps.sources, deps.now())
+        break
+      case 'top_prospects':
+        loaded = await loadTopProspects(deps.sources, command.params.review ?? 'unreviewed', command.params.count ?? TOP_PROSPECTS_DEFAULT)
+        break
     }
     if (!loaded.ok) {
+      if (loaded.reason === 'empty' && command.command === 'top_prospects') {
+        return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: NO_TOP_PROSPECTS, links: [PROSPECT_RESEARCH_LINK] }
+      }
       if (loaded.reason === 'empty') {
         return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: NO_BRIEFING, links: [{ label: 'Briefing', href: '/intel/briefing' }] }
       }

@@ -36,6 +36,9 @@ export const ANSWER_LENGTHS: Record<CommandName, AnswerLength> = {
   find_prospects: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
   research_prospect: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
   current_time: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
+  research_status: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
+  outreach_status: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
+  top_prospects: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
 }
 
 /** Extra rules for the commands that explain or compare scores. */
@@ -52,32 +55,77 @@ Rules for scores and comparisons:
 - Strong is the highest rating. On opportunity factors, problems found on the site earn points and never reduce the score: a Strong opportunity rating means clear problems were found and the factor earned its full points. Use each factor's ratingMeaning as given; do not work out the direction yourself.`
 
 /**
- * Words that rank briefing items by urgency or importance. The briefing never
- * ranks them, so these are refused in a briefing summary anywhere before its
- * "Suggestion:" paragraph. Deliberately narrow:
- *   most pressing / urgent / time-sensitive / important / critical
+ * Words that rank items by urgency or importance. The data behind the
+ * commands in FACTS_COMMANDS never ranks items that way, so these are refused
+ * in their answers anywhere before the "Suggestion:" paragraph. Deliberately
+ * narrow:
+ *   most pressing / urgent / immediate / time-sensitive / important / critical
  *   top priority, first priority, biggest priority
  *   urgent, urgently, time-sensitive, timely, overdue
- * "highest priority" is allowed: the briefing lists prospects by priority
- * score, highest first, so it is a supplied fact.
+ * "highest priority" is allowed: prospects are listed by priority score,
+ * highest first, so it is a supplied fact. "Needs your attention" is not
+ * listed: the page's own example asks "What needs my attention today?", the
+ * briefing records nothingNeedsAttention and a findings category is named
+ * "Needs attention", so a neutral echo would be refused. The prompt rule
+ * covers it instead.
  */
-const RANKING = /\b(?:most\s+(?:pressing|urgent|time[\s-]sensitive|important|critical)|(?:top|first|biggest)\s+priority|urgent(?:ly)?|time[\s-]sensitive|timely|overdue)\b/gi
+const RANKING = /\b(?:most\s+(?:pressing|urgent|immediate|time[\s-]sensitive|important|critical)|(?:top|first|biggest)\s+priority|urgent(?:ly)?|time[\s-]sensitive|timely|overdue)\b/gi
 
 /** The one paragraph where the assistant's own view may appear: from a line that begins "Suggestion:" to the end. */
 const SUGGESTION_START = /(?:^|\n)[ \t]*Suggestion:/
 
-/** Ranking phrases in the part of a briefing summary before its Suggestion paragraph. */
-export function rankingPhrases(answer: string): string[] {
+/** Every string value in the data JSON, for names that happen to hold a ranking word. */
+function dataStrings(context: string): string[] {
+  const found: string[] = []
+  const walk = (value: unknown): void => {
+    if (typeof value === 'string') found.push(value)
+    else if (Array.isArray(value)) value.forEach(walk)
+    else if (value !== null && typeof value === 'object') Object.values(value).forEach(walk)
+  }
+  try {
+    walk(JSON.parse(context))
+  } catch {
+    return []
+  }
+  return found
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Ranking phrases in the part of an answer before its Suggestion paragraph.
+ * A data string that itself holds a ranking word (a business named "Urgent
+ * Care Henderson", a finding title) is blanked first, so repeating a recorded
+ * name is never refused; the same word anywhere else still is.
+ */
+export function rankingPhrases(answer: string, context = '{}'): string[] {
   const start = answer.search(SUGGESTION_START)
-  const body = start === -1 ? answer : answer.slice(0, start)
+  let body = start === -1 ? answer : answer.slice(0, start)
+  const recorded = dataStrings(context)
+    .filter((value) => value.trim().length > 0 && new RegExp(RANKING.source, 'i').test(value))
+    .sort((a, b) => b.length - a.length)
+  for (const value of recorded) body = body.replace(new RegExp(escapeRegExp(value.trim()), 'gi'), ' ')
   return [...body.matchAll(RANKING)].map((match) => match[0])
 }
 
-/** Extra rules for the briefing summary: facts first, the owner's next step only as a marked suggestion. */
-export const BRIEFING_ANSWER_RULES = `
+/**
+ * The commands whose answers keep to recorded facts, with any judgment only in
+ * a final "Suggestion:" paragraph. One rule block and one check
+ * (rankingPhrases) for all of them. explain_score and compare_prospects have
+ * their own rules and checks (SCORE_ANSWER_RULES); current_time and
+ * research_status are written in code; the research commands answer with a
+ * proposal, not prose.
+ */
+export const FACTS_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>(['summarize_briefing', 'outreach_status', 'top_prospects', 'review_inquiries', 'summarize_findings'])
 
-Rules for the briefing summary:
-- The briefing records items; it does not rank them by urgency or importance. State only what it records. Do not call any item the most pressing, most urgent, most time-sensitive, most important, top priority, urgent, timely or overdue, and do not otherwise rank items yourself. Prospects may be described by their supplied priorityScore, and "highest priority" may be used for the prospect with the highest priorityScore.
+/** Extra rules for FACTS_COMMANDS: facts first, the owner's next step only as a marked suggestion. */
+export const FACTS_ANSWER_RULES = `
+
+Rules for facts and suggestions:
+- The data records items; it does not rank them by urgency, importance or what to do first. State only what it records. Do not call any item the most pressing, most urgent, most immediate, most time-sensitive, most important, top priority, urgent, timely or overdue, do not say which item to act on first or which matters most, and do not otherwise rank items yourself. An order the data gives may be stated as given: prospects may be described by their supplied priorityScore, "highest priority" may be used for the prospect with the highest priorityScore, and a list may be described in the order its meaning states.
+- Do not open by telling the owner what needs their attention or what their action items are. Say what each item is as recorded, for example "two drafts are waiting for review".
 - You may end with one final paragraph, on its own line, that begins exactly "Suggestion:". It gives your own view of what the owner could look at first and why. It is the only place a judgment may appear, it must cite only facts in the data, and nothing may follow it.`
 
 export function answerSystemPrompt(length: AnswerLength, extraRules = ''): string {
@@ -111,8 +159,14 @@ const TASKS: Partial<Record<CommandName, string>> = {
     'Summarize this stored daily briefing: what it records as changed and as waiting for the owner, stated as recorded, without ranking items. Apply the briefing rules in the data as they are. Optionally end with one "Suggestion:" paragraph as the rules describe.',
   explain_score: "Explain this prospect's recorded scores from its rubric factors and evidence. Cover the factors that move each score most; group or skip the rest. Give at most one short clause of evidence per factor.",
   compare_prospects: 'Compare these prospects on their recorded scores, factors, performance and evidence, and say which looks most promising and why.',
-  review_inquiries: 'Review these open inquiries and say which to follow up first and why, using their status, age, service and budget.',
-  summarize_findings: 'Summarize these open findings and what they suggest doing.',
+  review_inquiries:
+    'Review these open inquiries as recorded: how many are open in each status, and each listed one by status, age in days, service and budget. If the owner asks which to follow up first, give that view only in the final "Suggestion:" paragraph as the rules describe, citing only those facts.',
+  summarize_findings:
+    'Summarize these open findings as recorded: each one\'s title, category, confidence and status, and its recorded recommended action where there is one. Optionally end with one "Suggestion:" paragraph on what to look at first and why, as the rules describe.',
+  outreach_status:
+    'Summarize where outreach stands from these counts and lists: what is waiting for the owner and what was sent. Use the count names and meanings as given. Name businesses only as listed, and say when a list is part of a larger total. Optionally end with one "Suggestion:" paragraph as the rules describe.',
+  top_prospects:
+    'List these prospects in the order given, highest priority first, with their recorded scores and research confidence. Say how many there are in total for this review status beside how many are listed. Optionally end with one "Suggestion:" paragraph as the rules describe.',
 }
 
 /**
@@ -207,7 +261,7 @@ export function writesLink(answer: string, context: string): boolean {
 }
 
 /** The validated answer, or the rule it broke. context is the JSON the answer was written from. */
-export function validateAnswer(raw: string, context: string, maxWords: number = ANSWER_MAX_WORDS, claimCheck?: ClaimCheck, now?: Date, briefing = false): AnswerCheck {
+export function validateAnswer(raw: string, context: string, maxWords: number = ANSWER_MAX_WORDS, claimCheck?: ClaimCheck, now?: Date, factsOnly = false): AnswerCheck {
   let json: unknown
   try {
     json = JSON.parse(escapeRawControls(stripFences(raw)))
@@ -225,9 +279,9 @@ export function validateAnswer(raw: string, context: string, maxWords: number = 
     const greeting = wrongGreeting(answer, now)
     if (greeting !== null) return { ok: false, problem: 'wrong_time_of_day', words, greeting }
   }
-  if (briefing) {
-    // The briefing ranks nothing: a ranking before the Suggestion paragraph is stated as fact, so it is refused.
-    const rankings = rankingPhrases(answer)
+  if (factsOnly) {
+    // The data ranks nothing: a ranking before the Suggestion paragraph is stated as fact, so it is refused.
+    const rankings = rankingPhrases(answer, context)
     if (rankings.length > 0) return { ok: false, problem: 'unsupported_ranking', words, rankings }
   }
   if (claimCheck !== undefined) {
@@ -250,7 +304,7 @@ export function answerRetryInstruction(check: Extract<AnswerCheck, { ok: false }
         : check.problem === 'unsupported_figure'
           ? `Your previous answer stated figures or phrases the data does not support: ${(check.figures ?? []).map((figure) => `"${figure.phrase}" (${figure.reason})`).join('; ')}. Do no arithmetic: for what a rating cost, use only the supplied pointsNotEarned figures, and do not call any result the worst or best possible.`
         : check.problem === 'unsupported_ranking'
-          ? `Your previous answer ranked items outside the Suggestion paragraph: ${(check.rankings ?? []).map((phrase) => `"${phrase}"`).join(', ')}. The briefing does not rank items. State only what it records, and put any view of what to look at first in one final paragraph, on its own line, that begins exactly "Suggestion:" and cites only facts in the data.`
+          ? `Your previous answer ranked items outside the Suggestion paragraph: ${(check.rankings ?? []).map((phrase) => `"${phrase}"`).join(', ')}. The data does not rank items. State only what it records, and put any view of what to look at first in one final paragraph, on its own line, that begins exactly "Suggestion:" and cites only facts in the data.`
         : check.problem === 'wrong_time_of_day'
           ? `Your previous answer said "${check.greeting ?? 'a greeting'}", which does not match the current time in "now". Do not open with a greeting, and do not name a part of the day that differs from now.partOfDay.`
         : check.problem === 'invalid_url'
@@ -280,17 +334,17 @@ export async function writeAnswer(
   const context = JSON.stringify(data)
   const length = ANSWER_LENGTHS[command]
   const scored = command === 'explain_score' || command === 'compare_prospects'
-  const briefing = command === 'summarize_briefing'
-  const system = answerSystemPrompt(length, scored ? SCORE_ANSWER_RULES : briefing ? BRIEFING_ANSWER_RULES : '') + (history.length === 0 ? '' : ANSWER_CONVERSATION_RULES)
+  const factsOnly = FACTS_COMMANDS.has(command)
+  const system = answerSystemPrompt(length, scored ? SCORE_ANSWER_RULES : factsOnly ? FACTS_ANSWER_RULES : '') + (history.length === 0 ? '' : ANSWER_CONVERSATION_RULES)
   const claimCheck: ClaimCheck | undefined = scored && claims !== undefined ? { facts: claims, compare: command === 'compare_prospects' } : undefined
   const first = await callModel({ system, user })
   if (!first.ok) return { ok: false, reason: 'model_error', attempts: 1 }
-  const firstCheck = validateAnswer(first.text, context, length.max, claimCheck, now, briefing)
+  const firstCheck = validateAnswer(first.text, context, length.max, claimCheck, now, factsOnly)
   if (firstCheck.ok) return { ok: true, answer: firstCheck.answer, attempts: 1 }
 
   const second = await callModel({ system: system + answerRetryInstruction(firstCheck, length), user })
   if (!second.ok) return { ok: false, reason: 'model_error', attempts: 2 }
-  const secondCheck = validateAnswer(second.text, context, length.max, claimCheck, now, briefing)
+  const secondCheck = validateAnswer(second.text, context, length.max, claimCheck, now, factsOnly)
   if (secondCheck.ok) return { ok: true, answer: secondCheck.answer, attempts: 2 }
   return { ok: false, reason: `answer_${secondCheck.problem}`, attempts: 2 }
 }
