@@ -208,9 +208,14 @@ export function findingAttributes(item: Pick<RawFinding, 'category' | 'confidenc
 }
 
 /** Outreach counts by their explicit names, each with its one-line meaning. */
-export function outreachCounts(outreach: BriefingOutreach) {
+/** Where the counts come from, said by the caller: the briefing's stored counts, or outreach_status's live ones. */
+export const BRIEFING_OUTREACH_COUNTS_NOTE = 'Counts from the Outreach page when the briefing was generated. Use these names for them.'
+export const LIVE_OUTREACH_COUNTS_NOTE =
+  'Live counts, read from the Outreach data when this question was asked, the same counts the Outreach page shows now. Use these names for them.'
+
+export function outreachCounts(outreach: BriefingOutreach, note: string) {
   return {
-    note: 'Counts from the Outreach page when the briefing was generated. Use these names for them.',
+    note,
     draftsNeedingReview: {
       count: outreach.needsReview,
       meaning: 'Outreach email drafts waiting for the owner to review. Drafts for leads counted under leadsToCall are not included.',
@@ -322,11 +327,33 @@ const BRIEFING_STATUS_MEANINGS: Record<string, string> = {
   failed: 'Failed: the briefing could not be produced.',
 }
 
-const SOURCE_STATE_NOTE =
-  'state of each data source: ok (last run succeeded and is recent), stale (last successful run is older than expected), failed (last run failed), partial (last run partly failed), never (has never run).'
-
 const MORNING_RECORD_NOTE =
   'The morning record: every count and list here is as of generatedAt. The current state is in sinceBriefing. Lists that could be checked live keep only the records still in the state the briefing recorded.'
+
+/**
+ * What each list in the briefing data is, written in code. Each one names its
+ * list, says where it comes from and how it is ordered, says what "listed"
+ * means beside the true total, and says what the list is not, so that one
+ * list's description cannot be read as another's. No two are the same.
+ */
+export const BRIEFING_LIST_MEANINGS = {
+  newProspects:
+    'New prospects list: businesses that prospect research saved to Prospect Research since the time under windows, as possible clients for the studio. Ordered by priority score, highest first. total is how many were saved in that window; listed holds the first listedCount of them in that order. These are prospects, not Intel findings and not inquiries.',
+  unreviewedProspects:
+    'Top unreviewed prospects list: businesses in Prospect Research that the owner had not yet accepted, rejected or archived at the briefing, as possible clients for the studio. Ordered by priority score, highest first, leaving out any prospect already in the new prospects list. total is how many unreviewed prospects there were in all at the briefing (null when it was not recorded); listed holds the highest priority listedCount of them. The live count is in the prospects section of sinceBriefing. These are prospects, not Intel findings and not inquiries.',
+  recentInquiries:
+    'Recent New inquiries list: contact form inquiries that people sent to the studio through its website, still marked New and received in the last 30 days. Ordered newest first. Their count is under the last 30 days count beside this list; listed holds the newest listedCount of them. daysSinceReceived counts calendar days in Los Angeles time. These are inquiries, not prospects and not Intel findings.',
+  notificationDeliveryIssues:
+    "Inquiry notification problems list: recent New inquiries whose notification email to the owner was not delivered. The inquiry itself was received and saved. Ordered newest first; every one is listed. These are inquiries, not prospects and not Intel findings.",
+  outreach:
+    "Outreach figures: counts of the studio's own outreach emails to accepted leads, from the Outreach page when the briefing was generated. Counts only: no businesses are named here. These are not prospects research results, not Intel findings and not inquiries.",
+  findings:
+    "Open Intel findings list: issues and opportunities that Intel's automated checks raised about the studio's own website, its search visibility and search demand, from the Intel findings feed. They are not about prospects, inquiries or outreach, and no finding belongs to a prospect. Ordered as the findings feed orders them: by feed section (Needs attention, Opportunities, Working, System, Search Intelligence), then by the feed's own ranking within each section. total is every open finding on the feed at the briefing; listed holds the first listedCount of them in that order, not a selection by priority score or by prospect.",
+  researchRuns:
+    'Research runs list: prospect research runs that finished since the time under windows, newest first. A failed run followed by a successful run for the same market and industry is left out. state is how the run ended. Every one is listed. These are runs, not prospects and not Intel findings.',
+  dataSources:
+    'Data sources list: each source the briefing reads and the state of its last run. state: ok (last run succeeded and is recent), stale (last successful run is older than expected), failed (last run failed), partial (last run partly failed), never (has never run). Every source is listed.',
+} as const
 
 const LIST_CHECKED_NOTE = 'Checked live: only the records still in this state now are listed. Records that changed are under sinceBriefing.changedSinceBriefing, and records that could not be confirmed under sinceBriefing.notConfirmed.'
 const LIST_NOT_CHECKED_NOTE = 'As of the briefing only: the live state of this section could not be checked.'
@@ -360,7 +387,7 @@ export function briefingData(stored: StoredBriefingRead, check?: BriefingCheck) 
       inquiriesListedIfReceivedSince: laTime(content.windows.inquiriesSince),
     },
     newProspects: {
-      meaning: 'Prospects that research added since newProspectsAddedSince, highest priority first.',
+      meaning: BRIEFING_LIST_MEANINGS.newProspects,
       ...liveNote('prospects'),
       ...listed(
         Math.max(content.newProspectsTotal, content.newProspects.length),
@@ -383,8 +410,7 @@ export function briefingData(stored: StoredBriefingRead, check?: BriefingCheck) 
       researchConfidenceMeaning: RESEARCH_CONFIDENCE_MEANING,
     },
     unreviewedProspects: {
-      meaning:
-        'The highest priority prospects the owner had not yet accepted or rejected at the briefing, highest priority first. Can include prospects also listed under newProspects. total is how many unreviewed prospects there were at the briefing; null when it was not recorded. The live count is in sinceBriefing.sections.prospects.',
+      meaning: BRIEFING_LIST_MEANINGS.unreviewedProspects,
       ...liveNote('prospects'),
       total: content.topUnreviewedTotal ?? null,
       listedCount: content.topUnreviewed.filter((prospect) => keep('prospects', prospect.id)).length,
@@ -402,7 +428,7 @@ export function briefingData(stored: StoredBriefingRead, check?: BriefingCheck) 
       newInquiriesLast30Days: { count: inquiries.recentNew, meaning: 'Contact form inquiries still marked New that were received in the last 30 days.' },
       olderNewInquiries: { count: inquiries.olderBacklog, meaning: 'Inquiries still marked New that were received more than 30 days ago.' },
       recent: {
-        meaning: 'The newest of newInquiriesLast30Days. daysSinceReceived counts calendar days in Los Angeles time.',
+        meaning: BRIEFING_LIST_MEANINGS.recentInquiries,
         listedCount: inquiries.recent.filter((row) => keep('inquiries', row.id)).length,
         listed: inquiries.recent.filter((row) => keep('inquiries', row.id)).map((row) => ({
           id: row.id,
@@ -412,7 +438,7 @@ export function briefingData(stored: StoredBriefingRead, check?: BriefingCheck) 
         })),
       },
       notificationDeliveryIssues: {
-        meaning: "Recent New inquiries whose notification email to the owner was not delivered. The inquiry itself was received and saved.",
+        meaning: BRIEFING_LIST_MEANINGS.notificationDeliveryIssues,
         listed: inquiries.deliveryIssues.filter((issue) => keep('inquiries', issue.id)).map((issue) => ({
           id: issue.id,
           company: issue.company,
@@ -421,9 +447,10 @@ export function briefingData(stored: StoredBriefingRead, check?: BriefingCheck) 
         })),
       },
     },
-    ...(content.outreach === undefined ? {} : { outreach: { ...liveNote('outreach'), ...outreachCounts(content.outreach) } }),
+    ...(content.outreach === undefined ? {} : { outreach: { meaning: BRIEFING_LIST_MEANINGS.outreach, ...liveNote('outreach'), ...outreachCounts(content.outreach, BRIEFING_OUTREACH_COUNTS_NOTE) } }),
     findings: {
-      meaning: `Open Intel findings. ${FINDINGS_NOTE}`,
+      meaning: BRIEFING_LIST_MEANINGS.findings,
+      attributesMeaning: FINDINGS_NOTE,
       ...liveNote('findings'),
       ...listed(
         content.findings.openCount,
@@ -431,7 +458,7 @@ export function briefingData(stored: StoredBriefingRead, check?: BriefingCheck) 
       ),
     },
     researchRuns: {
-      meaning: 'Research runs that finished since researchRunsFinishedSince. A failed run followed by a successful run for the same market and industry is left out. state is how the run ended.',
+      meaning: BRIEFING_LIST_MEANINGS.researchRuns,
       listed: content.runs
         .filter((run) => run.resolved !== true)
         .map((run) => ({
@@ -447,7 +474,7 @@ export function briefingData(stored: StoredBriefingRead, check?: BriefingCheck) 
         })),
     },
     dataSources: {
-      meaning: SOURCE_STATE_NOTE,
+      meaning: BRIEFING_LIST_MEANINGS.dataSources,
       listed: content.sources.map((source) => ({ source: source.label, state: source.state, lastRunAt: laTime(source.lastRunAt), message: source.message })),
     },
     unavailableSections: {
@@ -474,7 +501,7 @@ function outreachList<T>(rows: readonly T[], meaning: string) {
 export function outreachData(read: OutreachStatusRead) {
   return {
     note: OUTREACH_NOTE,
-    counts: outreachCounts(read.counts),
+    counts: outreachCounts(read.counts, LIVE_OUTREACH_COUNTS_NOTE),
     businesses: {
       needsReview: outreachList(read.needsReview, 'The businesses behind draftsNeedingReview.'),
       approvedNotSent: outreachList(read.approvedNotSent, 'The businesses behind approvedEmailsNotSent.'),

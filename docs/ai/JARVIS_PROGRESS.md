@@ -7,9 +7,17 @@ this file and the code disagree, the code is right and this file gets fixed.
 Keep business records (prospect names, drafts, inquiry details) out of this
 file. The repository is public.
 
+## Deployed, 2026-12-01
+
+`main` is at `f1103c7`, deployed to production on 2026-12-01. It adds J4
+and its fixes (the briefing checked against live state, named records
+confirmed by id, the raw field name check). Verified by the owner on the
+live site: the live check is timestamped, new prospects are confirmed by
+id, and answers write no raw data keys.
+
 ## Deployed, 2026-11-30
 
-`main` is at `2796cf6`, deployed to production on 2026-11-30; the Vercel
+`2796cf6` was deployed to production on 2026-11-30; the Vercel
 build passed. It carries slice 1, slice 1b, the three fixes below, slice 2
 and slice 3 (with the generalized facts-versus-suggestion rule).
 
@@ -481,7 +489,7 @@ needed); UptimeRobot incident reasons (outside text); raw UTC timestamps.
 Intel measurement logic stays untouched; the tool would only call the
 existing loaders.
 
-## J4, implemented, not deployed: the briefing checked against live state
+## J4, deployed 2026-12-01: the briefing checked against live state
 
 Branch `jarvis/j4-live-briefing`, from `main` at `2796cf6`. Uncommitted. No
 migration, no new dependency, no new secret. `lib/briefing/`, the briefing
@@ -550,7 +558,7 @@ Two existing tests were adjusted for the new shape.
 Assistant tests at that point: 178 passed, 0 failed. Full suite: 1,196
 passed, 0 failed.
 
-### J4 fixes, implemented, not deployed
+### J4 fixes, deployed 2026-12-01
 
 Same branch, uncommitted. Observed on localhost at 7:41 AM on the 7:00 AM
 briefing: "One prospect, Hiltz Commercial Group, was listed in the briefing
@@ -624,6 +632,103 @@ for the lookups:
 Assistant tests: 189 passed, 0 failed. Full suite: 1,207 passed, 0 failed.
 Typecheck clean; lint clean on `lib/assistant`. Not checked in a browser.
 
+## J4b, implemented, not deployed: each briefing list described on its own
+
+Branch `jarvis/j4b-findings-label`, from `main` at `f1103c7`. Uncommitted.
+No migration, no new dependency. `lib/briefing/` is unchanged.
+
+Observed on the live site, `summarize_briefing`: "Findings: 61 open findings
+in total. The 5 listed from the highest priority unreviewed prospects in the
+briefing are all Opportunity category, Medium confidence, status New." The
+five are open Intel findings and have nothing to do with prospects.
+
+What the investigation found:
+- The findings list was described only as "Open Intel findings." plus the
+  note on category, confidence and status. Nothing said what findings are
+  about (the studio's own site), how they are ordered, or what the five
+  listed are beside the total of 61.
+- The phrase the model attached to the findings, "the highest priority
+  unreviewed prospects in the briefing", is word for word the example in a
+  rule J4 added to the briefing prompt ("Call each list what its meaning says
+  it is, for example ..."). Earlier localhost answers predate that rule,
+  which fits the problem being new and intermittent: a weakly described list
+  next to a ready-made phrase in the prompt.
+- The other lists had descriptions, but none named its own list or said what
+  it is not, and two were wrong or thin: the top unreviewed list said it
+  "can include prospects also listed under newProspects", but the briefing
+  never repeats a new prospect there (`lib/briefing/context.ts`); and the
+  outreach block had a count note but no description of what the figures
+  are.
+
+Changes:
+- `BRIEFING_LIST_MEANINGS` (`context.ts`): one code-written description per
+  list, for new prospects, top unreviewed prospects, recent New inquiries,
+  inquiry notification problems, outreach figures, open Intel findings,
+  research runs and data sources. Each starts with its own list name and
+  says where it comes from, how it is ordered and what "listed" means beside
+  the true total. Each prospect, inquiry and outreach description says it is
+  not Intel findings. The findings description says the findings are about
+  the studio's own website, its search visibility and search demand, from
+  the Intel findings feed, not about prospects, inquiries or outreach. It
+  also says how the feed orders them, and that the listed ones are the first
+  in that order, not a selection by priority score or by prospect. The
+  category, confidence and status note moved to its own `attributesMeaning`.
+- The J4 example rule was replaced in `LIVE_BRIEFING_RULES`: describe each
+  list only by its own meaning, never using another list's meaning.
+  Findings are never described as prospects or as coming from them, and
+  prospects, inquiries and outreach figures never as findings. The "listed
+  portion" ban stays.
+- Other commands: their data and prompts are unchanged. The rule is in the
+  briefing rules only.
+
+A deterministic check: considered, not built. The narrowest version would
+refuse a sentence that mentions findings and then attributes them to
+prospects ("findings ... from/of/among/for ... prospects"). A briefing
+summary often mentions both in one sentence correctly ("61 open findings
+and 3 new prospects"; "of the findings, five are listed; for prospects, ...").
+Any pattern broad enough to catch paraphrases of the observed error would
+refuse some of those, and a pattern narrow enough not to would catch only
+this exact wording. A refusal costs a retry and can end in no answer. This
+is left to the data and the rule.
+
+Reused notes, fixed in a follow-up on the same branch:
+- `outreach_status` reused the briefing's count note, "Counts from the
+  Outreach page when the briefing was generated", for its live counts.
+  `outreachCounts` now takes its note from the caller. The briefing keeps
+  `BRIEFING_OUTREACH_COUNTS_NOTE` unchanged. `outreach_status` gets
+  `LIVE_OUTREACH_COUNTS_NOTE`: live counts, read from the Outreach data when
+  the question was asked, the same counts the Outreach page shows now.
+- Checked for the same problem, none found:
+  - `research_status`: its reply is written in code from the Research
+    requests panel's own rows and reuses no note.
+  - `top_prospects`: its order note, review status meaning and research
+    confidence meaning are true there. The order matches `comparePriority`,
+    and a prospect missing either score sorts last.
+  - the since-briefing blocks: the figure meanings, the checked and not
+    checked notes and the sinceBriefing meaning are written for this check
+    and are true where they sit.
+- Test: the `outreach_status` data never mentions the briefing and carries
+  the live note, and the briefing's outreach note still says "when the
+  briefing was generated".
+
+Tests: 5 new in `lib/assistant/assistant.test.ts`:
+- every list block in the briefing data (found by walking the data, not from
+  a fixed list) carries a description, no two are the same, and the set
+  matches `BRIEFING_LIST_MEANINGS`
+- the findings description says what findings are, that they are not about
+  prospects, how they are ordered and what "listed" means
+- each prospect, inquiry and outreach description names its own list and
+  says it is not findings, and the top unreviewed list says it never repeats
+  a new prospect
+- the rule is in the briefing prompt and the copied example phrase is gone
+- the four other read-only commands get none of the descriptions or the rule
+
+One existing test was adjusted: the outreach block now also has `meaning`.
+
+After the follow-up: assistant tests 195 passed, 0 failed. Full suite:
+1,213 passed, 0 failed. Typecheck clean; lint clean on `lib/assistant`. Not
+checked in a browser.
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a
@@ -645,11 +750,10 @@ Typecheck clean; lint clean on `lib/assistant`. Not checked in a browser.
 
 1. Owner exercises the research requests switch, cancel-on-off with a real
    waiting run, and a research request confirmed from a conversation.
-2. Owner reviews J4 and its fixes (the briefing checked against live state,
-   lookups by id, the raw field name check) and checks them in a browser:
-   after a morning run saves a low-priority prospect, and on an evening after
-   handling an item the morning briefing listed; then merge and deploy (no
-   migration).
+2. Owner reviews J4b (each briefing list described on its own, and the live
+   outreach count note) and checks
+   a few briefing summaries in a browser for how findings are described; then
+   merge and deploy (no migration).
 3. `client_summary`, as investigated above, after the owner's go-ahead.
 4. J3: saved conversations and owner-controlled memory.
 5. Latest against earlier evidence after a research rerun, since it affects

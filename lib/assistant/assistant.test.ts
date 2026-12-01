@@ -15,7 +15,7 @@ import { scoreProspect, type FactorRatings } from '@/lib/prospects/rubric'
 
 import { ANSWER_CONVERSATION_RULES, ANSWER_LENGTHS, ANSWER_MAX_WORDS, ANSWER_SYSTEM_PROMPT, FACTS_COMMANDS, escapeRawControls, rankingPhrases, rawFieldNames, validateAnswer, writesLink } from './answer'
 import { ASSISTANT_MAX_PER_HOUR, ASSISTANT_RATE_LIMIT_KEY, COMMANDS, EXAMPLES, INSTRUCTION_MAX, TOP_PROSPECTS_MAX, UNSUPPORTED_MESSAGE } from './catalog'
-import { CONTEXT_MAX_CHARS, FINDINGS_NOTE, OUTREACH_LINK, OUTSIDE_TEXT_NOTE, laTime, localizeInstants, type AssistantSources, type InquiryRow, type InquiryStatusRead, type StoredBriefingRead } from './context'
+import { BRIEFING_LIST_MEANINGS, BRIEFING_OUTREACH_COUNTS_NOTE, LIVE_OUTREACH_COUNTS_NOTE, CONTEXT_MAX_CHARS, FINDINGS_NOTE, OUTREACH_LINK, OUTSIDE_TEXT_NOTE, laTime, localizeInstants, type AssistantSources, type InquiryRow, type InquiryStatusRead, type StoredBriefingRead } from './context'
 import { ANSWER_HISTORY_REPLY_CHARS, HISTORY_ASKED_MAX, HISTORY_MAX_TURNS, HISTORY_REPLY_MAX, historyFrom, historySchema, type HistoryTurn } from './history'
 import { INTERPRET_CONVERSATION_RULES, INTERPRET_SYSTEM_PROMPT, parseInterpretation } from './interpret'
 import { TOOL_REGISTRY, combineSwitches, decide, formatAuditEntry, readSwitches, type AuditEntry, type StoredSwitches, type Switches } from './policy'
@@ -907,10 +907,10 @@ describe('labelled data', () => {
     answered(await handleAssistantRequest(t.deps, ask('Summarize the latest briefing')))
     const outreach = (data(t.calls[1]!).briefing as { outreach: Record<string, { count: number; meaning: string }> }).outreach
     assert.deepEqual(
-      Object.fromEntries(Object.entries(outreach).filter(([key]) => key !== 'note' && key !== 'liveCheck').map(([key, value]) => [key, value.count])),
+      Object.fromEntries(Object.entries(outreach).filter(([key]) => key !== 'note' && key !== 'liveCheck' && key !== 'meaning').map(([key, value]) => [key, value.count])),
       { draftsNeedingReview: 2, approvedEmailsNotSent: 1, leadsToCall: 1, acceptedLeadsWaitingForEmail: 3, emailsSentYesterday: 4 },
     )
-    for (const [key, value] of Object.entries(outreach)) if (key !== 'note' && key !== 'liveCheck') assert.ok(value.meaning.length > 0, key)
+    for (const [key, value] of Object.entries(outreach)) if (key !== 'note' && key !== 'liveCheck' && key !== 'meaning') assert.ok(value.meaning.length > 0, key)
     assert.match(outreach.leadsToCall!.meaning, /^Accepted leads with no email address, reachable by phone\. Nothing is scheduled/)
     assert.match(outreach.draftsNeedingReview!.meaning, /drafts waiting for the owner to review/)
     assert.match(ANSWER_SYSTEM_PROMPT, /Use the names given for each number and value\. Do not rename a count, merge two counts, or add qualifiers that are not in the data, for example "scheduled", "urgent", "overdue"/)
@@ -2957,5 +2957,113 @@ describe('data key names are written as plain words, checked in code for every m
       assert.ok(reply.ok && reply.kind === 'reply', instruction)
       assert.equal(t.calls.length, 1, 'only the routing call')
     }
+  })
+})
+
+/* ---------- J4b: every briefing list has its own description ---------- */
+
+describe('summarize_briefing: each list carries its own description, so one cannot be read as another', () => {
+  const SUMMARIZE = { command: 'summarize_briefing', params: {} }
+  const sentBriefing = async () => {
+    const t = deps([SUMMARIZE, ANSWER])
+    answered(await handleAssistantRequest(t.deps, ask('What needs my attention today?')))
+    return { t, briefing: data(t.calls[1]!).briefing as Record<string, Record<string, unknown>> }
+  }
+  /** Every block in the briefing data that holds a list (or, for outreach, the figures), by path. */
+  const listBlocks = (value: unknown, path = 'briefing'): [string, Record<string, unknown>][] => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return []
+    const record = value as Record<string, unknown>
+    const here: [string, Record<string, unknown>][] = 'listed' in record || path === 'briefing.outreach' ? [[path, record]] : []
+    return [...here, ...Object.entries(record).flatMap(([key, inner]) => (key === 'listed' ? [] : listBlocks(inner, `${path}.${key}`)))]
+  }
+
+  it('every list in the briefing data carries its own code-written description, and no two are the same', async () => {
+    const { briefing } = await sentBriefing()
+    const blocks = listBlocks(briefing)
+    assert.deepEqual(blocks.map(([path]) => path).sort(), [
+      'briefing.dataSources',
+      'briefing.findings',
+      'briefing.inquiries.notificationDeliveryIssues',
+      'briefing.inquiries.recent',
+      'briefing.newProspects',
+      'briefing.outreach',
+      'briefing.researchRuns',
+      'briefing.unreviewedProspects',
+    ])
+    const meanings = blocks.map(([path, block]) => {
+      assert.equal(typeof block.meaning, 'string', path)
+      return block.meaning as string
+    })
+    assert.equal(new Set(meanings).size, meanings.length, 'no two descriptions are the same')
+    assert.deepEqual(new Set(meanings), new Set(Object.values(BRIEFING_LIST_MEANINGS)))
+    for (const meaning of meanings) assert.doesNotMatch(meaning, /—/)
+  })
+
+  it('the findings description says what findings are, that they are not about prospects, how they are ordered and what "listed" means', async () => {
+    const { briefing } = await sentBriefing()
+    const findings = briefing.findings!
+    const meaning = findings.meaning as string
+    assert.match(meaning, /^Open Intel findings list: /)
+    assert.match(meaning, /the studio's own website, its search visibility and search demand, from the Intel findings feed/)
+    assert.match(meaning, /They are not about prospects, inquiries or outreach, and no finding belongs to a prospect\./)
+    assert.match(meaning, /Ordered as the findings feed orders them/)
+    assert.match(meaning, /total is every open finding on the feed at the briefing; listed holds the first listedCount of them in that order, not a selection by priority score or by prospect\./)
+    assert.doesNotMatch(meaning, /highest priority/)
+    assert.equal(findings.attributesMeaning, FINDINGS_NOTE)
+    assert.equal(findings.total, 7)
+  })
+
+  it('each prospect and inquiry description names its own list and says it is not findings', async () => {
+    const { briefing } = await sentBriefing()
+    const inquiries = briefing.inquiries as Record<string, { meaning: string }>
+    for (const [name, meaning] of [
+      ['New prospects list', briefing.newProspects!.meaning],
+      ['Top unreviewed prospects list', briefing.unreviewedProspects!.meaning],
+      ['Recent New inquiries list', inquiries.recent!.meaning],
+      ['Inquiry notification problems list', inquiries.notificationDeliveryIssues!.meaning],
+      ['Outreach figures', briefing.outreach!.meaning],
+    ] as const) {
+      assert.ok((meaning as string).startsWith(`${name}: `), name)
+      assert.match(meaning as string, /not Intel findings/, name)
+    }
+    // The top unreviewed list never repeats a new prospect (lib/briefing/context.ts); the old wording said it could.
+    assert.match(briefing.unreviewedProspects!.meaning as string, /leaving out any prospect already in the new prospects list/)
+  })
+
+  it('the rule: describe each list only by its own description; the example phrase that was copied onto findings is gone', async () => {
+    const { t } = await sentBriefing()
+    assert.match(t.calls[1]!.system, /Describe each list only by its own meaning\. Never describe one list using another list's meaning/)
+    assert.doesNotMatch(t.calls[1]!.system, /the highest priority unreviewed prospects in the briefing/)
+  })
+
+  it('the other commands are unaffected: none of the briefing list descriptions or the list rule reach them', async () => {
+    for (const interpretation of [
+      { command: 'review_inquiries', params: {} },
+      { command: 'outreach_status', params: {} },
+      { command: 'top_prospects', params: {} },
+      { command: 'summarize_findings', params: {} },
+    ]) {
+      const t = deps([interpretation, ANSWER])
+      answered(await handleAssistantRequest(t.deps, ask('Go')))
+      for (const meaning of Object.values(BRIEFING_LIST_MEANINGS)) assert.equal(t.calls[1]!.user.includes(meaning), false, interpretation.command)
+      assert.doesNotMatch(t.calls[1]!.system, /Describe each list only by its own meaning/)
+    }
+  })
+})
+
+describe('outreach count notes say where the counts come from', () => {
+  it('outreach_status says its counts are live and never mentions the briefing; the briefing keeps its own note', async () => {
+    const live = deps([{ command: 'outreach_status', params: {} }, ANSWER])
+    answered(await handleAssistantRequest(live.deps, ask('Where does outreach stand?')))
+    const sent = data(live.calls[1]!)
+    assert.doesNotMatch(JSON.stringify(sent), /briefing/i)
+    assert.equal((sent.outreach as { counts: { note: string } }).counts.note, LIVE_OUTREACH_COUNTS_NOTE)
+    assert.match(LIVE_OUTREACH_COUNTS_NOTE, /^Live counts, read from the Outreach data when this question was asked/)
+
+    const morning = deps([{ command: 'summarize_briefing', params: {} }, ANSWER])
+    answered(await handleAssistantRequest(morning.deps, ask('Summarize the latest briefing')))
+    const outreach = (data(morning.calls[1]!).briefing as { outreach: { note: string } }).outreach
+    assert.equal(outreach.note, BRIEFING_OUTREACH_COUNTS_NOTE)
+    assert.match(outreach.note, /when the briefing was generated/)
   })
 })

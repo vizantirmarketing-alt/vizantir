@@ -199,7 +199,7 @@ Rules for the briefing and the live state:
 - Say what changed since the briefing, using each sinceBriefing section's statement and changedSinceBriefing as given. Say so plainly when a section has not changed.
 - Present an item as waiting only if it is still in the briefing's lists, which keep only records confirmed live in the state the briefing recorded. Never present a record from changedSinceBriefing or notConfirmed as waiting.
 - For a section whose checked is false, say that its live state could not be checked, and give its figures only as of the briefing time.
-- Call each list what its meaning says it is, for example "the highest priority unreviewed prospects in the briefing". Do not call a list a "portion" or the "listed portion".
+- Describe each list only by its own meaning. Never describe one list using another list's meaning: Intel findings are never described as prospects or as coming from prospects, and prospects, inquiries and outreach figures are never described as findings. Do not call a list a "portion" or the "listed portion".
 - When briefingDay.isToday is false, say plainly, as briefingDay.statement does, that the briefing is from an earlier day and that no briefing has been generated today.`
 
 export function answerSystemPrompt(length: AnswerLength, extraRules = ''): string {
