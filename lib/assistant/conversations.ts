@@ -80,12 +80,57 @@ function clip(text: string, max: number): string {
   return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max - 1).trimEnd()}…`
 }
 
-/** Links built in code are page paths; anything else is dropped rather than stored. */
-function savedLinks(links: readonly RecordLink[]): RecordLink[] {
-  return links
-    .filter((link) => link.href.startsWith('/') && !link.href.startsWith('//') && link.href.length <= SAVED_LINK_HREF_MAX)
-    .slice(0, SAVED_LINKS_MAX)
-    .map((link) => ({ label: clip(link.label, SAVED_LINK_LABEL_MAX), href: link.href }))
+/** Control characters, whitespace and backslashes: a browser drops or rewrites them, so "/\\host" or "/\t/host" can leave the site. */
+const UNSAFE_HREF = /[\u0000-\u0020\u007f\\]/
+
+/** A path on this site: starts with "/", not "//", nothing a browser rewrites, and within the stored length. */
+function isSitePath(href: unknown): href is string {
+  return typeof href === 'string' && href.startsWith('/') && !href.startsWith('//') && !UNSAFE_HREF.test(href) && href.length <= SAVED_LINK_HREF_MAX
+}
+
+/**
+ * The one link filter for saved turns, used when a turn is written and when
+ * it is read back: site paths only, bounded in count and length. Anything
+ * else (another site, a protocol-relative or javascript: link, a malformed
+ * entry) is dropped, never rendered.
+ */
+export function siteLinks(links: readonly unknown[]): RecordLink[] {
+  const kept: RecordLink[] = []
+  for (const link of links) {
+    if (kept.length >= SAVED_LINKS_MAX) break
+    if (typeof link !== 'object' || link === null) continue
+    const label = Reflect.get(link, 'label')
+    const href = Reflect.get(link, 'href')
+    if (typeof label !== 'string' || !isSitePath(href)) continue
+    const clipped = clip(label, SAVED_LINK_LABEL_MAX)
+    if (clipped.length > 0) kept.push({ label: clipped, href })
+  }
+  return kept
+}
+
+const SAVED_COMMAND = /^[a-z_]{1,64}$/
+
+/** Reply kinds whose links are kept; a choice or confirmation never carries one. */
+function keepsLinks(kind: ReplyKind): boolean {
+  return kind === 'answer' || kind === 'reply' || kind === 'queued'
+}
+
+/**
+ * A stored turn as it may be shown or used: the same limits as a written
+ * turn, whatever the stored row holds. Used by the store when it reads rows
+ * and again here on every read, so no store can hand back more.
+ */
+export function boundedTurn(turn: Omit<SavedTurn, 'links'> & { links: readonly unknown[] }): SavedTurn {
+  return {
+    position: turn.position,
+    createdAt: turn.createdAt,
+    instruction: clip(turn.instruction, HISTORY_ASKED_MAX),
+    command: turn.command !== null && SAVED_COMMAND.test(turn.command) ? turn.command : null,
+    understoodAs: turn.understoodAs === null ? null : clip(turn.understoodAs, HISTORY_UNDERSTOOD_MAX),
+    replyKind: turn.replyKind,
+    replyText: clip(turn.replyText, HISTORY_REPLY_MAX),
+    links: keepsLinks(turn.replyKind) ? siteLinks(turn.links) : [],
+  }
 }
 
 /**
@@ -98,7 +143,7 @@ export function turnRecord(asked: string, reply: AssistantReply): TurnRecord {
   const understoodAs = reply.understoodAs === null ? null : clip(reply.understoodAs, HISTORY_UNDERSTOOD_MAX)
   if (!reply.ok) return { instruction, command: null, understoodAs, replyKind: 'error', replyText: clip(reply.error, HISTORY_REPLY_MAX), links: [] }
   const text = reply.kind === 'answer' ? reply.answer : reply.message
-  const links = reply.kind === 'answer' || reply.kind === 'reply' || reply.kind === 'queued' ? savedLinks(reply.links) : []
+  const links = reply.kind === 'answer' || reply.kind === 'reply' || reply.kind === 'queued' ? siteLinks(reply.links) : []
   return { instruction, command: reply.command, understoodAs, replyKind: reply.kind, replyText: clip(text, HISTORY_REPLY_MAX), links }
 }
 
@@ -193,7 +238,7 @@ export async function listConversations(deps: ConversationsDeps): Promise<Conver
   if (!listed.ok) return { ok: false, missing: listed.missing, message: listed.missing ? STORE_MISSING_NOTICE : LIST_UNAVAILABLE }
   return {
     ok: true,
-    conversations: listed.value.map((row) => ({ ...row, updatedLabel: laLabel(row.updatedAt) })),
+    conversations: listed.value.map((row) => ({ ...row, title: conversationTitle(row.title), updatedLabel: laLabel(row.updatedAt) })),
     keepFor: keepFor.ok ? keepFor.value : KEEP_FOR_DEFAULT,
     keepForReadable: keepFor.ok,
     removed: expired.ok ? expired.value : 0,
@@ -210,7 +255,7 @@ export async function openConversation(deps: ConversationsDeps, rawId: unknown):
   const read = await deps.store.turns(user.id, id.data, OPEN_TURNS_MAX)
   if (!read.ok) return { ok: false, error: read.missing ? STORE_MISSING_NOTICE : LIST_UNAVAILABLE }
   if (read.value === null) return { ok: false, error: CONVERSATION_NOT_FOUND }
-  return { ok: true, id: id.data, title: read.value.title, turns: read.value.turns }
+  return { ok: true, id: id.data, title: conversationTitle(read.value.title), turns: read.value.turns.map(boundedTurn) }
 }
 
 export type DeleteResult = { ok: true; message: string } | { ok: false; error: string }
@@ -294,7 +339,7 @@ export async function askInConversation(
       return { reply: { ok: false, error: CONVERSATION_NOT_FOUND, understoodAs: null }, saved: { state: 'not_saved', conversationId: null, notice: null } }
     }
     if (read.ok && read.value !== null) {
-      forward = withHistory(request, historyFromSaved(read.value.turns))
+      forward = withHistory(request, historyFromSaved(read.value.turns.map(boundedTurn)))
     } else {
       // Unreadable: the page-sent history stands (validated by the assistant as before), and the owner is told.
       storeMissing = !read.ok && read.missing

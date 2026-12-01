@@ -15,7 +15,7 @@ import 'server-only'
 
 import { z } from 'zod'
 
-import { KEEP_FOR_DEFAULT, REPLY_KINDS, type ConversationStore, type KeepFor, type SavedTurn, type StoreFailure } from '@/lib/assistant/conversations'
+import { boundedTurn, KEEP_FOR_DEFAULT, REPLY_KINDS, type ConversationStore, type KeepFor, type SavedTurn, type StoreFailure } from '@/lib/assistant/conversations'
 import { createSupabaseServiceRole } from '@/lib/supabase/service'
 
 /**
@@ -29,7 +29,6 @@ function failure(error: { code?: string } | null | undefined): StoreFailure {
   return { ok: false, missing: error?.code !== undefined && MISSING_CODES.has(error.code) }
 }
 
-const linkSchema = z.object({ label: z.string(), href: z.string() })
 const messageSchema = z.object({
   position: z.number().int(),
   instruction: z.string(),
@@ -37,7 +36,8 @@ const messageSchema = z.object({
   understood_as: z.string().nullable(),
   reply_kind: z.enum(REPLY_KINDS),
   reply_text: z.string(),
-  links: z.array(linkSchema),
+  // Each entry is checked by boundedTurn: a bad link is dropped, not a reason to lose the turn.
+  links: z.array(z.unknown()),
   created_at: z.string(),
 })
 const summarySchema = z.object({ id: z.string(), title: z.string(), updated_at: z.string() })
@@ -78,16 +78,18 @@ export function createConversationStore(): ConversationStore {
         const rows = z.array(messageSchema).safeParse(data ?? [])
         if (!rows.success) return failure(null)
         const turns: SavedTurn[] = rows.data
-          .map((row) => ({
-            position: row.position,
-            instruction: row.instruction,
-            command: row.command,
-            understoodAs: row.understood_as,
-            replyKind: row.reply_kind,
-            replyText: row.reply_text,
-            links: row.links,
-            createdAt: row.created_at,
-          }))
+          .map((row) =>
+            boundedTurn({
+              position: row.position,
+              instruction: row.instruction,
+              command: row.command,
+              understoodAs: row.understood_as,
+              replyKind: row.reply_kind,
+              replyText: row.reply_text,
+              links: row.links,
+              createdAt: row.created_at,
+            }),
+          )
           .reverse()
         return { ok: true, value: { title: typeof title === 'string' ? title : 'Conversation', turns } }
       } catch {

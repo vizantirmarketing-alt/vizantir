@@ -17,7 +17,7 @@ import { scoreProspect, type FactorRatings } from '@/lib/prospects/rubric'
 import { ANSWER_CONVERSATION_RULES, ANSWER_LENGTHS, ANSWER_MAX_WORDS, ANSWER_SYSTEM_PROMPT, FACTS_COMMANDS, escapeRawControls, rankingPhrases, rawFieldNames, validateAnswer, writesLink } from './answer'
 import { ASSISTANT_MAX_PER_HOUR, ASSISTANT_RATE_LIMIT_KEY, COMMANDS, EXAMPLES, INSTRUCTION_MAX, TOP_PROSPECTS_MAX, UNSUPPORTED_MESSAGE, WORKING_NOTE } from './catalog'
 import { BRIEFING_LIST_MEANINGS, BRIEFING_OUTREACH_COUNTS_NOTE, LIVE_OUTREACH_COUNTS_NOTE, CONTEXT_MAX_CHARS, FINDINGS_NOTE, OUTREACH_LINK, OUTSIDE_TEXT_NOTE, laTime, localizeInstants, type AssistantSources, type InquiryRow, type InquiryStatusRead, type StoredBriefingRead } from './context'
-import { ANSWER_HISTORY_REPLY_CHARS, HISTORY_ASKED_MAX, HISTORY_MAX_TURNS, HISTORY_REPLY_MAX, historyFrom, historySchema, type HistoryTurn } from './history'
+import { ANSWER_HISTORY_REPLY_CHARS, HISTORY_ASKED_MAX, HISTORY_MAX_TURNS, HISTORY_REPLY_MAX, HISTORY_UNDERSTOOD_MAX, historyFrom, historySchema, type HistoryTurn } from './history'
 import { INTERPRET_CONVERSATION_RULES, INTERPRET_SYSTEM_PROMPT, parseInterpretation } from './interpret'
 import { TOOL_REGISTRY, combineSwitches, decide, formatAuditEntry, readSwitches, type AuditEntry, type StoredSwitches, type Switches } from './policy'
 import { ACTIONS_OFF_NOTE as ACTIONS_SWITCH_OFF_NOTE, CHANGE_FAILED, CHANGE_INVALID, activityLines, changeMessage, changeSwitch, controlsView, type AuditRow, type ControlsStore, type StoredSettings } from './controls'
@@ -30,7 +30,10 @@ import { currentTime, currentTimeLine, partOfDay, wrongGreeting } from './clock'
 import { searchTerm, type ProspectCandidate } from './resolve'
 import {
   ACTIONS_OFF,
-  ANSWER_REFUSED,
+  ANSWER_REFUSED_BECAUSE,
+  answerRefused,
+  messageFor,
+  type AnswerRefusal,
   FAILURE_REASONS,
   ASSISTANT_OFF,
   CLIENTS_UNAVAILABLE,
@@ -110,6 +113,7 @@ import {
   deleteConversation,
   listConversations,
   openConversation,
+  siteLinks,
   type ConversationStore,
   type KeepFor,
   type TurnRecord,
@@ -791,7 +795,7 @@ describe('outside website text is data, never an instruction', () => {
     const t = deps([{ command: 'explain_score', params: { prospect: 'Halcyon Dental' } }, linked, linked])
     assert.deepEqual(await handleAssistantRequest(t.deps, ask('Explain Halcyon Dental')), {
       ok: false,
-      error: ANSWER_REFUSED,
+      error: answerRefused('answer_invalid_url'),
       understoodAs: 'Explain a prospect score: Halcyon Dental',
     })
   })
@@ -803,7 +807,7 @@ describe('the answer', () => {
     const t = deps([{ command: 'explain_score', params: { prospect: 'Halcyon Dental' } }, extra, extra])
     // An extra key in the reply fails the schema, on the retry too.
     const reply = await handleAssistantRequest(t.deps, ask('Explain Halcyon Dental'))
-    assert.ok(!reply.ok && reply.error === ANSWER_REFUSED)
+    assert.ok(!reply.ok && reply.error === answerRefused('answer_invalid_shape'))
     assert.match(ANSWER_SYSTEM_PROMPT, /Do not write any link/)
   })
 
@@ -812,7 +816,7 @@ describe('the answer', () => {
     assert.equal(answered(await handleAssistantRequest(dashed.deps, ask('Inquiries?'))).answer, 'Two open inquiries, follow up with Fictional Firm.')
     const tooLong = { answer: Array.from({ length: ANSWER_MAX_WORDS + 1 }, () => 'word').join(' ') }
     const long = deps([{ command: 'review_inquiries', params: {} }, tooLong, tooLong])
-    assert.deepEqual(await handleAssistantRequest(long.deps, ask('Inquiries?')), { ok: false, error: ANSWER_REFUSED, understoodAs: 'Review inbound inquiries' })
+    assert.deepEqual(await handleAssistantRequest(long.deps, ask('Inquiries?')), { ok: false, error: answerRefused('answer_too_long'), understoodAs: 'Review inbound inquiries' })
   })
 
   it('a model failure at either step, or a loader failure, shows a plain error and no answer', async () => {
@@ -959,7 +963,7 @@ describe('one retry when an answer breaks a format rule', () => {
 
   it('a second failure is still a failure, with nothing shown and no third call', async () => {
     const t = deps([{ command: 'summarize_findings', params: {} }, 'not json', '```json\n{"answer": 1}\n```', ANSWER])
-    assert.deepEqual(await handleAssistantRequest(t.deps, ask('Findings?')), { ok: false, error: ANSWER_REFUSED, understoodAs: 'Summarize open findings' })
+    assert.deepEqual(await handleAssistantRequest(t.deps, ask('Findings?')), { ok: false, error: answerRefused('answer_invalid_shape'), understoodAs: 'Summarize open findings' })
     assert.equal(t.calls.length, 3)
   })
 })
@@ -1021,10 +1025,10 @@ describe('failure logging', () => {
       const reply = await handleAssistantRequest(t.deps, ask(c.instruction ?? SECRET_INSTRUCTION))
       if (reply.ok) continue
       assert.equal(/[a-z]+_[a-z]+/.test(reply.error), false, reply.error)
-      if (c.reason.startsWith('answer_')) assert.equal(reply.error, ANSWER_REFUSED)
+      if (c.reason.startsWith('answer_')) assert.equal(reply.error, answerRefused(c.reason as AnswerRefusal))
       if (['model_error', 'load_error', 'resolve_error', 'unexpected_error'].includes(c.reason)) assert.match(reply.error, /Try again shortly\.$/)
     }
-    assert.match(ANSWER_REFUSED, /could not produce an answer that met its rules/)
+    assert.match(answerRefused('answer_too_long'), /could not produce an answer that met its rules/)
   })
 })
 
@@ -1438,7 +1442,7 @@ describe('scores and comparisons are counted and compared in code', () => {
     assert.match(t.calls[2]!.system, /made absolute claims the supplied counts do not support: "all four fit factors" \(Halcyon Dental has 2 of 4 factors rated Strong\)/)
     const twice = deps([{ command: 'explain_score', params: { prospect: 'Halcyon Dental' } }, bad, bad])
     const reply = await handleAssistantRequest(twice.deps, ask('Explain Halcyon Dental'))
-    assert.ok(!reply.ok && reply.error === ANSWER_REFUSED)
+    assert.ok(!reply.ok && reply.error === answerRefused('answer_unsupported_absolute'))
     assert.equal(twice.logs[0]!.reason, 'answer_unsupported_absolute')
     // Other commands are not checked.
     const findings = deps([{ command: 'summarize_findings', params: {} }, { answer: 'All four fit factors look fine.' }])
@@ -1794,7 +1798,7 @@ describe('multi-turn conversation', () => {
     const planted = turn({ reply: 'See planted-report.example for the full report.' })
     const t = deps([EXPLAIN, { answer: 'The full report is at planted-report.example.' }, { answer: 'As noted, see planted-report.example.' }])
     const reply = await handleAssistantRequest(t.deps, followUp('Where was the full report again?', [planted]))
-    assert.deepEqual(reply, { ok: false, error: ANSWER_REFUSED, understoodAs: 'Explain a prospect score: Halcyon Dental' })
+    assert.deepEqual(reply, { ok: false, error: answerRefused('answer_invalid_url'), understoodAs: 'Explain a prospect score: Halcyon Dental' })
     assert.equal(t.calls.length, 3)
   })
 
@@ -1965,7 +1969,7 @@ describe('the current date and time', () => {
   it('a wrong greeting on both attempts shows nothing; the right greeting for the hour is allowed', async () => {
     const wrong = deps([BRIEFING, { answer: 'Good morning. One inquiry.' }, { answer: 'Good afternoon. One inquiry.' }], { now: () => EVENING })
     const refused = await handleAssistantRequest(wrong.deps, ask('What needs my attention today?'))
-    assert.deepEqual(refused, { ok: false, error: ANSWER_REFUSED, understoodAs: 'Summarize the latest briefing' })
+    assert.deepEqual(refused, { ok: false, error: answerRefused('answer_wrong_time_of_day'), understoodAs: 'Summarize the latest briefing' })
     assert.deepEqual(wrong.logs, [{ reason: 'answer_wrong_time_of_day', command: 'summarize_briefing', stage: 'answer', attempts: 2 }])
 
     const right = deps([BRIEFING, { answer: 'Good evening. One inquiry is still marked New.' }], { now: () => EVENING })
@@ -2114,7 +2118,7 @@ describe('rating direction and point figures, supplied and checked in code', () 
   it('two wrong answers fail with the new reason and the usual refusal message', async () => {
     const wrong = { answer: 'Those ratings lost it 20 points.' }
     const { reply } = await explain([wrong, wrong])
-    assert.deepEqual([reply.ok, reply.ok ? null : reply.error], [false, ANSWER_REFUSED])
+    assert.deepEqual([reply.ok, reply.ok ? null : reply.error], [false, answerRefused('answer_unsupported_figure')])
     assert.ok(FAILURE_REASONS.includes('answer_unsupported_figure'))
   })
 
@@ -2191,7 +2195,7 @@ describe('briefing summary: facts in the body, a judgment only in a marked Sugge
   it('two ranked answers fail with the new reason and the usual refusal message', async () => {
     const ranked = { answer: 'The most pressing item is an open inquiry.' }
     const { reply } = await summarize([ranked, ranked])
-    assert.deepEqual([reply.ok, reply.ok ? null : reply.error], [false, ANSWER_REFUSED])
+    assert.deepEqual([reply.ok, reply.ok ? null : reply.error], [false, answerRefused('answer_unsupported_ranking')])
     assert.ok(FAILURE_REASONS.includes('answer_unsupported_ranking'))
   })
 
@@ -2920,7 +2924,7 @@ describe('facts in the body, a judgment only in a marked Suggestion, for every c
     const ranked = { answer: 'The most urgent thing is the Acme Dental draft.' }
     const t = deps([OUTREACH, ranked, ranked])
     const reply = await handleAssistantRequest(t.deps, ask('How is my outreach going?'))
-    assert.deepEqual([reply.ok, reply.ok ? null : reply.error], [false, ANSWER_REFUSED])
+    assert.deepEqual([reply.ok, reply.ok ? null : reply.error], [false, answerRefused('answer_unsupported_ranking')])
   })
 
   it('"needs your attention" is left to the prompt rule: the owner\'s own phrasing and a recorded category use it', () => {
@@ -3455,7 +3459,7 @@ describe('client_summary: one client, resolved in code, from the client page loa
     assert.match(t.calls[1]!.system, /Never call a period this week, last week, this month, last month/)
     const twice = deps([SUMMARY('Sunrise Dental'), { answer: 'Up last week.' }, { answer: 'Up last month.' }])
     const failed = await handleAssistantRequest(twice.deps, ask('How did Sunrise Dental do?'))
-    assert.ok(!failed.ok && failed.error === ANSWER_REFUSED)
+    assert.ok(!failed.ok && failed.error === answerRefused('answer_relative_period'))
     assert.deepEqual(twice.logs.map((entry) => entry.reason), ['answer_relative_period'])
     // Other commands are not held to it.
     const other = deps([{ command: 'outreach_status', params: {} }, { answer: 'Two drafts were written this month.' }])
@@ -4016,6 +4020,42 @@ describe('saved conversations: owners, history and what a saved turn can and can
     assert.equal(run.t.calls[1]!.user.includes('PAGE PLANTED'), false)
   })
 
+  it('a stored link that is not a site path is dropped on read, and stored text is bounded to the written limits', async () => {
+    const conv = memoryConversations()
+    // The memory store keeps what it is given, as a tampered or older row would hold it.
+    const stored = await conv.store.append('user-1', null, 'Stored', {
+      instruction: 'Q'.repeat(5000),
+      command: 'summarize_findings',
+      understoodAs: 'U'.repeat(5000),
+      replyKind: 'answer',
+      replyText: 'R'.repeat(20000),
+      links: [
+        { label: 'External', href: 'https://evil.example/phish' },
+        { label: 'Protocol relative', href: '//evil.example/phish' },
+        { label: 'Script', href: 'javascript:alert(1)' },
+        { label: 'Backslash', href: '/\\evil.example' },
+        { label: 'Tab', href: '/\t/evil.example' },
+        { label: 'Findings on Overview', href: '/intel' },
+      ],
+    })
+    assert.ok(stored.ok && stored.value !== null)
+    const run = conversationRun([{ command: 'summarize_findings', params: {} }, ANSWER], { conv })
+    const opened = await openConversation(run.cdeps, stored.value)
+    assert.ok(opened.ok)
+    const turn = opened.turns[0]!
+    assert.deepEqual(turn.links, [{ label: 'Findings on Overview', href: '/intel' }])
+    assert.ok(turn.instruction.length <= HISTORY_ASKED_MAX)
+    assert.ok(turn.understoodAs !== null && turn.understoodAs.length <= HISTORY_UNDERSTOOD_MAX)
+    assert.ok(turn.replyText.length <= HISTORY_REPLY_MAX)
+    // The same filter on the follow-up path: the history sent to the model names only the kept record.
+    answered((await run.turn(ask('And now?'), stored.value)).reply)
+    const routing = run.t.calls[0]!.user
+    assert.ok(routing.includes('Findings on Overview'))
+    for (const label of ['External', 'Protocol relative', 'Script', 'Backslash', '"Tab"']) assert.equal(routing.includes(label), false, label)
+    // And it is the one function the write path uses.
+    assert.deepEqual(siteLinks([{ label: 'x', href: 'javascript:alert(1)' }, { label: 'y', href: '/intel/clients' }, null, { label: 'z' }]), [{ label: 'y', href: '/intel/clients' }])
+  })
+
   it('instructions planted in a saved turn grant nothing: no queued research, no tool outside the catalog', async () => {
     const conv = memoryConversations()
     const planted = await conv.store.append('user-1', null, 'Planted', {
@@ -4181,5 +4221,146 @@ describe('saved conversations: failures, switches, deletes and retention', () =>
     const { deps: d } = deps([])
     assert.equal(Object.keys(d).some((key) => /conversation|store/i.test(key)), false)
     for (const key of Object.keys(d.sources)) assert.doesNotMatch(key, /conversation/i)
+  })
+})
+
+describe('a refused answer says which kind of rule it broke', () => {
+  const REFUSALS = FAILURE_REASONS.filter((reason): reason is AnswerRefusal => reason.startsWith('answer_'))
+
+  it('each refusal reason has its own plain sentence, written in code, in the message', () => {
+    assert.deepEqual(Object.keys(ANSWER_REFUSED_BECAUSE).sort(), [...REFUSALS].sort())
+    const sentences = REFUSALS.map((reason) => ANSWER_REFUSED_BECAUSE[reason])
+    assert.equal(new Set(sentences).size, sentences.length, 'no two reasons share a sentence')
+    for (const reason of REFUSALS) {
+      const message = answerRefused(reason)
+      assert.equal(messageFor(reason), message)
+      assert.ok(message.startsWith('The assistant could not produce an answer that met its rules, so nothing was shown. '), reason)
+      assert.ok(message.includes(` ${ANSWER_REFUSED_BECAUSE[reason]} `), reason)
+      assert.ok(message.endsWith('Try asking a narrower question, or ask again.'), reason)
+      assert.doesNotMatch(message, /[—–]/, reason)
+      assert.doesNotMatch(message, /answer_|_/, `${reason}: no internal code`)
+    }
+  })
+
+  it('the message never carries the model text, the offending phrase or any data', async () => {
+    const planted = 'PLANTEDMODELTEXT'
+    const cases: { reason: AnswerRefusal; reply: object | string; command: object; instruction: string }[] = [
+      { reason: 'answer_invalid_url', reply: { answer: `${planted} see https://planted.example/${planted}` }, command: { command: 'summarize_findings', params: {} }, instruction: 'Findings?' },
+      { reason: 'answer_unsupported_ranking', reply: { answer: `${planted}: the most urgent finding is the first.` }, command: { command: 'summarize_findings', params: {} }, instruction: 'Findings?' },
+      { reason: 'answer_raw_field_name', reply: { answer: `${planted}: priorityScore is 69.` }, command: { command: 'explain_score', params: { prospect: 'Halcyon Dental' } }, instruction: 'Explain Halcyon' },
+      { reason: 'answer_unsupported_figure', reply: { answer: `${planted}: the Weak rating cost it 99 points.` }, command: { command: 'explain_score', params: { prospect: 'Halcyon Dental' } }, instruction: 'Explain Halcyon' },
+      { reason: 'answer_invalid_shape', reply: `${planted} not JSON`, command: { command: 'summarize_findings', params: {} }, instruction: 'Findings?' },
+    ]
+    for (const c of cases) {
+      const t = deps([c.command, c.reply, c.reply])
+      const reply = await handleAssistantRequest(t.deps, ask(c.instruction))
+      assert.ok(!reply.ok, c.reason)
+      assert.equal(reply.error, answerRefused(c.reason), c.reason)
+      assert.equal(t.logs[0]!.reason, c.reason)
+      for (const leaked of [planted, 'planted.example', 'most urgent', 'priorityScore', '99', 'Halcyon']) assert.equal(reply.error.includes(leaked), false, `${c.reason}: ${leaked}`)
+    }
+  })
+})
+
+describe('compare_prospects: ordinary comparison wording passes every check', () => {
+  // Two commercial real estate prospects that differ, as in the case seen on localhost.
+  const HATRAK: FactorRatings = {
+    market_industry_match: 'strong',
+    business_complexity: 'strong',
+    custom_web_relevance: 'weak',
+    growth_signals: 'none',
+    navigation_conversion_friction: 'strong',
+    performance_technical_issues: 'weak',
+    content_information_architecture: 'strong',
+    integration_cms_opportunity: 'none',
+  }
+  const SUMMIT: FactorRatings = {
+    market_industry_match: 'strong',
+    business_complexity: 'weak',
+    custom_web_relevance: 'weak',
+    growth_signals: 'unknown',
+    navigation_conversion_friction: 'weak',
+    performance_technical_issues: 'strong',
+    content_information_architecture: 'weak',
+    integration_cms_opportunity: 'none',
+  }
+  const cre = (id: string, name: string, domain: string, ratings: FactorRatings) => {
+    const scores = scoreProspect(ratings)
+    return { ...prospect(id, name, domain), industry: 'Commercial real estate', factorRatings: ratings, fitScore: scores.fit.score, opportunityScore: scores.opportunity.score }
+  }
+  const sources: Partial<AssistantSources> = {
+    async prospectDetail(id) {
+      if (id === HALCYON) return { ok: true, prospect: cre(HALCYON, 'Hatrak Commercial', 'hatrak.example', HATRAK), evidence: [] }
+      if (id === BLOOM_LAW) return { ok: true, prospect: cre(BLOOM_LAW, 'Summit Commercial Properties', 'summitcp.example', SUMMIT), evidence: [] }
+      return { ok: false, reason: 'not_found' }
+    },
+  }
+  const COMPARE = { command: 'compare_prospects', params: { prospects: ['Halcyon Dental', 'Desert Bloom Law'] } }
+
+  /** Every sentence is true of the data above: Hatrak leads on fit (73 to 58), opportunity (70 to 58) and priority (72 to 58). */
+  const CORRECT = [
+    'Hatrak Commercial leads on fit (73 to 58), opportunity (70 to 58) and priority (72 to 58).',
+    'Hatrak Commercial leads on all three scores: fit, opportunity and priority.',
+    'Hatrak Commercial leads on all three dimensions.',
+    'The two are tied on market and industry match, where both earned 30 of 30 points.',
+    "Summit Commercial Properties' Weak rating on business complexity cost it 15 of its 30 points.",
+    'Summit Commercial Properties lost half of the 20 points for content or information architecture.',
+    "Summit Commercial Properties' Weak rating on navigation cost it half of the 35 points available.",
+    'Summit Commercial Properties left 10 of 20 points not earned on content or information architecture.',
+    'Summit Commercial Properties left 10 of its 20 points unearned on content or information architecture.',
+    'Summit Commercial Properties had 17.5 of 35 points not earned on navigation and conversion friction.',
+    "Summit Commercial Properties' Weak rating on navigation cost it 17.5 of its 35 possible points.",
+    'Summit Commercial Properties earned more opportunity points on measured performance (30 of 30 against 15 of 30), meaning its site measured worse.',
+    'Hatrak Commercial leads on three of the four opportunity factors.',
+    'They are tied on every fit factor except business complexity, where Hatrak Commercial leads.',
+    'Hatrak Commercial does not lead on every factor: Summit Commercial Properties leads on measured performance.',
+    'Neither prospect leads on all factors.',
+    'Neither prospect was rated Strong on all four fit factors.',
+    'Hatrak Commercial does not lead on all four opportunity factors.',
+    'Both prospects are commercial real estate firms in Las Vegas, and none of the evidence mentions online leasing.',
+    'Overall, Hatrak Commercial leads on fit, opportunity and priority, as the comparison gives it.',
+    'Hatrak Commercial has the higher priority score, 72 against 58, and the higher fit score.',
+  ]
+
+  for (const sentence of CORRECT) {
+    it(`passes: ${sentence}`, async () => {
+      const t = deps([COMPARE, { answer: sentence }], {}, sources)
+      const reply = answered(await handleAssistantRequest(t.deps, ask('Compare Hatrak with the second one on that list')))
+      assert.equal(reply.answer, sentence)
+      assert.equal(t.calls.length, 2, 'no retry was needed')
+    })
+  }
+
+  /** What each check exists to catch is still refused, on both attempts. */
+  const CAUGHT: [string, AnswerRefusal][] = [
+    ['Hatrak Commercial leads on every factor.', 'answer_unsupported_absolute'],
+    ['Hatrak Commercial leads on all four fit factors.', 'answer_unsupported_absolute'],
+    ['Hatrak Commercial is ahead across the board.', 'answer_unsupported_absolute'],
+    ['Both prospects earned Strong on all four fit factors.', 'answer_unsupported_absolute'],
+    ['The Weak rating cost Summit Commercial Properties 22 points.', 'answer_unsupported_figure'],
+    ['Weak and Unknown ratings together cost Summit Commercial Properties 33 points.', 'answer_unsupported_figure'],
+    ["Summit Commercial Properties' Weak rating on navigation cost it 12 of 35 points.", 'answer_unsupported_figure'],
+    ["Summit Commercial Properties' Weak rating on navigation cost it 17.5 of 40 points.", 'answer_unsupported_figure'],
+    ['Summit Commercial Properties lost half of the 40 points for navigation.', 'answer_unsupported_figure'],
+    ['Summit Commercial Properties left 11 of 20 points not earned on content.', 'answer_unsupported_figure'],
+    ['Hatrak Commercial has the worst possible performance rating.', 'answer_unsupported_figure'],
+    ['Hatrak Commercial has a fitScore of 73.', 'answer_raw_field_name'],
+    ['Its pointsNotEarned total is 30.', 'answer_raw_field_name'],
+  ]
+
+  for (const [sentence, reason] of CAUGHT) {
+    it(`still refused (${reason}): ${sentence}`, async () => {
+      const t = deps([COMPARE, { answer: sentence }, { answer: sentence }], {}, sources)
+      const reply = await handleAssistantRequest(t.deps, ask('Compare Hatrak with the second one on that list'))
+      assert.deepEqual(reply, { ok: false, error: answerRefused(reason), understoodAs: reply.understoodAs })
+      assert.equal(t.logs[0]!.reason, reason)
+    })
+  }
+
+  it('plain English words that are also words in the comparison data are never data keys', () => {
+    // The data's keys include leads, overall, fit, score, values and factors; only identifier-shaped keys are checked.
+    const context = JSON.stringify({ comparison: { overall: 'x', leads: 'x', scores: [{ score: 'fit', values: {}, leads: 'Tied' }] }, recordedScores: { fitScore: 1, priorityScore: 1 } })
+    assert.deepEqual(rawFieldNames('Overall, Hatrak leads on fit; its fit score and priority score lead, and Leads Overall Fit Priority are plain words.', context), [])
+    assert.deepEqual(rawFieldNames('Its fitScore and priority_score are shown.', context), ['fitScore', 'priority_score'])
   })
 })

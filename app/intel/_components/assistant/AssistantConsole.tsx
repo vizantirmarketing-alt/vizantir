@@ -1,7 +1,8 @@
 'use client'
 
-import { useEffect, useRef, useState, useTransition } from 'react'
+import { useEffect, useId, useRef, useState, useTransition, type ReactNode, type RefObject } from 'react'
 import Link from 'next/link'
+import { ChevronRight } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Panel } from '@/app/intel/_components/ui/Panel'
@@ -14,6 +15,7 @@ import { PICKUP_NOTE, type ResearchRequestsResult } from '@/lib/assistant/resear
 import type { ProspectCandidate } from '@/lib/assistant/resolve'
 import type { AssistantReply, PendingCommand } from '@/lib/assistant/run'
 import { KEEP_FOR_OPTIONS, keepForLabel, type ConversationsView, type KeepFor, type SavedTurn } from '@/lib/assistant/conversations'
+import { conversationCountLabel, conversationHeader, isSelectedConversation, listedConversations, railTime, showsCapabilities } from '@/lib/intel/assistant-view'
 
 import {
   askAssistant,
@@ -190,131 +192,245 @@ function EntryView({
   )
 }
 
+/** Rows and rail controls: the same focus ring as every Intel action. */
+const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cobalt-focus'
+
 /**
- * Saved conversations: open one to read and continue it, start a new one, or
- * delete one or all, each delete behind a second click. The keep-for setting
- * sits here too. Every action is the page's own server action behind
- * requireIntelUser; the assistant cannot reach any of them.
+ * The Conversations rail. From lg it is a right-hand column, sticky under the
+ * page heading, with the list scrolling on its own. Below lg it is one
+ * section at the top of the page, closed by default, labelled with the count.
+ * Every action is the page's own server action behind requireIntelUser; the
+ * assistant cannot reach any of them.
  */
-function Conversations({
+function ConversationRail({
   view,
   openId,
-  pending,
+  openingId,
+  openError,
+  busy,
+  expanded,
+  onToggle,
   onOpen,
   onNew,
-  onDeleteOpen,
   onDeleteAll,
   onKeepFor,
   message,
 }: {
   view: ConversationsView
   openId: string | null
-  pending: boolean
+  openingId: string | null
+  openError: { id: string; text: string } | null
+  busy: boolean
+  expanded: boolean
+  onToggle: () => void
   onOpen: (id: string) => void
   onNew: () => void
-  onDeleteOpen: () => void
   onDeleteAll: () => void
   onKeepFor: (days: KeepFor) => void
   message: { text: string; error: boolean } | null
 }) {
-  const [confirming, setConfirming] = useState<'one' | 'all' | null>(null)
+  const [confirmingAll, setConfirmingAll] = useState(false)
+  const contentId = useId()
+  const rows = listedConversations(view)
+  const now = new Date()
   return (
-    <Panel title="Conversations">
-      <div className="flex min-w-0 flex-col gap-3">
+    <aside
+      aria-label="Conversations"
+      className="min-w-0 rounded-xl border border-black/8 bg-white lg:sticky lg:top-8 lg:col-start-2 lg:row-start-1 lg:flex lg:max-h-[calc(100svh-4rem)] lg:flex-col lg:self-start"
+    >
+      {/* Below lg: the section's own toggle. From lg the rail is always open and this is a plain heading. */}
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={contentId}
+        onClick={onToggle}
+        className={`flex w-full min-w-0 items-baseline gap-x-3 rounded-xl px-4 py-3 text-left md:px-5 md:py-4 lg:hidden ${focusRing}`}
+      >
+        <span className="inline-flex items-center gap-1.5 intel-eyebrow text-meta">
+          <ChevronRight className={`size-4 shrink-0 transition-transform motion-reduce:transition-none ${expanded ? 'rotate-90' : ''}`} aria-hidden />
+          Conversations
+        </span>
+        <span className="min-w-0 intel-secondary text-meta">{conversationCountLabel(view)}</span>
+      </button>
+      <h2 className="hidden shrink-0 px-5 pt-4 intel-eyebrow text-meta lg:block">Conversations</h2>
+
+      <div id={contentId} className={`min-h-0 flex-col gap-3 px-4 pb-4 md:px-5 lg:flex lg:pt-3 ${expanded ? 'flex' : 'hidden'}`}>
+        <Button type="button" size="sm" disabled={busy} onClick={onNew} className={`w-full shrink-0 ${primaryButtonClassName}`}>
+          New conversation
+        </Button>
+
         {!view.ok ? (
           <p className="intel-body text-body">{view.message}</p>
+        ) : rows.length === 0 ? (
+          <p className="intel-secondary text-meta">No saved conversations yet. A conversation is saved from its first answered instruction.</p>
         ) : (
-          <>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <TextAction disabled={pending} onClick={onNew}>
-                New conversation
-              </TextAction>
-              {openId === null ? null : confirming === 'one' ? (
-                <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="intel-body text-body">Delete this conversation? This cannot be undone.</span>
-                  <TextAction
-                    disabled={pending}
+          // The list scrolls on its own inside the sticky rail; -mx keeps each row's hit area the rail's full width.
+          <ul className="-mx-4 min-h-0 overflow-y-auto overscroll-contain border-y border-black/8 md:-mx-5">
+            {rows.map((conversation) => {
+              const selected = isSelectedConversation(conversation.id, openId)
+              const opening = openingId === conversation.id
+              const failed = openError !== null && openError.id === conversation.id
+              return (
+                <li key={conversation.id} className="border-b border-black/8 last:border-b-0">
+                  <button
+                    type="button"
+                    // Not disabled while busy, so keyboard focus stays on the row; a click then does nothing.
+                    aria-disabled={busy || undefined}
+                    aria-current={selected ? 'true' : undefined}
+                    aria-busy={opening || undefined}
+                    title={`Last updated ${conversation.updatedLabel}`}
                     onClick={() => {
-                      setConfirming(null)
-                      onDeleteOpen()
+                      if (!busy) onOpen(conversation.id)
                     }}
+                    className={`flex w-full min-w-0 flex-col gap-0.5 border-l-[3px] py-2.5 text-left transition-colors motion-reduce:transition-none pl-[13px] pr-4 md:pl-[17px] md:pr-5 ${focusRing} ${
+                      selected ? 'border-l-cobalt-primary bg-cobalt-soft' : opening ? 'border-l-black/20 bg-black/[0.03]' : 'border-l-transparent hover:bg-black/[0.03]'
+                    } aria-disabled:cursor-not-allowed`}
                   >
-                    Delete it
-                  </TextAction>
-                  <TextAction disabled={pending} onClick={() => setConfirming(null)}>
-                    Keep it
-                  </TextAction>
-                </span>
-              ) : (
-                <TextAction disabled={pending} onClick={() => setConfirming('one')}>
-                  Delete this conversation
-                </TextAction>
-              )}
-              {view.conversations.length === 0 ? null : confirming === 'all' ? (
-                <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="intel-body text-body">Delete all saved conversations? This cannot be undone.</span>
-                  <TextAction
-                    disabled={pending}
-                    onClick={() => {
-                      setConfirming(null)
-                      onDeleteAll()
-                    }}
-                  >
-                    Delete all
-                  </TextAction>
-                  <TextAction disabled={pending} onClick={() => setConfirming(null)}>
-                    Keep them
-                  </TextAction>
-                </span>
-              ) : (
-                <TextAction disabled={pending} onClick={() => setConfirming('all')}>
-                  Delete all conversations
-                </TextAction>
-              )}
-            </div>
-            {view.conversations.length === 0 ? (
-              <p className="intel-body text-body">No saved conversations yet. Each conversation is saved from its first answered instruction.</p>
-            ) : (
-              <ul className="divide-y divide-black/8">
-                {view.conversations.map((conversation) => (
-                  <li key={conversation.id} className="flex min-w-0 flex-col gap-0.5 py-2 first:pt-0 last:pb-0">
-                    <TextAction disabled={pending || conversation.id === openId} onClick={() => onOpen(conversation.id)} className="text-left [overflow-wrap:anywhere]">
-                      {conversation.id === openId ? `${conversation.title} (open)` : conversation.title}
-                    </TextAction>
-                    <p className="intel-secondary text-meta">Last updated {conversation.updatedLabel}</p>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <label className="flex flex-wrap items-center gap-2 intel-body text-body">
-              Keep conversations for
-              <select
-                value={view.keepFor === null ? 'forever' : String(view.keepFor)}
-                disabled={pending || !view.keepForReadable}
-                onChange={(event) => onKeepFor(event.target.value === 'forever' ? null : (Number(event.target.value) as KeepFor))}
-                className="rounded-lg border border-black/10 bg-white px-2 py-1 intel-body text-foreground"
-              >
-                {KEEP_FOR_OPTIONS.map((days) => (
-                  <option key={String(days)} value={days === null ? 'forever' : String(days)}>
-                    {keepForLabel(days)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <p className="intel-secondary text-meta">
-              Counted from a conversation&apos;s last turn. Older conversations are removed when this list loads.
-              {view.removed > 0 ? ` ${view.removed === 1 ? '1 conversation was' : `${view.removed} conversations were`} removed just now.` : ''}
-              {view.keepForReadable ? '' : ' The setting could not be read, so nothing is removed until it can be.'}
-            </p>
-          </>
+                    <span className={`intel-body [overflow-wrap:anywhere] ${selected ? 'font-semibold text-foreground' : 'font-medium text-body'}`}>{conversation.title}</span>
+                    {opening ? (
+                      <span className="intel-secondary text-meta">Opening…</span>
+                    ) : (
+                      <span className="intel-secondary text-meta">
+                        {/* Short in the rail so it never wraps; the full timestamp is the row's title and is read to screen readers.
+                            suppressHydrationWarning: "today" is read on the server and again in the browser, and can differ at midnight. */}
+                        <span aria-hidden="true" suppressHydrationWarning>
+                          {railTime(conversation.updatedAt, now)}
+                        </span>
+                        <span className="sr-only">Last updated {conversation.updatedLabel}</span>
+                      </span>
+                    )}
+                  </button>
+                  {failed ? (
+                    <p className="px-4 pb-2.5 intel-secondary text-warning-severe md:px-5" role="alert">
+                      {openError.text}
+                    </p>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
         )}
+
         {message === null ? null : (
           <p className={message.error ? 'intel-body text-warning-severe' : 'intel-body text-body'} role={message.error ? 'alert' : 'status'}>
             {message.text}
           </p>
         )}
+
+        {view.ok ? (
+          <details className="group shrink-0">
+            <summary
+              className={`-mx-1 inline-flex cursor-pointer list-none items-center gap-1.5 rounded px-1 intel-body font-medium text-cobalt-text hover:underline underline-offset-2 [&::-webkit-details-marker]:hidden ${focusRing}`}
+            >
+              <ChevronRight className="size-4 shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none" aria-hidden />
+              Manage
+            </summary>
+            <div className="mt-3 flex min-w-0 flex-col gap-3">
+              <label className="flex flex-col gap-1 intel-body text-body">
+                Keep conversations for
+                <select
+                  value={view.keepFor === null ? 'forever' : String(view.keepFor)}
+                  disabled={busy || !view.keepForReadable}
+                  onChange={(event) => onKeepFor(event.target.value === 'forever' ? null : (Number(event.target.value) as KeepFor))}
+                  className="rounded-lg border border-black/10 bg-white px-2 py-1.5 intel-body text-foreground focus:outline-none focus:ring-2 focus:ring-cobalt-focus"
+                >
+                  {KEEP_FOR_OPTIONS.map((days) => (
+                    <option key={String(days)} value={days === null ? 'forever' : String(days)}>
+                      {keepForLabel(days)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="intel-secondary text-meta">
+                Counted from a conversation&apos;s last turn. Older conversations are removed when this list loads.
+                {view.removed > 0 ? ` ${view.removed === 1 ? '1 conversation was' : `${view.removed} conversations were`} removed just now.` : ''}
+                {view.keepForReadable ? '' : ' The setting could not be read, so nothing is removed until it can be.'}
+              </p>
+              {rows.length === 0 ? null : confirmingAll ? (
+                <div className="flex flex-col gap-1">
+                  <p className="intel-body text-body">Delete all saved conversations? This cannot be undone.</p>
+                  <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <TextAction
+                      tone="destructive"
+                      disabled={busy}
+                      onClick={() => {
+                        setConfirmingAll(false)
+                        onDeleteAll()
+                      }}
+                    >
+                      Delete all
+                    </TextAction>
+                    <TextAction disabled={busy} onClick={() => setConfirmingAll(false)}>
+                      Keep them
+                    </TextAction>
+                  </span>
+                </div>
+              ) : (
+                <TextAction tone="destructive" disabled={busy} onClick={() => setConfirmingAll(true)} className="self-start">
+                  Delete all conversations
+                </TextAction>
+              )}
+            </div>
+          </details>
+        ) : null}
       </div>
-    </Panel>
+    </aside>
+  )
+}
+
+/** The open conversation's title, with "Delete this conversation" beside it behind a second click. */
+function ConversationHeading({
+  heading,
+  canDelete,
+  busy,
+  onDelete,
+  headingRef,
+  message,
+}: {
+  heading: string
+  canDelete: boolean
+  busy: boolean
+  onDelete: () => void
+  headingRef: RefObject<HTMLHeadingElement | null>
+  message: { text: string; error: boolean } | null
+}) {
+  const [confirming, setConfirming] = useState(false)
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        {/* tabIndex -1: focus moves here when a conversation is opened, started or deleted, so the change is announced. */}
+        <h2 ref={headingRef} tabIndex={-1} className="min-w-0 intel-title text-foreground [overflow-wrap:anywhere] focus:outline-none">
+          {heading}
+        </h2>
+        {!canDelete ? null : confirming ? (
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="intel-body text-body">Delete this conversation? This cannot be undone.</span>
+            <TextAction
+              tone="destructive"
+              disabled={busy}
+              onClick={() => {
+                setConfirming(false)
+                onDelete()
+              }}
+            >
+              Delete it
+            </TextAction>
+            <TextAction disabled={busy} onClick={() => setConfirming(false)}>
+              Keep it
+            </TextAction>
+          </span>
+        ) : (
+          <TextAction tone="destructive" disabled={busy} onClick={() => setConfirming(true)}>
+            Delete this conversation
+          </TextAction>
+        )}
+      </div>
+      {message === null ? null : (
+        <p className={message.error ? 'intel-body text-warning-severe' : 'intel-body text-body'} role={message.error ? 'alert' : 'status'}>
+          {message.text}
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -361,36 +477,67 @@ function ResearchRequests({ result, pending, onRefresh }: { result: ResearchRequ
  * The assistant: a conversation, oldest turn first, answered from stored data.
  * Each instruction goes with the last few turns so a follow-up ("and the
  * second one?") can be read in context; the server treats those turns as
- * untrusted text and still validates, gates and loads everything itself. The
- * conversation lives in page state only and is gone on reload. Research
- * requests are read from the stored runs, so that panel survives a reload.
+ * untrusted text and still validates, gates and loads everything itself.
+ *
+ * Layout: from lg, the conversation in the main column and the Conversations
+ * rail on the right; below lg, the rail is a closed section at the top. The
+ * main column runs: the conversation's heading, its turns, the Instruction
+ * box directly under the last turn, then What it can do (an empty new
+ * conversation only), Research requests and `after` (Controls and Activity).
  */
 export function AssistantConsole({
   initialRequests,
   initialConversations,
   switches,
+  after,
 }: {
   initialRequests: ResearchRequestsResult
   initialConversations: ConversationsView
   switches: Switches
+  /** Panels that follow Research requests in the main column, in order. */
+  after?: ReactNode
 }) {
   const [instruction, setInstruction] = useState('')
   const [entries, setEntries] = useState<Entry[]>([])
   /** The saved conversation this page is in, or null for a new one (created by its first saved turn). */
   const [conversationId, setConversationId] = useState<string | null>(null)
+  /** The title the open conversation came with, for the heading when the list does not have it. */
+  const [openedTitle, setOpenedTitle] = useState<string | null>(null)
   const [conversations, setConversations] = useState<ConversationsView>(initialConversations)
-  const [conversationMessage, setConversationMessage] = useState<{ text: string; error: boolean } | null>(null)
+  /** Results of Delete this conversation, beside the heading. */
+  const [headingMessage, setHeadingMessage] = useState<{ text: string; error: boolean } | null>(null)
+  /** Results of New conversation, Delete all and Keep for, in the rail. */
+  const [railMessage, setRailMessage] = useState<{ text: string; error: boolean } | null>(null)
+  const [openingId, setOpeningId] = useState<string | null>(null)
+  const [openError, setOpenError] = useState<{ id: string; text: string } | null>(null)
+  /** Below lg only: whether the Conversations section is open. From lg the rail is always shown. */
+  const [railExpanded, setRailExpanded] = useState(false)
   const [requests, setRequests] = useState<ResearchRequestsResult>(initialRequests)
   const [pending, startTransition] = useTransition()
+  const [opening, startOpening] = useTransition()
   const [refreshing, startRefresh] = useTransition()
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
   const nextId = useRef(1)
   const latestRef = useRef<HTMLDivElement>(null)
+  /** Set when the conversation shown changes (opened, new, deleted): focus goes to its heading once it has rendered. */
+  const [shown, setShown] = useState(0)
+  const busy = pending || opening
 
   // Keep the newest turn in view as the conversation grows.
   useEffect(() => {
     if (entries.length > 0) latestRef.current?.scrollIntoView({ block: 'nearest' })
   }, [entries.length, pending])
+
+  // A different conversation is shown: focus its heading without scrolling to it, then bring the newest turn
+  // into view. Instant scrolling, so reduced motion needs nothing more.
+  useEffect(() => {
+    if (shown === 0) return
+    headingRef.current?.focus({ preventScroll: true })
+    ;(latestRef.current ?? headingRef.current)?.scrollIntoView({ block: 'nearest' })
+  }, [shown])
+
+  const { heading, canDelete } = conversationHeader(conversationId, openedTitle, listedConversations(conversations))
 
   /** The earlier turns sent with a new instruction. */
   function history() {
@@ -436,25 +583,45 @@ export function AssistantConsole({
     })
   }
 
+  /** Show a conversation (or a new, empty one) in the main column. */
+  function show(id: string | null, title: string | null, turns: SavedTurn[]) {
+    setConversationId(id)
+    setOpenedTitle(title)
+    setEntries(turns.map((turn) => ({ id: nextId.current++, saved: turn, asked: turn.instruction })))
+    setHeadingMessage(null)
+    setOpenError(null)
+    setShown((n) => n + 1)
+  }
+
   function startNew() {
-    setEntries([])
-    setConversationId(null)
-    setConversationMessage(null)
+    setRailMessage(null)
+    setRailExpanded(false)
+    show(null, null, [])
   }
 
   function open(id: string) {
-    setConversationMessage(null)
-    startTransition(async () => {
+    setOpenError(null)
+    setRailMessage(null)
+    if (id === conversationId) {
+      // Already open: close the section below lg and take the owner to it.
+      setRailExpanded(false)
+      setShown((n) => n + 1)
+      return
+    }
+    setOpeningId(id)
+    startOpening(async () => {
       try {
         const opened = await openAssistantConversation(id)
         if (!opened.ok) {
-          setConversationMessage({ text: opened.error, error: true })
+          setOpenError({ id, text: opened.error })
           return
         }
-        setConversationId(opened.id)
-        setEntries(opened.turns.map((turn) => ({ id: nextId.current++, saved: turn, asked: turn.instruction })))
+        setRailExpanded(false)
+        show(opened.id, opened.title, opened.turns)
       } catch {
-        setConversationMessage({ text: 'The conversation could not be opened just now.', error: true })
+        setOpenError({ id, text: 'The conversation could not be opened just now.' })
+      } finally {
+        setOpeningId(null)
       }
     })
   }
@@ -465,14 +632,11 @@ export function AssistantConsole({
     startTransition(async () => {
       try {
         const result = await deleteAssistantConversation(id)
-        setConversationMessage(result.ok ? { text: result.message, error: false } : { text: result.error, error: true })
-        if (result.ok) {
-          setEntries([])
-          setConversationId(null)
-        }
+        if (result.ok) show(null, null, [])
+        setHeadingMessage(result.ok ? { text: result.message, error: false } : { text: result.error, error: true })
         await reloadConversations()
       } catch {
-        setConversationMessage({ text: 'The conversation could not be deleted just now, so nothing was deleted.', error: true })
+        setHeadingMessage({ text: 'The conversation could not be deleted just now, so nothing was deleted.', error: true })
       }
     })
   }
@@ -481,14 +645,11 @@ export function AssistantConsole({
     startTransition(async () => {
       try {
         const result = await deleteAllAssistantConversations()
-        setConversationMessage(result.ok ? { text: result.message, error: false } : { text: result.error, error: true })
-        if (result.ok) {
-          setEntries([])
-          setConversationId(null)
-        }
+        if (result.ok) show(null, null, [])
+        setRailMessage(result.ok ? { text: result.message, error: false } : { text: result.error, error: true })
         await reloadConversations()
       } catch {
-        setConversationMessage({ text: 'The conversations could not be deleted just now, so nothing was deleted.', error: true })
+        setRailMessage({ text: 'The conversations could not be deleted just now, so nothing was deleted.', error: true })
       }
     })
   }
@@ -497,17 +658,17 @@ export function AssistantConsole({
     startTransition(async () => {
       try {
         const result = await setAssistantKeepFor(days)
-        setConversationMessage(result.ok ? { text: result.message, error: false } : { text: result.error, error: true })
+        setRailMessage(result.ok ? { text: result.message, error: false } : { text: result.error, error: true })
         await reloadConversations()
       } catch {
-        setConversationMessage({ text: 'The setting could not be changed just now, so nothing changed.', error: true })
+        setRailMessage({ text: 'The setting could not be changed just now, so nothing changed.', error: true })
       }
     })
   }
 
   function submit() {
     const text = instruction.trim()
-    if (text.length === 0 || pending) return
+    if (text.length === 0 || busy) return
     setInstruction('')
     add(text, { kind: 'instruction', instruction: text, history: history() })
   }
@@ -538,125 +699,139 @@ export function AssistantConsole({
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-4">
-      {!switches.assistant ? (
-        <p className="intel-body text-warning-severe" role="status">
-          {ASSISTANT_OFF_NOTE}
-        </p>
-      ) : !switches.actions ? (
-        <p className="intel-secondary text-meta" role="status">
-          {switches.settingsUnreadable === true ? SETTINGS_UNREADABLE_NOTE : ACTIONS_OFF_NOTE}
-        </p>
-      ) : null}
-
-      {entries.length > 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-          <p className="intel-secondary text-meta">
-            Follow-up questions are read with the last few turns of this conversation.{' '}
-            {conversationId === null ? 'It is saved from its first answered instruction.' : 'It is saved; reopen it from Conversations below.'}
-          </p>
-          <TextAction disabled={pending} onClick={startNew}>
-            New conversation
-          </TextAction>
-        </div>
-      ) : null}
-
-      {entries.map((entry) =>
-        entry.saved !== null ? (
-          <SavedEntryView key={entry.id} turn={entry.saved} />
-        ) : (
-          <EntryView key={entry.id} entry={entry} pending={pending} onChoose={choose} onConfirm={confirm} onCancel={(item) => decide(item, 'cancelled')} />
-        ),
-      )}
-
-      {pending ? (
-        <p className="intel-secondary text-meta" role="status">
-          {WORKING_NOTE}
-        </p>
-      ) : null}
-
-      <div ref={latestRef} aria-hidden="true" />
-
-      <Panel>
-        <form
-          className="flex min-w-0 flex-col gap-2"
-          aria-busy={pending}
-          onSubmit={(event) => {
-            event.preventDefault()
-            submit()
-          }}
-        >
-          <label htmlFor="assistant-instruction" className="intel-body font-medium text-body">
-            Instruction
-          </label>
-          <textarea
-            ref={inputRef}
-            id="assistant-instruction"
-            value={instruction}
-            rows={2}
-            maxLength={INSTRUCTION_MAX}
-            placeholder={entries.length === 0 ? 'For example: What needs my attention today?' : 'Ask a follow-up, or something new'}
-            onChange={(event) => setInstruction(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
-                event.preventDefault()
-                submit()
-              }
-            }}
-            className={`${fieldClassName} leading-relaxed`}
-          />
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-            <p className="intel-secondary text-meta">
-              {instruction.length} of {INSTRUCTION_MAX} characters.
-              {/* Only with a hardware keyboard and a fine pointer; touch keyboards have no Shift and Enter. CSS only, so server and client render the same markup. */}
-              <span className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline"> Enter asks; Shift and Enter adds a line.</span>
-            </p>
-            <Button type="submit" size="sm" disabled={pending || instruction.trim().length === 0} className={primaryButtonClassName}>
-              {pending ? 'Working…' : 'Ask'}
-            </Button>
-          </div>
-        </form>
-      </Panel>
-
-      {entries.length === 0 && !pending ? (
-        <Panel title="What it can do">
-          <div className="flex min-w-0 flex-col gap-2">
-            <ul className="flex flex-col gap-1">
-              {EXAMPLES.map((example) => (
-                <li key={example.text}>
-                  <TextAction
-                    className="text-left"
-                    onClick={() => {
-                      setInstruction(example.prefill)
-                      inputRef.current?.focus()
-                    }}
-                  >
-                    {example.text}
-                  </TextAction>
-                </li>
-              ))}
-            </ul>
-            <p className="intel-secondary text-meta">
-              It reads what the dashboard already stores. The one thing it can do beyond reading is queue a prospect research run, to find new
-              prospects or to research a saved prospect again, and only after you confirm it. It does nothing else.
-            </p>
-          </div>
-        </Panel>
-      ) : null}
-
-      <Conversations
+    // From lg: the conversation, then a 300px rail. The rail comes first in the markup so that below lg it is the
+    // section at the top of the page; from lg it is placed in the second column.
+    <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_300px] lg:gap-6">
+      <ConversationRail
         view={conversations}
         openId={conversationId}
-        pending={pending}
+        openingId={openingId}
+        openError={openError}
+        busy={busy}
+        expanded={railExpanded}
+        onToggle={() => setRailExpanded((value) => !value)}
         onOpen={open}
         onNew={startNew}
-        onDeleteOpen={removeOpen}
         onDeleteAll={removeAll}
         onKeepFor={keepFor}
-        message={conversationMessage}
+        message={railMessage}
       />
 
-      <ResearchRequests result={requests} pending={refreshing} onRefresh={refresh} />
+      <div className="flex min-w-0 flex-col gap-4 lg:col-start-1 lg:row-start-1">
+        <ConversationHeading
+          key={conversationId ?? 'new'}
+          heading={heading}
+          canDelete={canDelete}
+          busy={busy}
+          onDelete={removeOpen}
+          headingRef={headingRef}
+          message={headingMessage}
+        />
+
+        {!switches.assistant ? (
+          <p className="intel-body text-warning-severe" role="status">
+            {ASSISTANT_OFF_NOTE}
+          </p>
+        ) : !switches.actions ? (
+          <p className="intel-secondary text-meta" role="status">
+            {switches.settingsUnreadable === true ? SETTINGS_UNREADABLE_NOTE : ACTIONS_OFF_NOTE}
+          </p>
+        ) : null}
+
+        {entries.length > 0 ? (
+          <p className="intel-secondary text-meta">
+            Follow-up questions are read with the last few turns of this conversation.
+            {conversationId === null ? ' It is saved from its first answered instruction.' : ''}
+          </p>
+        ) : null}
+
+        {entries.map((entry) =>
+          entry.saved !== null ? (
+            <SavedEntryView key={entry.id} turn={entry.saved} />
+          ) : (
+            <EntryView key={entry.id} entry={entry} pending={busy} onChoose={choose} onConfirm={confirm} onCancel={(item) => decide(item, 'cancelled')} />
+          ),
+        )}
+
+        {pending ? (
+          <p className="intel-secondary text-meta" role="status">
+            {WORKING_NOTE}
+          </p>
+        ) : null}
+
+        <div ref={latestRef} aria-hidden="true" />
+
+        <Panel>
+          <form
+            className="flex min-w-0 flex-col gap-2"
+            aria-busy={pending}
+            onSubmit={(event) => {
+              event.preventDefault()
+              submit()
+            }}
+          >
+            <label htmlFor="assistant-instruction" className="intel-body font-medium text-body">
+              Instruction
+            </label>
+            <textarea
+              ref={inputRef}
+              id="assistant-instruction"
+              value={instruction}
+              rows={2}
+              maxLength={INSTRUCTION_MAX}
+              placeholder={entries.length === 0 ? 'For example: What needs my attention today?' : 'Ask a follow-up, or something new'}
+              onChange={(event) => setInstruction(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault()
+                  submit()
+                }
+              }}
+              className={`${fieldClassName} leading-relaxed`}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <p className="intel-secondary text-meta">
+                {instruction.length} of {INSTRUCTION_MAX} characters.
+                {/* Only with a hardware keyboard and a fine pointer; touch keyboards have no Shift and Enter. CSS only, so server and client render the same markup. */}
+                <span className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline"> Enter asks; Shift and Enter adds a line.</span>
+              </p>
+              <Button type="submit" size="sm" disabled={busy || instruction.trim().length === 0} className={primaryButtonClassName}>
+                {pending ? 'Working…' : 'Ask'}
+              </Button>
+            </div>
+          </form>
+        </Panel>
+
+        {showsCapabilities(conversationId, entries.length, busy) ? (
+          <Panel title="What it can do">
+            <div className="flex min-w-0 flex-col gap-2">
+              <ul className="flex flex-col gap-1">
+                {EXAMPLES.map((example) => (
+                  <li key={example.text}>
+                    <TextAction
+                      className="text-left"
+                      onClick={() => {
+                        setInstruction(example.prefill)
+                        inputRef.current?.focus()
+                      }}
+                    >
+                      {example.text}
+                    </TextAction>
+                  </li>
+                ))}
+              </ul>
+              <p className="intel-secondary text-meta">
+                It reads what the dashboard already stores. The one thing it can do beyond reading is queue a prospect research run, to find new
+                prospects or to research a saved prospect again, and only after you confirm it. It does nothing else.
+              </p>
+            </div>
+          </Panel>
+        ) : null}
+
+        <ResearchRequests result={requests} pending={refreshing} onRefresh={refresh} />
+
+        {after}
+      </div>
     </div>
   )
 }

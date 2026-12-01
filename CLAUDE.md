@@ -198,8 +198,14 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
   (current time, research request status, list of active clients), and two
   that queue a research run after the owner confirms (find new prospects;
   research a saved prospect again, including a targeted run). Not built:
-  starting the runner on demand, saved conversation history. Scope is in
-  `docs/intel/PLAN.md` section 8.
+  starting the runner on demand. Scope is in `docs/intel/PLAN.md` section 8.
+- Conversations are saved (migration `0038`, `lib/assistant/conversations.ts`)
+  and listed in a Conversations rail, on the right from lg and a closed
+  section at the top below it, where the owner opens, continues or deletes
+  them. They are server actions only; the model has no path to them.
+- A refused answer names the kind of rule it broke, one sentence per reason
+  written in code (`ANSWER_REFUSED_BECAUSE` in `lib/assistant/run.ts`), never
+  the model's text or the data.
 - The briefing summary checks the stored 7:00 AM briefing against live
   state in code (`lib/assistant/since-briefing.ts`), so handled items are
   not presented as waiting.

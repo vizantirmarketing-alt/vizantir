@@ -45,14 +45,22 @@ export default async function IntelAssistantPage() {
       <div>
         <h1 className="intel-title text-foreground">Assistant</h1>
         <p className="mt-1 intel-secondary text-meta">
-          Answers from data the dashboard already stores, and follows a conversation: ask a follow-up and it reads it with the turns before
-          it. The one thing it can change is to queue a prospect research run, to find new prospects or to research a saved one again, and
-          only after you confirm it. It does nothing else. Conversations are saved so you can reopen and continue them; you can delete them at any time.
+          Answers from data the dashboard already stores, and reads a follow-up with the turns before it. The one thing it can change is to
+          queue a prospect research run, to find new prospects or to research a saved one again, and only after you confirm it. It does
+          nothing else. Each conversation is saved under Conversations, where you can open, continue or delete it.
         </p>
       </div>
-      <AssistantConsole initialRequests={requests} initialConversations={conversations} switches={view.effective} />
-      <AssistantControls view={view} />
-      <AssistantActivity lines={audit === null ? null : activityLines(audit)} />
+      <AssistantConsole
+        initialRequests={requests}
+        initialConversations={conversations}
+        switches={view.effective}
+        after={
+          <>
+            <AssistantControls view={view} />
+            <AssistantActivity lines={audit === null ? null : activityLines(audit)} />
+          </>
+        }
+      />
     </div>
   )
 }

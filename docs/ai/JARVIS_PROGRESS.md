@@ -1250,6 +1250,188 @@ Typecheck clean; lint clean on `lib/assistant` and the assistant page and
 components. Not checked in a browser. The migration is not applied to the
 project.
 
+### Hardening: saved turns checked on read (same branch, after dbd41d7)
+
+Links were filtered when a turn was saved but not when it was read back, so
+a stored row (tampered, or written by older code) could put any href on the
+page. Now one function, `siteLinks` in `lib/assistant/conversations.ts`,
+filters links on both paths, and `boundedTurn` applies the write limits to
+every turn read back.
+
+- Links: kept only when the href is a site path: starts with "/", not "//",
+  no backslash, whitespace or control character (a browser rewrites "/\host"
+  and "/<tab>/host" into another site), at most 300 characters. At most 12
+  links, labels clipped to 200, and only on answer, reply and queued turns.
+  A malformed entry is dropped instead of failing the whole read.
+- Text: instruction, understood as and reply text clipped to the same limits
+  as on write (800, 1200, 4000); a command that is not a plain catalog-shaped
+  name reads back as none; titles clipped to 80 in the list and when opened.
+- Where: the production store applies `boundedTurn` to each row it reads, and
+  `openConversation` and the follow-up history in `askInConversation` apply
+  it again, so no store can hand back more. Nothing on the write path or in
+  0038 changed.
+- Test: a stored turn with an external, a protocol-relative, a javascript:, a
+  backslash and a tab link reads back with only the site path, both when
+  opened and in the history sent to the model, with every text field within
+  its limit. With the read filter removed, this test fails.
+
+Typecheck clean; lint clean on `lib/assistant`. Assistant tests: 247 passed,
+0 failed. The full suite was not re-run for this change.
+
+### Layout of /intel/ai: a Conversations rail (same branch)
+
+The owner's problem: the Conversations list sat below the input, opening one
+showed it at the top of the page out of view, and the only sign of the open
+conversation was "(open)" in the list. Layout and interaction only: nothing
+in `lib/assistant/`, the server actions, the database or 0038 changed.
+
+- From lg: two columns inside the existing page width. The main column is
+  the conversation; the right column is a 300px Conversations rail, sticky
+  32px from the top (the main area's own padding), at most the window height
+  less 64px, with the list scrolling on its own.
+- Main column, in order: a heading naming the open conversation, or "New
+  conversation" when nothing is saved yet, with "Delete this conversation"
+  beside it behind its second click (absent for a new conversation); the
+  switch notices; the turns; the Instruction box directly under the last
+  turn; What it can do (an empty new conversation only); Research requests;
+  Controls; Activity.
+- Rail: "New conversation" first, as the primary button; then the list,
+  newest first, each row a full-width button with the title and last
+  updated time and the Intel focus ring. The open conversation has the
+  active nav item's fill (`bg-cobalt-soft`), a 3px `cobalt-primary` left
+  border (Panel's cobalt accent) and aria-current; "(open)" is gone. Rows
+  stay focusable while a request runs (aria-disabled, clicks ignored), so
+  keyboard focus is not lost.
+- A click: the row reads "Opening…" with a soft fill; on success the
+  selection moves to it, the heading and turns change, focus moves to the
+  heading (tabIndex -1, without scrolling to it) and the newest turn is
+  scrolled into view, instantly, so reduced motion needs nothing more. A
+  failed open is shown under that row in the rail.
+- "Manage", a closed disclosure under the list, holds Keep conversations
+  for and Delete all conversations (second click kept). Delete actions use
+  TextAction's destructive tone, as delete does elsewhere in Intel.
+- Below lg: the rail is one section at the top of the page, closed by
+  default, its toggle labelled "Conversations" with the count ("3 saved",
+  "None saved yet", "50 most recent"). Choosing a conversation or New
+  conversation closes it. The rail comes first in the markup for this, and
+  is placed in the second column from lg, so from lg the tab order is the
+  rail, then the conversation.
+- The page intro no longer says "below"; the in-conversation line no longer
+  says "reopen it from Conversations below".
+- Pure view logic in `lib/intel/assistant-view.ts` (which row is selected,
+  the heading and whether delete shows, when What it can do shows, the
+  count label), tested in `lib/intel/assistant-view.test.ts` (7 tests).
+  Controls and Activity are passed into the console as `after`, so they sit
+  in the main column.
+
+Typecheck clean; lint clean on the assistant components, the page and the
+new files. Assistant tests: 247 passed, 0 failed. Full suite: 1,272 passed,
+0 failed.
+
+Not verified, needs a browser: the look at each breakpoint; the rail
+sticking and its list scrolling; focus landing on the heading and the
+newest turn coming into view after an open; the "Opening…" state being
+visible (it lasts as long as the server action); the section closing on a
+choice below lg; screen reader announcements. The page needs a signed-in
+Intel session, so it was not rendered here.
+
+### Refused answers say which rule, and two checks fixed (same branch)
+
+Seen on localhost: "Compare Hatrak with the second one on that list" was
+understood as a comparison of two prospects, then refused twice, and the
+owner was told only that the answer did not meet its rules.
+
+The message. `answerRefused(reason)` in `lib/assistant/run.ts` keeps the
+opening ("The assistant could not produce an answer that met its rules, so
+nothing was shown.") and the advice ("Try asking a narrower question, or ask
+again."), with one sentence between them from `ANSWER_REFUSED_BECAUSE`, one
+per refusal reason, written in code:
+
+| Reason | Sentence |
+|---|---|
+| answer_invalid_shape | Its reply was not in the expected form. |
+| answer_too_long | It was longer than this kind of answer allows. |
+| answer_invalid_url | It included a link or a web address that is not in the data. |
+| answer_unsupported_absolute | It used "all", "every" or "none" where the counts do not support it. |
+| answer_wrong_time_of_day | It named the wrong time of day. |
+| answer_unsupported_figure | It stated a point figure that is not in the data, or called a result the best or worst possible. |
+| answer_unsupported_ranking | It ranked items by urgency or importance outside its Suggestion paragraph. |
+| answer_raw_field_name | It wrote a raw data field name instead of plain words. |
+| answer_relative_period | It named a period loosely, such as "last month", instead of by its dates. |
+
+Never the model's text, the offending phrase or any data. The server log
+line (`[assistant] reason=... command=... stage=answer attempts=2`) is
+unchanged; the localhost refusal's reason is in that log, not recorded here.
+
+What was investigated, with two commercial real estate prospects that differ
+(Hatrak leads on fit 73 to 58, opportunity 70 to 58, priority 72 to 58) and
+about 70 realistic sentences run through every check:
+
+- The data-key check cannot match an ordinary English word. It only
+  considers identifier-shaped tokens (camelCase or snake_case) and only keys
+  of that shape in the data, so "leads", "overall", "fit", "priority",
+  "score" and "values" never match, in any case. Nothing changed there.
+- The point-figure check refused correct "N of M points" wording. It read
+  the M (a maximum) as the cost: "left 10 of 20 points not earned", "10 of
+  its 20 points unearned", "17.5 of 35 points not earned", and "lost half of
+  the 20 points" or "cost it half of the 35 points available". It passed
+  only when M happened to equal some supplied figure. It also never checked
+  the N in "cost it 12 of 35 points". Now N must be a supplied
+  pointsNotEarned figure and M a supplied maximum (a factor's maxPoints or a
+  score's totalMaxPoints, added to the claim facts as `maxima`), and "half
+  of the M points" needs M to be a supplied maximum.
+- The absolute-claim check refused correct negated and excepted wording:
+  "does not lead on every factor", "Neither prospect leads on all factors",
+  "Neither prospect was rated Strong on all four fit factors", "tied on every
+  fit factor except business complexity, where Hatrak Commercial leads". A
+  phrase denied within five words before it (not, never, neither, nor, n't,
+  no prospect) or followed by an exception (except, other than, apart from,
+  besides, save for, but for, aside from) is no longer treated as a claim.
+- Which of these refused the localhost answer is not known without its log
+  line; both are ordinary comparison wording, and either refusing twice fits
+  what was seen.
+
+Limits, stated plainly: a negated or excepted phrase is not checked at all,
+so a false "leads on every factor except one" passes. "None of Summit's fit
+factors" with a name between "none of" and "factors" was never checked, and
+still is not.
+
+Tests: each refusal reason has its own sentence, in the message, with no
+internal code or em dash; five refusals with planted model text, phrases and
+data show none of it; 21 correct comparison sentences pass end to end with no
+retry; 13 sentences each check exists to catch are still refused, with the
+right reason; plain English words are never data keys. With the old
+comparison.ts, 10 of the correct sentences were refused and 2 of the wrong
+"N of M" figures passed.
+
+Typecheck clean; lint clean on `lib/assistant`. Assistant tests: 284 passed,
+0 failed. Full suite: 1,309 passed, 0 failed.
+
+### Short times in the Conversations rail, and CLAUDE.md (same branch)
+
+Each rail row's "Last updated Dec 1, 2026, 11:43 AM PST" wrapped and left
+"PST" alone on a line. The rail now shows a short time, in Los Angeles time,
+from `railTime` in `lib/intel/assistant-view.ts`: today "11:43 AM", earlier
+this year "Dec 1, 11:43 AM", an earlier year "Dec 1, 2025, 11:43 AM". "Today"
+and "this year" are Los Angeles calendar dates. "Last updated" is gone from
+the row; the full timestamp is the row's title and is read to screen readers
+(a visually hidden "Last updated ..." beside the short time, which is hidden
+from them). The short time is worked out on the server and again in the
+browser, which can differ across midnight, so its span suppresses the
+hydration warning. No other timestamp changed, including the full label the
+server sends.
+
+CLAUDE.md, assistant section only: "saved conversation history" removed
+from Not built; one line for saved conversations and the Conversations rail
+(0038, `lib/assistant/conversations.ts`), and one for refused answers naming
+the rule they broke.
+
+Tests: 6 new, for the three forms, the Los Angeles day boundary (11:59 PM and
+midnight, and an evening that is already tomorrow in UTC), the year boundary,
+and no time zone name. Typecheck clean; lint clean on the assistant
+components and the view module. Assistant tests: 284 passed, 0 failed. Full
+suite: 1,315 passed, 0 failed. Not checked in a browser.
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a

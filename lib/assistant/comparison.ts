@@ -82,6 +82,11 @@ export function notEarnedFigures(score: ScoreBreakdown): number[] {
   return [...factors, ...(total === null ? [] : [total]), ...(byRating === null ? [] : Object.values(byRating))]
 }
 
+/** Every maximum supplied for a score: each factor's maxPoints and the score's totalMaxPoints. */
+export function maximumFigures(score: ScoreBreakdown): number[] {
+  return [...score.factors.map((factor) => factor.weight), score.totalWeight]
+}
+
 /**
  * What a rating says, per score kind, from the rubric's rating map (Strong
  * full points, Weak half, None and Unknown nothing) and its factor
@@ -184,8 +189,11 @@ export function comparedLabels(prospects: readonly { name: string; domain: strin
 
 /** What the check knows: each prospect's counts, and (compare only) who leads on each factor and score. */
 export type ClaimFacts = {
-  /** notEarned: every pointsNotEarned figure supplied for this prospect, both scores. */
-  prospects: { label: string; fit: RatingCounts; opportunity: RatingCounts; notEarned: number[] }[]
+  /**
+   * notEarned: every pointsNotEarned figure supplied for this prospect, both scores.
+   * maxima: every maximum supplied for it (each factor's maxPoints and each score's totalMaxPoints), for "15 of 30 points".
+   */
+  prospects: { label: string; fit: RatingCounts; opportunity: RatingCounts; notEarned: number[]; maxima: number[] }[]
   /** Compare only: the "leads" value of each fit and opportunity factor and of fit, opportunity and priority. */
   leads: { fit: string[]; opportunity: string[]; scores: string[] } | null
 }
@@ -201,7 +209,13 @@ export function claimFactsFor(prospects: readonly ComparedProspect[], compare: b
     }
   }
   return {
-    prospects: prospects.map((p) => ({ label: p.label, fit: ratingCounts(p.fit), opportunity: ratingCounts(p.opportunity), notEarned: [...notEarnedFigures(p.fit), ...notEarnedFigures(p.opportunity)] })),
+    prospects: prospects.map((p) => ({
+      label: p.label,
+      fit: ratingCounts(p.fit),
+      opportunity: ratingCounts(p.opportunity),
+      notEarned: [...notEarnedFigures(p.fit), ...notEarnedFigures(p.opportunity)],
+      maxima: [...maximumFigures(p.fit), ...maximumFigures(p.opportunity)],
+    })),
     leads,
   }
 }
@@ -223,6 +237,14 @@ const QUANTIFIED = /\b(all|every|none of)\s+(?:of\s+)?(?:(?:the|its|their|both|h
 const FIXED = /\b(across the board|in every respect|in all respects|on every front|by every measure|on all counts|on every count)\b/gi
 const RATING_WORD = /\b(strong|weak|none|unknown)\b/gi
 const LEAD_WORD = /\b(leads?|ahead|higher|better|outscores?|stronger|more promising|beats?|wins?)\b/i
+/**
+ * The phrase is denied just before it: "does not lead on every factor", "neither prospect leads on all
+ * factors", "not all four fit factors". A negation within five words before the quantifier, so a "no"
+ * elsewhere in the sentence ("with no Unknown ratings") does not switch the check off.
+ */
+const NEGATED_BEFORE = /(?:\b(?:not|never|neither|nor)|n['’]t|\bno\s+(?:prospect|one)|\bnot\s+all)(?:\s+[A-Za-z'’&-]+){0,5}\s*$/i
+/** The phrase names exceptions just after it: "every fit factor except business complexity". */
+const EXCEPTION_AFTER = /^\s*,?\s*(?:except|other than|apart from|besides|save for|but for|aside from|but\s+(?:one|two|three|four))\b/i
 
 export type AbsoluteClaim = { phrase: string; reason: string }
 
@@ -311,6 +333,8 @@ export function checkAbsoluteClaims(answer: string, facts: ClaimFacts, compare: 
       const count = countWord === undefined ? null : (NUMBER_WORDS[countWord] ?? Number(countWord))
       const kind = fixed ? null : ((m[3]?.toLowerCase() as ScoreKind | undefined) ?? null)
       const aboutDimensions = fixed || /^dimension/i.test(m[4] ?? '')
+      // A denied or excepted phrase is not an absolute claim: "does not lead on every factor", "tied on every fit factor except one".
+      if (NEGATED_BEFORE.test(sentence.slice(0, start)) || EXCEPTION_AFTER.test(sentence.slice(end))) continue
       const ratings = nearestRatings(sentence, start, end)
       const prospects = namedProspects(sentence, facts)
 
@@ -363,10 +387,24 @@ export function checkAbsoluteClaims(answer: string, facts: ClaimFacts, compare: 
 /* ---------- The point-figure check ---------- */
 
 const NUMBER = String.raw`(\d+(?:\.\d+)?)`
-/** "cost 20 points", "costs the score 25 points", "lost it 17.5 points": a cost verb, up to four plain words, then N point(s). */
-const COST_FIGURE = new RegExp(String.raw`\b(?:cost|costs|costing|lost|lose|loses|losing)\b(?:\s+[A-Za-z'’]+){0,4}?\s+${NUMBER}\s*(?:-\s*)?points?\b`, 'gi')
-/** "25 points not earned", "25 points left unearned", "12.5 unearned points". */
-const NOT_EARNED_FIGURE = new RegExp(String.raw`\b${NUMBER}\s+(?:points?\s+(?:(?:were|was|went|left|are|is)\s+)?(?:not\s+earned|unearned)|unearned\s+points?)\b`, 'gi')
+/** "of 30", "of its 30", "out of a possible 30": the M of "N of M points". */
+const OF_MAXIMUM = String.raw`(?:of|out\s+of)\s+(?:(?:the|its|their|a)\s+)?(?:possible\s+)?${NUMBER}`
+/**
+ * "cost 20 points", "costs the score 25 points", "lost it 17.5 points", "cost it 15 of its 30 points": a
+ * cost verb, up to four plain words, then N point(s), optionally as N of M. When the words end in "of"
+ * ("lost half of the 30 points", "cost it all of its 15 points"), the figure is the M of a share.
+ */
+const COST_FIGURE = new RegExp(
+  String.raw`\b(?:cost|costs|costing|lost|lose|loses|losing)\b((?:\s+[A-Za-z'’]+){0,4}?)\s+${NUMBER}(?:\s+${OF_MAXIMUM})?\s*(?:-\s*)?(?:possible\s+|available\s+)?points?\b`,
+  'gi',
+)
+/** "25 points not earned", "25 points left unearned", "12.5 unearned points", "15 of 30 points not earned". */
+const NOT_EARNED_FIGURE = new RegExp(
+  String.raw`\b${NUMBER}(?:\s+${OF_MAXIMUM})?\s+(?:(?:possible|available)\s+)?(?:points?\s+(?:(?:were|was|went|left|are|is)\s+)?(?:not\s+earned|unearned)|unearned\s+points?)\b`,
+  'gi',
+)
+/** The words before a figure end in "of", so the figure is the whole a share was taken from: "half of the", "all of its". */
+const SHARE_OF = /\b(?:of|out\s+of)(?:\s+(?:the|its|their|a))?(?:\s+possible)?\s*$/i
 const POSSIBLE = /\b(worst|best)[\s-]+possible\b/gi
 
 export type FigureProblem = { phrase: string; reason: string }
@@ -374,20 +412,27 @@ export type FigureProblem = { phrase: string; reason: string }
 /**
  * Point figures the answer states that the data does not supply. N must be one
  * of the supplied pointsNotEarned figures of a prospect in the data (any of
- * them, since the sentence may not name the prospect). "worst possible" and
- * "best possible" are refused outright; "maximum" and "minimum" are not.
+ * them, since the sentence may not name the prospect). In "N of M points" the
+ * N is the cost and M must be a supplied maximum; in "half of the M points"
+ * M must be a supplied maximum. "worst possible" and "best possible" are
+ * refused outright; "maximum" and "minimum" are not.
  */
 export function checkPointFigures(answer: string, facts: ClaimFacts): FigureProblem[] {
   const supplied = facts.prospects.flatMap((p) => p.notEarned)
+  const maxima = facts.prospects.flatMap((p) => p.maxima)
+  const isIn = (list: readonly number[], text: string) => list.some((figure) => Math.abs(figure - Number(text)) < 1e-9)
   const problems: FigureProblem[] = []
-  for (const pattern of [COST_FIGURE, NOT_EARNED_FIGURE]) {
-    for (const match of answer.matchAll(pattern)) {
-      const value = Number(match[1])
-      if (!supplied.some((figure) => Math.abs(figure - value) < 1e-9)) {
-        problems.push({ phrase: match[0], reason: `${match[1]} is not a supplied pointsNotEarned figure` })
-      }
+  const check = (phrase: string, figure: string, maximum: string | undefined, shareOf: boolean) => {
+    if (shareOf) {
+      // "lost half of the 30 points": the figure is a maximum, and the share is the rating's own (Weak half, None all).
+      if (!isIn(maxima, figure)) problems.push({ phrase, reason: `${figure} is not a supplied maxPoints figure` })
+      return
     }
+    if (!isIn(supplied, figure)) problems.push({ phrase, reason: `${figure} is not a supplied pointsNotEarned figure` })
+    else if (maximum !== undefined && !isIn(maxima, maximum)) problems.push({ phrase, reason: `${maximum} is not a supplied maxPoints figure` })
   }
+  for (const match of answer.matchAll(COST_FIGURE)) check(match[0], match[2]!, match[3], match[3] === undefined && SHARE_OF.test(match[1] ?? ''))
+  for (const match of answer.matchAll(NOT_EARNED_FIGURE)) check(match[0], match[1]!, match[2], false)
   for (const match of answer.matchAll(POSSIBLE)) problems.push({ phrase: match[0], reason: 'nothing in the data says a result is the worst or best possible' })
   return problems
 }

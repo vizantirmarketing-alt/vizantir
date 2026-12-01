@@ -266,8 +266,30 @@ export const INVALID_REQUEST = `Type an instruction of up to ${INSTRUCTION_MAX} 
 export const RATE_LIMITED = `You have reached the limit of ${ASSISTANT_MAX_PER_HOUR} instructions an hour. Try again later.`
 export const NOT_SET_UP = 'The assistant is not set up on this server.'
 export const MODEL_FAILED = 'The assistant could not answer just now, so nothing was answered. Try again shortly.'
-export const ANSWER_REFUSED =
-  'The assistant could not produce an answer that met its rules, so nothing was shown. Try asking a narrower question, or ask again.'
+/** Every answer refused by its own checks, after the retry. */
+export type AnswerRefusal = Extract<FailureReason, `answer_${string}`>
+
+/**
+ * Which kind of rule a refused answer broke, one plain sentence per reason,
+ * written here. Never the model's text, the offending phrase or any data, so
+ * the owner can rephrase or report it and nothing the model wrote is shown.
+ */
+export const ANSWER_REFUSED_BECAUSE: Record<AnswerRefusal, string> = {
+  answer_invalid_shape: 'Its reply was not in the expected form.',
+  answer_too_long: 'It was longer than this kind of answer allows.',
+  answer_invalid_url: 'It included a link or a web address that is not in the data.',
+  answer_unsupported_absolute: 'It used "all", "every" or "none" where the counts do not support it.',
+  answer_wrong_time_of_day: 'It named the wrong time of day.',
+  answer_unsupported_figure: 'It stated a point figure that is not in the data, or called a result the best or worst possible.',
+  answer_unsupported_ranking: 'It ranked items by urgency or importance outside its Suggestion paragraph.',
+  answer_raw_field_name: 'It wrote a raw data field name instead of plain words.',
+  answer_relative_period: 'It named a period loosely, such as "last month", instead of by its dates.',
+}
+
+/** The refused-answer message: what happened, which kind of rule, what to try. */
+export function answerRefused(reason: AnswerRefusal): string {
+  return `The assistant could not produce an answer that met its rules, so nothing was shown. ${ANSWER_REFUSED_BECAUSE[reason]} Try asking a narrower question, or ask again.`
+}
 export const LOAD_FAILED = 'The data for this could not be loaded, so nothing was answered. Try again shortly.'
 export const TOO_LARGE = 'The data for this is too large to answer from in one go, so nothing was answered. Ask about fewer records.'
 export const PROSPECT_GONE = 'That prospect could not be found. It may have been removed.'
@@ -339,7 +361,7 @@ export function messageFor(reason: FailureReason): string {
     case 'answer_unsupported_ranking':
     case 'answer_raw_field_name':
     case 'answer_relative_period':
-      return ANSWER_REFUSED
+      return answerRefused(reason)
     case 'clients_unavailable':
       return CLIENTS_UNAVAILABLE
     case 'client_not_found':
