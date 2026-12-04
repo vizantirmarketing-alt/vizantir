@@ -13,6 +13,7 @@ import { createConversationStore } from '@/lib/assistant/conversations-store'
 import { listMemory } from '@/lib/assistant/memory'
 import { createMemoryStore } from '@/lib/assistant/memory-store'
 import { requireIntelUser } from '@/lib/auth/allowlist'
+import { VIEW_PARAM, parseAssistantView } from '@/lib/intel/assistant-view'
 
 export const dynamic = 'force-dynamic'
 // Each instruction runs through a server action on this route under one
@@ -31,8 +32,10 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 }
 
-export default async function IntelAssistantPage() {
+export default async function IntelAssistantPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   await requireIntelUser()
+  // The view the URL names (?view=memory); anything else opens Conversation.
+  const initialView = parseAssistantView((await searchParams)[VIEW_PARAM])
   const controls = createControlsStore()
   // The conversations list runs the bounded retention cleanup first (conversations.ts), so Activity is read after it.
   const conversations = await listConversations({ authorize: requireIntelUser, store: createConversationStore() })
@@ -52,20 +55,20 @@ export default async function IntelAssistantPage() {
           Answers from data the dashboard already stores, and reads a follow-up with the turns before it. The one thing it can change is to
           queue a prospect research run, to find new prospects or to research a saved one again, and only after you confirm it. It can
           also remember a note you confirm, under Memory, which may shape the emphasis of later answers but never their facts. It does
-          nothing else. Each conversation is saved under Conversations, where you can open, continue or delete it.
+          nothing else. Each conversation is saved in the Conversations list beside it, where you can open, continue or delete it.
         </p>
       </div>
       <AssistantConsole
         initialRequests={requests}
         initialConversations={conversations}
         switches={view.effective}
-        after={
-          <>
-            <AssistantControls view={view} memory={memory} />
-            <AssistantMemory view={memory} />
-            <AssistantActivity lines={audit === null ? null : activityLines(audit)} />
-          </>
-        }
+        initialView={initialView}
+        memory={memory}
+        views={{
+          memory: <AssistantMemory view={memory} />,
+          controls: <AssistantControls view={view} memory={memory} />,
+          activity: <AssistantActivity lines={audit === null ? null : activityLines(audit)} />,
+        }}
       />
     </div>
   )

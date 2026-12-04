@@ -202,6 +202,7 @@ const REASON_LABELS: Record<string, string> = {
   settings_unreadable: 'the settings could not be read',
   unknown_tool: 'not something the assistant may do',
   phase_mismatch: 'not allowed at that step',
+  confirmation_invalid: 'the confirmation had expired or was not valid',
   actions_switched_off: 'research requests were switched off',
   keep_thirty_days: 'keep for 30 days',
   keep_ninety_days: 'keep for 90 days',

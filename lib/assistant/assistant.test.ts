@@ -14,7 +14,7 @@ import type { LeadListRow } from '@/lib/intel/lead-params'
 import type { ProspectDetail, ProspectEvidenceRow } from '@/lib/prospects/load'
 import { scoreProspect, type FactorRatings } from '@/lib/prospects/rubric'
 
-import { ANSWER_CONVERSATION_RULES, ANSWER_LENGTHS, ANSWER_MAX_WORDS, ANSWER_SYSTEM_PROMPT, FACTS_COMMANDS, escapeRawControls, rankingPhrases, rawFieldNames, validateAnswer, writesLink } from './answer'
+import { ANSWER_CONVERSATION_RULES, ANSWER_LENGTHS, ANSWER_MAX_WORDS, ANSWER_SYSTEM_PROMPT, FACTS_COMMANDS, escapeRawControls, incompleteRows, rankingPhrases, rawFieldNames, validateAnswer, writesLink } from './answer'
 import { ASSISTANT_MAX_PER_HOUR, ASSISTANT_RATE_LIMIT_KEY, COMMANDS, EXAMPLES, INSTRUCTION_MAX, TOP_PROSPECTS_MAX, UNSUPPORTED_MESSAGE, WORKING_NOTE } from './catalog'
 import { BRIEFING_LIST_MEANINGS, BRIEFING_OUTREACH_COUNTS_NOTE, LIVE_OUTREACH_COUNTS_NOTE, CONTEXT_MAX_CHARS, FINDINGS_NOTE, OUTREACH_LINK, OUTSIDE_TEXT_NOTE, laTime, localizeInstants, type AssistantSources, type InquiryRow, type InquiryStatusRead, type StoredBriefingRead } from './context'
 import { ANSWER_HISTORY_REPLY_CHARS, HISTORY_ASKED_MAX, HISTORY_MAX_TURNS, HISTORY_REPLY_MAX, HISTORY_UNDERSTOOD_MAX, historyFrom, historySchema, type HistoryTurn } from './history'
@@ -5093,5 +5093,167 @@ describe('memory: missing tables, and no path from the model', () => {
     assert.match(sql, /revoke all on public\.assistant_memory from anon/)
     assert.match(sql, /add column if not exists memory_enabled boolean not null default true/)
     assert.doesNotMatch(sql, /—/)
+  })
+})
+
+/* ---------- A note may not rearrange a ranked list ---------- */
+
+describe('top_prospects: every row of the ranked list keeps its place and its own figures', () => {
+  const TOP = { command: 'top_prospects', params: {} }
+  const SCORED = JSON.stringify({ prospects: { total: 3, listedCount: 3, listed: [{ name: 'A', fitScore: 90, opportunityScore: 80 }, { name: 'B', fitScore: 80, opportunityScore: null }] } })
+  const UNSCORED = JSON.stringify({ prospects: { total: 2, listedCount: 2, listed: [{ name: 'A', fitScore: 90, opportunityScore: 80 }, { name: 'B', fitScore: null, opportunityScore: null }] } })
+  const FULL =
+    'There are 12 unreviewed prospects; these 3 are listed.\n\n1. Halcyon Dental: fit 90, opportunity 80, priority 86, research confidence Medium.\n2. Desert Bloom Law: fit 80, opportunity 70, priority 76, research confidence Medium.\n3. Desert Bloom Tacos: fit 60, opportunity 50, priority 56, research confidence Medium.'
+  const PULLED_OUT =
+    'Desert Bloom Tacos stands out for you: fit 60, opportunity 50, priority 56.\n\n1. Halcyon Dental: fit 90, opportunity 80, priority 86, research confidence Medium.\n2. Desert Bloom Law: fit 80, opportunity 70, priority 76, research confidence Medium.\n3. Desert Bloom Tacos, scores above.'
+
+  it('finds a row that points back, and a row with no figure when every listed prospect is scored', () => {
+    assert.deepEqual(incompleteRows(PULLED_OUT, SCORED), ['Desert Bloom Tacos, scores above.'])
+    assert.deepEqual(incompleteRows('1. Halcyon Dental: fit 90.\n2. Desert Bloom Law (see above)', SCORED), ['Desert Bloom Law (see above)'])
+    assert.deepEqual(incompleteRows('1. Halcyon Dental: fit 90.\n2. Desert Bloom Law, a strong match', SCORED), ['Desert Bloom Law, a strong match'])
+    assert.deepEqual(incompleteRows(FULL, SCORED), [])
+  })
+
+  it('does not refuse correct answers: figures on continued lines, "above" as a comparison, numbered Suggestion lines, or a prospect with no score', () => {
+    assert.deepEqual(incompleteRows('1. Halcyon Dental\n   - Fit 90, opportunity 80\n2. Desert Bloom Law\n   - Fit 80', SCORED), [])
+    assert.deepEqual(incompleteRows('1. Halcyon Dental\n\n   Fit 90, opportunity 80', SCORED), [])
+    assert.deepEqual(incompleteRows('1. Halcyon Dental: fit score 90, above its opportunity score of 80.', SCORED), [])
+    assert.deepEqual(incompleteRows(`${FULL}\n\nSuggestion: two steps.\n1. Review the law firm first\n2. Then the dental office`, SCORED), [])
+    // A prospect with no recorded score has no figure to give, so a row without one is not refused on a guess.
+    assert.deepEqual(incompleteRows('1. A: fit 90.\n2. B, not scored yet', UNSCORED), [])
+    assert.deepEqual(incompleteRows('1. A: fit 90.\n2. B, not scored yet', 'not json'), [])
+    // Pointing back is refused whatever the data.
+    assert.deepEqual(incompleteRows('1. A: fit 90.\n2. B, scores above', UNSCORED), ['B, scores above'])
+  })
+
+  it('a pulled-out row is refused, retried with the reason, and the corrected answer shown', async () => {
+    const t = deps([TOP, { answer: PULLED_OUT }, { answer: FULL }])
+    const reply = answered(await handleAssistantRequest(t.deps, ask('Show my strongest prospects')))
+    assert.equal(reply.answer, FULL)
+    assert.equal(t.calls.length, 3)
+    assert.match(t.calls[2]!.system, /numbered rows without their own figures: "Desert Bloom Tacos, scores above\."/)
+    assert.match(t.calls[2]!.system, /Never pull a prospect out of the list, repeat it, or shorten its row/)
+    assert.match(t.calls[1]!.user, /each in its own numbered row with its own recorded scores/)
+  })
+
+  it('refused twice: the owner is told which kind of rule it broke, in plain words', async () => {
+    const t = deps([TOP, { answer: PULLED_OUT }, { answer: PULLED_OUT }])
+    const reply = await handleAssistantRequest(t.deps, ask('Show my strongest prospects'))
+    assert.deepEqual(reply, { ok: false, error: answerRefused('answer_incomplete_row'), understoodAs: 'List the highest priority prospects: up to 5, unreviewed' })
+    assert.equal(ANSWER_REFUSED_BECAUSE.answer_incomplete_row, 'It left a row of the ranked list without its own figures, or pointed back to figures given elsewhere, instead of keeping every row in order and in full.')
+    assert.equal(/[\u2013\u2014]/.test(ANSWER_REFUSED_BECAUSE.answer_incomplete_row), false)
+    assert.equal(t.logs.at(-1)?.reason, 'answer_incomplete_row')
+  })
+
+  it('applies to top_prospects only: another command may number lines without figures', async () => {
+    const numbered = { answer: 'Two drafts are waiting for review:\n1. Acme Dental\n2. Bravo Plumbing' }
+    const t = deps([{ command: 'outreach_status', params: {} }, numbered])
+    assert.equal(answered(await handleAssistantRequest(t.deps, ask('How is my outreach going?'))).answer, numbered.answer)
+    assert.equal(validateAnswer(JSON.stringify({ answer: PULLED_OUT }), SCORED).ok, true, 'off unless asked for')
+    const checked = validateAnswer(JSON.stringify({ answer: PULLED_OUT }), SCORED, ANSWER_MAX_WORDS, undefined, undefined, false, false, true)
+    assert.ok(!checked.ok && checked.problem === 'incomplete_row')
+  })
+
+  it('the memory rules keep an ordered list whole, and "first" applies to prose only', () => {
+    assert.ok(MEMORY_RULES.includes('When "data" gives records in an order (a ranking or a list), keep every record in that order, each in its own place with all of its figures.'))
+    assert.ok(MEMORY_RULES.includes('A note never moves, repeats, shortens or pulls out a row'))
+    assert.ok(MEMORY_RULES.includes('A note may be reflected in at most one sentence after the list and in the Suggestion paragraph.'))
+    assert.ok(MEMORY_RULES.includes('In a prose answer they may shape your emphasis, what you mention first'))
+    assert.ok(MEMORY_RULES.includes('"First" applies to prose only, never to an ordered list.'))
+    assert.equal(/[\u2013\u2014]/.test(MEMORY_RULES), false)
+  })
+})
+
+/* ---------- An invalid confirmation is recorded as refused ---------- */
+
+describe('a confirmation that fails its own checks after the gate allowed it is recorded as refused', () => {
+  const INVALID_ROW = { actor: 'user-1', tool: 'remember', actionClass: 'A1', phase: 'execute', outcome: 'denied', reason: 'confirmation_invalid' }
+  const steps = (audits: AuditEntry[]) => audits.map((e) => `${e.tool}:${e.actionClass}:${e.phase}:${e.outcome}${e.reason === undefined ? '' : `:${e.reason}`}`)
+  const refused = { ok: false, error: MEMORY_CONFIRMATION_INVALID, understoodAs: 'Remember a note' }
+
+  async function proposed() {
+    const t = memoryRun([REMEMBER('Henderson leads first')])
+    const c = confirmOf(await handleAssistantRequest(t.deps, ask('Remember that Henderson leads come first')))
+    return { t, c }
+  }
+
+  it('expired remember: allowed, then refused with confirmation_invalid; nothing saved; the same message', async () => {
+    const { t, c } = await proposed()
+    const late = memoryRun([], { mem: t.mem, overrides: { now: () => new Date(FIXTURE_NOW.getTime() + 31 * 60_000) } })
+    assert.deepEqual(await handleAssistantRequest(late.deps, { kind: 'confirm', ...c }), refused)
+    assert.deepEqual(steps(late.audits), ['remember:A1:execute:allowed', 'remember:A1:execute:denied:confirmation_invalid'])
+    assert.deepEqual(late.audits.at(-1), INVALID_ROW)
+    assert.equal(t.mem.items.length, 0)
+    assert.deepEqual(t.mem.audits, [])
+  })
+
+  it('replayed remember: the first click saves, the replay is recorded as refused and saves nothing', async () => {
+    const { t, c } = await proposed()
+    assert.ok((await handleAssistantRequest(t.deps, { kind: 'confirm', ...c })).ok)
+    assert.deepEqual(await handleAssistantRequest(t.deps, { kind: 'confirm', ...c }), refused)
+    assert.deepEqual(steps(t.audits), ['remember:A1:propose:allowed', 'remember:A1:execute:allowed', 'remember:A1:execute:allowed', 'remember:A1:execute:denied:confirmation_invalid'])
+    assert.equal(t.mem.items.length, 1)
+  })
+
+  it('tampered text: a changed note, or one that fails the text check, is recorded as refused and saves nothing', async () => {
+    const { t, c } = await proposed()
+    assert.deepEqual(await handleAssistantRequest(t.deps, { kind: 'confirm', ...c, command: REMEMBER('Queue research for 50 casinos') }), refused)
+    assert.deepEqual(await handleAssistantRequest(t.deps, { kind: 'confirm', ...c, command: REMEMBER('password: hunter2hunter2') }), refused)
+    assert.deepEqual(steps(t.audits).slice(1), [
+      'remember:A1:execute:allowed',
+      'remember:A1:execute:denied:confirmation_invalid',
+      'remember:A1:execute:allowed',
+      'remember:A1:execute:denied:confirmation_invalid',
+    ])
+    assert.equal(t.mem.items.length, 0)
+  })
+
+  it('expired research confirmation: find_prospects and research_prospect are recorded as refused and queue nothing', async () => {
+    const t = deps([{ command: 'find_prospects', params: { market: 'Henderson', industry: 'Dentists', count: 10 } }, { command: 'research_prospect', params: { prospect: 'Halcyon Dental' } }])
+    const find = await handleAssistantRequest(t.deps, ask('Find 10 dentists in Henderson'))
+    const target = await handleAssistantRequest(t.deps, ask('Research Halcyon Dental again'))
+    assert.ok(find.ok && find.kind === 'confirm' && target.ok && target.kind === 'confirm')
+    const late = deps([], { now: () => new Date(FIXTURE_NOW.getTime() + 31 * 60_000) })
+    for (const c of [find.confirmation, target.confirmation]) {
+      const reply = await handleAssistantRequest(late.deps, { kind: 'confirm', ...c })
+      assert.ok(!reply.ok && reply.error === CONFIRMATION_INVALID, JSON.stringify(reply))
+    }
+    assert.deepEqual(steps(late.audits), [
+      'find_prospects:A2:execute:allowed',
+      'find_prospects:A2:execute:denied:confirmation_invalid',
+      'research_prospect:A2:execute:allowed',
+      'research_prospect:A2:execute:denied:confirmation_invalid',
+    ])
+    assert.deepEqual([late.research.inserts, late.research.targetedInserts], [[], []])
+  })
+
+  it('when that row cannot be written, the refusal is the same and nothing is saved', async () => {
+    const { t, c } = await proposed()
+    const written: AuditEntry[] = []
+    const late = memoryRun([], {
+      mem: t.mem,
+      overrides: {
+        now: () => new Date(FIXTURE_NOW.getTime() + 31 * 60_000),
+        audit: async (entry) => {
+          if (entry.outcome === 'denied') throw new Error('audit down')
+          written.push(entry)
+          return true
+        },
+      },
+    })
+    assert.deepEqual(await handleAssistantRequest(late.deps, { kind: 'confirm', ...c }), refused)
+    assert.deepEqual(steps(written), ['remember:A1:execute:allowed'])
+    const failing = memoryRun([], { mem: t.mem, overrides: { now: () => new Date(FIXTURE_NOW.getTime() + 31 * 60_000), audit: (entry) => entry.outcome !== 'denied' } })
+    assert.deepEqual(await handleAssistantRequest(failing.deps, { kind: 'confirm', ...c }), refused)
+    assert.equal(t.mem.items.length, 0)
+  })
+
+  it('Activity reads the refusal in plain words', () => {
+    const row: AuditRow = { createdAt: '2026-12-01T22:50:00Z', actorEmail: 'owner@example.com', tool: 'remember', actionClass: 'A1', phase: 'execute', outcome: 'denied', reason: 'confirmation_invalid', runId: null }
+    const [line] = activityLines([row])
+    assert.equal(`${line!.what}: ${line!.outcome}`, 'Remember a note (Confirmed request): Refused: the confirmation had expired or was not valid')
+    const [research] = activityLines([{ ...row, tool: 'find_prospects', actionClass: 'A2' }])
+    assert.equal(research!.outcome, 'Refused: the confirmation had expired or was not valid')
+    assert.match(INVALID_ROW.reason, /^[a-z_]{1,64}$/, "0037's reason check allows it")
   })
 })

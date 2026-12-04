@@ -1,11 +1,14 @@
 /**
  * Pure view logic for the assistant page (/intel/ai): which conversation is
  * selected, what the conversation heading says, what a new conversation
- * shows, the Conversations count and the rail's short time. No data is
- * read or written here.
+ * shows, the Conversations count, the rail's short time, and the page's tabs
+ * (the views, the URL that names one, the counts beside them and the keys
+ * that move between them). No data is read or written here.
  */
 
 import { CONVERSATIONS_LIST_MAX, type ConversationsView } from '@/lib/assistant/conversations'
+import type { MemoryView } from '@/lib/assistant/memory'
+import type { ResearchRequestsResult } from '@/lib/assistant/research'
 import { BRIEFING_TIME_ZONE, localDateString } from '@/lib/briefing/dates'
 
 export const NEW_CONVERSATION_HEADING = 'New conversation'
@@ -70,4 +73,92 @@ export function railTime(iso: string, now: Date): string {
   if (day === today) return new Intl.DateTimeFormat('en-US', time).format(date)
   if (day.slice(0, 4) === today.slice(0, 4)) return new Intl.DateTimeFormat('en-US', { ...time, month: 'short', day: 'numeric' }).format(date)
   return new Intl.DateTimeFormat('en-US', { ...time, month: 'short', day: 'numeric', year: 'numeric' }).format(date)
+}
+
+/* ---------- The page's views (tabs) ---------- */
+
+/** The views, in tab order. Conversation is the default. */
+export const ASSISTANT_VIEWS = ['conversation', 'memory', 'research', 'controls', 'activity'] as const
+export type AssistantView = (typeof ASSISTANT_VIEWS)[number]
+export const DEFAULT_ASSISTANT_VIEW: AssistantView = 'conversation'
+
+export const ASSISTANT_VIEW_LABELS: Record<AssistantView, string> = {
+  conversation: 'Conversation',
+  memory: 'Memory',
+  research: 'Research',
+  controls: 'Controls',
+  activity: 'Activity',
+}
+
+/** The search parameter that names the view: /intel/ai?view=memory. The default view has none. */
+export const VIEW_PARAM = 'view'
+
+/** The view a URL names. Missing, repeated, unknown or oddly cased: Conversation. */
+export function parseAssistantView(value: string | readonly string[] | null | undefined): AssistantView {
+  if (typeof value !== 'string') return DEFAULT_ASSISTANT_VIEW
+  return (ASSISTANT_VIEWS as readonly string[]).includes(value) ? (value as AssistantView) : DEFAULT_ASSISTANT_VIEW
+}
+
+/**
+ * The search string for a view, keeping every other parameter as it was:
+ * "?view=memory", or "" for Conversation with nothing else. search is the
+ * current location.search, with or without its "?".
+ */
+export function viewSearch(view: AssistantView, search: string): string {
+  const params = new URLSearchParams(search)
+  if (view === DEFAULT_ASSISTANT_VIEW) params.delete(VIEW_PARAM)
+  else params.set(VIEW_PARAM, view)
+  const text = params.toString()
+  return text.length === 0 ? '' : `?${text}`
+}
+
+/** Research requests still waiting to be picked up or being researched now. */
+export function activeResearchCount(result: ResearchRequestsResult): number {
+  if (!result.ok) return 0
+  return result.requests.filter((request) => request.stateLabel === 'Queued' || request.stateLabel === 'Being researched').length
+}
+
+/** A count beside a tab, with the words a screen reader hears after it. */
+export type TabCount = { value: number; spoken: string }
+
+/**
+ * The counts beside the tabs: Memory, the number of notes (when they could
+ * be read); Research, the requests waiting or in progress, only above zero.
+ * No other tab has one.
+ */
+export function tabCounts(memory: MemoryView, research: ResearchRequestsResult): Partial<Record<AssistantView, TabCount>> {
+  const counts: Partial<Record<AssistantView, TabCount>> = {}
+  if (memory.ok) counts.memory = { value: memory.items.length, spoken: memory.items.length === 1 ? '1 note' : `${memory.items.length} notes` }
+  const active = activeResearchCount(research)
+  if (active > 0) counts.research = { value: active, spoken: active === 1 ? '1 request waiting or in progress' : `${active} requests waiting or in progress` }
+  return counts
+}
+
+/** Where a key moves focus in the tab row: Left and Right wrap around, Home and End go to the ends. Any other key: null. */
+export function tabIndexForKey(key: string, current: number, count: number): number | null {
+  if (count <= 0) return null
+  if (key === 'ArrowRight') return (current + 1) % count
+  if (key === 'ArrowLeft') return (current - 1 + count) % count
+  if (key === 'Home') return 0
+  if (key === 'End') return count - 1
+  return null
+}
+
+/** Whether the Memory view opens with the line that "Use memory in answers" is off. Unknown is not off. */
+export function memoryUseOff(memory: MemoryView): boolean {
+  return memory.ok && memory.enabled === false
+}
+
+/** A switch's state at a glance, beside its name on the Controls view. */
+export type SwitchChip = { label: 'On' | 'Off' | 'Off in server settings'; tone: 'positive' | 'neutral' | 'warning' }
+
+/**
+ * What the assistant does right now, not only what is stored: off in the
+ * server environment is its own state, since the switch here cannot turn it
+ * on. A switch with no environment setting ("Use memory in answers") passes
+ * environment true; unknown is shown as off, as it behaves.
+ */
+export function switchChip(environment: boolean, effective: boolean | null): SwitchChip {
+  if (!environment) return { label: 'Off in server settings', tone: 'warning' }
+  return effective === true ? { label: 'On', tone: 'positive' } : { label: 'Off', tone: 'neutral' }
 }

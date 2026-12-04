@@ -136,13 +136,21 @@ export function decide(tool: string, phase: PolicyPhase, switches: Switches): Po
  * carries the actor id; the row also keeps the signed-in email so the
  * activity view can say who.
  */
+/**
+ * Why an audited step was refused: a gate decision (DenyReason), or, after
+ * the gate allowed a confirm click, a confirmation that failed its own checks
+ * (signature, age, the second text check or its one-time id). The gate itself
+ * never returns confirmation_invalid.
+ */
+export type AuditReason = DenyReason | 'confirmation_invalid'
+
 export type AuditEntry = {
   actor: string
   tool: string
   actionClass: ActionClass | 'none' | 'owner'
   phase: PolicyPhase | 'control'
   outcome: 'allowed' | 'denied' | 'queued' | 'switched_on' | 'switched_off'
-  reason?: DenyReason
+  reason?: AuditReason
   runId?: string
 }
 

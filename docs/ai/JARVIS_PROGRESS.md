@@ -1730,6 +1730,136 @@ components. Assistant tests: 312 passed, 0 failed. Full suite: 1,343 passed,
 0 failed. Not checked in a browser or against the live model. The
 migration is not applied to the project.
 
+### J7 follow-up: tabs, ranked lists kept whole, refused confirmations recorded (same branch, uncommitted)
+
+Same branch, `jarvis/j7-memory`, on top of `8cb8408`. Not committed, not
+pushed, not merged, not deployed. No migration written or changed: the new
+audit reason fits 0037's reason check (`^[a-z_]{1,64}$`), and A1 and the
+other values are already allowed by 0039. Not changed: `lib/briefing/`,
+Intel measurement logic, outreach sending, the research runner.
+
+**1. `/intel/ai` is tabbed.** One tab row under the page intro:
+Conversation (default), Memory, Research, Controls, Activity. One view at
+a time. This replaces the placement in the J7 section above: Memory,
+Research requests, Controls and Activity are no longer stacked under the
+conversation.
+- **Conversation:** the open conversation, the Instruction box, "What it
+  can do" and the Conversations rail (right from lg, the closed section at
+  the top below lg), as before. The rail is on this view only.
+- **Other views:** full content width at `max-w-3xl`, each titled with a
+  real heading at `intel-title` size; sub-sections keep Panel.
+- **State is kept:** every view stays mounted and the inactive ones carry
+  the `hidden` attribute. Nothing navigates, so `AssistantConsole` never
+  remounts: entries, a pending confirmation or choice, and typed
+  Instruction text all survive switching.
+- **URL:** `?view=memory` (none for Conversation). The page reads it on
+  the server, so a reload or shared link opens that view with no flash. A
+  click pushes a history entry and Back and Forward move between views;
+  arrow keys replace the entry, so keyboarding along the row does not fill
+  the Back button. Unknown, repeated or oddly cased values open
+  Conversation.
+- **Counts:** Memory shows the number of notes (when they could be read);
+  Research shows requests Queued or Being researched, only above zero;
+  read to screen readers with their words ("3 notes").
+- **Tab semantics:** tablist, tab, tabpanel, `aria-selected`,
+  `aria-controls`, `aria-labelledby`, roving tabindex, Left and Right
+  (wrapping), Home and End, and the Intel focus ring. On a phone the row
+  scrolls sideways inside itself and never wraps.
+- **Look:** active tab in semibold foreground with a `cobalt-primary`
+  underline on the row's bottom border; inactive tabs `text-meta` (8.1:1 on
+  white, 7.7:1 on the page); the underline is 5.1:1 against white. No
+  icons, pills, shadows or new colours.
+- **Controls:** each switch shows its state as a StatusChip beside its name
+  (On positive, Off neutral, "Off in server settings" warning when the
+  environment forces it off), the existing sentences under it, and Turn on
+  or Turn off on the right. `StatusChip` is now exported from
+  `StatusChip.tsx` for this. One wording change: "recorded in Activity
+  below" is now "recorded under Activity", since Activity is no longer
+  below.
+- **Memory:** each note its own row, saved date as a meta line, Edit and
+  Delete on the right from md and under the note below md. "Delete all
+  notes" sits at the foot of the notes list, in a different panel from
+  "Save note", and keeps its second click. When "Use memory in answers" is
+  off, one line at the top says so with a link that switches to Controls.
+- **No automatic switch:** saving a note or queueing research does not
+  change the view.
+- **Logic:** view names, URL parsing, counts, the arrow keys, the switch
+  chip and the memory-off line are pure functions in
+  `lib/intel/assistant-view.ts`, tested in `lib/intel/assistant-view.test.ts`.
+
+**2. A saved note may not rearrange a ranked list.**
+- **The rule:** `MEMORY_RULES` now says that when "data" gives records in an
+  order, the answer keeps every record in that order, each in its own place
+  with all its figures; a note never moves, repeats, shortens or pulls out a
+  row, and may be reflected in at most one sentence after the list and in
+  the Suggestion. "What you mention first" is now limited to prose.
+- **The check:** a check in code, `top_prospects` only (`incompleteRows`
+  in `answer.ts`). Before the Suggestion paragraph, a numbered row that
+  points back ("scores above", "see above", "as above") is refused. So is a
+  numbered row with no figure at all, but only when every listed prospect
+  has a recorded score, so a prospect with none is never refused on a
+  guess. A row continues on indented or bulleted lines, so figures on the
+  next line count. "above" followed by another word ("score above its
+  opportunity score") does not count. Retried once with the rows named,
+  like the other checks.
+- **If the retry fails too:** the refusal reason is
+  `answer_incomplete_row`, worded in `ANSWER_REFUSED_BECAUSE`.
+- **Task wording:** the `top_prospects` task now asks for "each in its own
+  numbered row with its own recorded scores".
+- **Still rule-only:** the check does not catch a prospect pulled out above
+  the list while its own row stays complete.
+
+**3. An invalid confirmation is recorded as refused.**
+- **When:** in `confirmResearch` and `confirmRemember`, after the gate has
+  allowed the execute step, a confirmation can fail its signature, its age,
+  the second text check (remember) or its one-time id (a replay).
+- **What is recorded:** one more audit entry: same tool and action class,
+  phase execute, outcome denied, reason `confirmation_invalid`.
+- **What does not change:** nothing is saved or queued and the message is
+  the same as before. If that entry cannot be written, the refusal is still
+  the same.
+- **Types:** `policy.ts` adds `AuditReason = DenyReason |
+  'confirmation_invalid'` for `AuditEntry.reason`. `PolicyDecision` keeps
+  `DenyReason`, since the gate never returns it.
+- **Activity:** reads "Remember a note (Confirmed request): Refused: the
+  confirmation had expired or was not valid".
+
+**Verification:**
+- **Typecheck:** clean.
+- **Lint:** 0 errors, 297 warnings before and after, the same list line
+  for line.
+- **Tests:** assistant tests 324 passed, 0 failed (12 new). View tests 21
+  passed (8 new). Full suite, all 74 test files: 1,363 passed, 0 failed.
+- **Browser:** checked in headless Google Chrome through `playwright-core`
+  against the running dev server, at 1440, 1024 and 390 wide; 114 checks,
+  0 failed.
+  - **What ran:** the real page components with fixture data, on a
+    temporary route under `/intel` outside the signed-in group, deleted
+    afterwards. The `askAssistant` action was answered from the browser
+    side with a remember confirmation, so no model call and no database
+    were involved.
+  - **Checked at each width:**
+    - each tab by click: one panel shown, URL, `aria-selected`, roving
+      tabindex, the rail only on Conversation
+    - the keyboard: Left and Right with wrapping, Home, End, the focus
+      ring, and Tab leaving the row
+    - a reload on each view, and an unknown view falling back to
+      Conversation
+    - Back and Forward between views
+    - a pending "Save to memory" confirmation surviving a switch to Memory
+      and back, and survived Back
+    - typed Instruction text surviving switches and Back
+    - asking not switching the view
+    - the memory-off link opening Controls
+    - the tab row on one line, scrolling inside itself at 390
+    - no horizontal page scroll on any view, and no console errors
+- **Not verified:**
+  - the real `/intel/ai` signed in, with live data
+  - a real confirm click, a real save or queue, and `router.refresh` after
+    them
+  - a screen reader
+  - the new answer check against the live model
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a
@@ -1751,8 +1881,9 @@ migration is not applied to the project.
 
 1. Owner exercises the research requests switch, cancel-on-off with a real
    waiting run, and a research request confirmed from a conversation.
-2. Owner reviews J7 (memory) and migration `0039` from the pushed branch,
-   then follows its go-live order below.
+2. Owner reviews J7 (memory), its follow-up (tabs, ranked lists, refused
+   confirmations recorded) and migration `0039`, then follows the J7
+   go-live order above. The follow-up is not committed yet.
 3. Latest against earlier evidence after a research rerun, since it affects
    score explanations.
 

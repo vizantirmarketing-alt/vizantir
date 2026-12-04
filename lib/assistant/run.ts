@@ -130,6 +130,7 @@ export const FAILURE_REASONS = [
   'answer_unsupported_ranking',
   'answer_raw_field_name',
   'answer_relative_period',
+  'answer_incomplete_row',
   'clients_unavailable',
   'client_not_found',
   'research_check_error',
@@ -341,6 +342,7 @@ export const ANSWER_REFUSED_BECAUSE: Record<AnswerRefusal, string> = {
   answer_unsupported_ranking: 'It ranked items by urgency or importance outside its Suggestion paragraph.',
   answer_raw_field_name: 'It wrote a raw data field name instead of plain words.',
   answer_relative_period: 'It named a period loosely, such as "last month", instead of by its dates.',
+  answer_incomplete_row: 'It left a row of the ranked list without its own figures, or pointed back to figures given elsewhere, instead of keeping every row in order and in full.',
 }
 
 export const BRIEFING_FIGURES_INTRO = 'The written summary could not be produced, so these are the recorded figures from the briefing and the live check.'
@@ -433,6 +435,7 @@ export function messageFor(reason: FailureReason): string {
     case 'answer_unsupported_ranking':
     case 'answer_raw_field_name':
     case 'answer_relative_period':
+    case 'answer_incomplete_row':
       return answerRefused(reason)
     case 'clients_unavailable':
       return CLIENTS_UNAVAILABLE
@@ -886,6 +889,25 @@ async function gateCommand(
   return fail(failureFor(decision.reason))
 }
 
+/**
+ * A confirm click the gate allowed whose confirmation then failed its own
+ * checks (signature, age, the second text check, or a replayed one-time id).
+ * The allowed execute row is already written, so one more row records the
+ * refusal: same tool and action class, outcome denied, reason
+ * confirmation_invalid. Nothing was saved or queued. A failed write changes
+ * nothing: the refusal is the same.
+ */
+async function invalidConfirmation(
+  deps: AssistantDeps,
+  actor: string,
+  tool: 'find_prospects' | 'research_prospect' | 'remember',
+  fail: (reason: FailureReason) => AssistantReply,
+  reason: 'confirmation_invalid' | 'memory_confirmation_invalid',
+): Promise<AssistantReply> {
+  await record(deps, { actor, tool, actionClass: TOOL_REGISTRY[tool].actionClass, phase: 'execute', outcome: 'denied', reason: 'confirmation_invalid' })
+  return fail(reason)
+}
+
 function failureFor(reason: DenyReason): FailureReason {
   if (reason === 'assistant_off') return 'assistant_off'
   if (reason === 'actions_off') return 'actions_off'
@@ -975,7 +997,7 @@ async function confirmResearch(
   if (deps.signer === null) return fail('not_configured')
   const now = deps.now()
   if (!confirmationFresh(data.issuedAt, now) || !deps.signer.verify(confirmationPayload(user.id, request, data.issuedAt), data.token)) {
-    return fail('confirmation_invalid')
+    return invalidConfirmation(deps, user.id, command.command, fail, 'confirmation_invalid')
   }
   const limits = await checkResearchLimits(deps.research, user.email, request, now)
   if (!limits.ok) return limitRefusal(deps, limits, label, command.command)
@@ -1035,16 +1057,19 @@ async function confirmRemember(
   if (denied !== null) return denied
 
   const checked = checkMemoryText(command.params.text)
-  if (!checked.ok) return fail('memory_confirmation_invalid')
+  if (!checked.ok) return invalidConfirmation(deps, user.id, 'remember', fail, 'memory_confirmation_invalid')
   if (deps.signer === null) return fail('not_configured')
   if (!confirmationFresh(data.issuedAt, deps.now()) || !deps.signer.verify(memoryConfirmationPayload(user.id, checked.text, data.nonce, data.issuedAt), data.token)) {
-    return fail('memory_confirmation_invalid')
+    return invalidConfirmation(deps, user.id, 'remember', fail, 'memory_confirmation_invalid')
   }
   if (deps.memory === undefined) return memoryReply(deps, 'remember', label, 'memory_unavailable')
   const memory = deps.memory
   const nonce = data.nonce
   const saved = await guardedStore(() => memory.save(user.id, user.email, checked.text, nonce))
   if (!saved.ok) return saved.missing ? memoryReply(deps, 'remember', label, 'memory_unavailable') : fail('memory_error')
-  if (!saved.value.saved) return saved.value.why === 'full' ? memoryReply(deps, 'remember', label, 'memory_full') : fail('memory_confirmation_invalid')
+  if (!saved.value.saved) {
+    // A replayed one-time id: the save rolled back with nothing written, so its refusal is recorded here.
+    return saved.value.why === 'full' ? memoryReply(deps, 'remember', label, 'memory_full') : invalidConfirmation(deps, user.id, 'remember', fail, 'memory_confirmation_invalid')
+  }
   return { ok: true, kind: 'reply', command: 'remember', understoodAs: label, message: MEMORY_SAVED, links: [] }
 }

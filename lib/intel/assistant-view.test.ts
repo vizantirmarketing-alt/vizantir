@@ -3,7 +3,20 @@ import { describe, it } from 'node:test'
 
 import { CONVERSATIONS_LIST_MAX, type ConversationsView } from '@/lib/assistant/conversations'
 
+import type { MemoryView } from '@/lib/assistant/memory'
+import type { ResearchRequestsResult, ResearchRequestView } from '@/lib/assistant/research'
+
 import {
+  ASSISTANT_VIEWS,
+  ASSISTANT_VIEW_LABELS,
+  DEFAULT_ASSISTANT_VIEW,
+  activeResearchCount,
+  memoryUseOff,
+  parseAssistantView,
+  switchChip,
+  tabCounts,
+  tabIndexForKey,
+  viewSearch,
   NEW_CONVERSATION_HEADING,
   UNTITLED_CONVERSATION_HEADING,
   conversationCountLabel,
@@ -121,5 +134,87 @@ describe('assistant page: the rail\'s short last-updated time, in Los Angeles ti
   it('never names the time zone, and an unreadable time is returned as given', () => {
     for (const iso of ['2026-12-01T19:43:00.000Z', '2026-11-20T19:43:00.000Z', '2025-12-01T19:43:00.000Z']) assert.doesNotMatch(railTime(iso, NOW), /PST|PDT/)
     assert.equal(railTime('not a time', NOW), 'not a time')
+  })
+})
+
+/* ---------- The page's views ---------- */
+
+const memoryView = (n: number, enabled: boolean | null = true): MemoryView => ({
+  ok: true,
+  max: 50,
+  enabled,
+  items: Array.from({ length: n }, (_, i) => ({ id: `m${i}`, text: `note ${i}`, savedLabel: 'Saved Dec 1, 2026', editedLabel: null })) as Extract<MemoryView, { ok: true }>['items'],
+})
+
+const requestsOf = (...labels: ResearchRequestView['stateLabel'][]): ResearchRequestsResult => ({
+  ok: true,
+  requests: labels.map((stateLabel, i) => ({ id: `r${i}`, stateLabel }) as ResearchRequestView),
+})
+
+describe('the assistant page views', () => {
+  it('five views in tab order, Conversation first and the default, with plain labels', () => {
+    assert.deepEqual([...ASSISTANT_VIEWS], ['conversation', 'memory', 'research', 'controls', 'activity'])
+    assert.equal(DEFAULT_ASSISTANT_VIEW, 'conversation')
+    assert.deepEqual(Object.values(ASSISTANT_VIEW_LABELS), ['Conversation', 'Memory', 'Research', 'Controls', 'Activity'])
+  })
+
+  it('reads the view from the URL; missing, repeated, unknown or oddly cased falls back to Conversation', () => {
+    for (const view of ASSISTANT_VIEWS) assert.equal(parseAssistantView(view), view)
+    for (const value of [undefined, null, '', 'Memory', 'MEMORY', ' memory', 'settings', '__proto__', 'toString', ['memory', 'controls']]) {
+      assert.equal(parseAssistantView(value), 'conversation', JSON.stringify(value))
+    }
+  })
+
+  it('writes the view into the search string, keeping other parameters; Conversation has none', () => {
+    assert.equal(viewSearch('memory', ''), '?view=memory')
+    assert.equal(viewSearch('controls', '?view=memory'), '?view=controls')
+    assert.equal(viewSearch('conversation', '?view=memory'), '')
+    assert.equal(viewSearch('conversation', ''), '')
+    assert.equal(viewSearch('activity', '?x=1&view=memory'), '?x=1&view=activity')
+    assert.equal(viewSearch('conversation', 'x=1&view=memory'), '?x=1')
+    // Every view written survives being read back.
+    for (const view of ASSISTANT_VIEWS) assert.equal(parseAssistantView(new URLSearchParams(viewSearch(view, '?x=1')).get('view')), view)
+  })
+
+  it('Memory counts the notes when they could be read; Research counts waiting or in-progress requests only above zero; nothing else has a count', () => {
+    assert.deepEqual(tabCounts(memoryView(3), requestsOf('Queued', 'Being researched', 'Finished', 'Failed', 'Cancelled')), {
+      memory: { value: 3, spoken: '3 notes' },
+      research: { value: 2, spoken: '2 requests waiting or in progress' },
+    })
+    assert.deepEqual(tabCounts(memoryView(1), requestsOf('Queued')), { memory: { value: 1, spoken: '1 note' }, research: { value: 1, spoken: '1 request waiting or in progress' } })
+    assert.deepEqual(tabCounts(memoryView(0), requestsOf('Finished', 'Finished and updated')), { memory: { value: 0, spoken: '0 notes' } })
+    assert.deepEqual(tabCounts({ ok: false, missing: true, message: 'Memory is not set up.' }, { ok: false }), {})
+    assert.equal(activeResearchCount({ ok: false }), 0)
+    assert.equal(activeResearchCount(requestsOf()), 0)
+  })
+
+  it('arrow keys wrap around the row, Home and End go to the ends, other keys do nothing', () => {
+    assert.equal(tabIndexForKey('ArrowRight', 0, 5), 1)
+    assert.equal(tabIndexForKey('ArrowRight', 4, 5), 0)
+    assert.equal(tabIndexForKey('ArrowLeft', 0, 5), 4)
+    assert.equal(tabIndexForKey('ArrowLeft', 3, 5), 2)
+    assert.equal(tabIndexForKey('Home', 3, 5), 0)
+    assert.equal(tabIndexForKey('End', 1, 5), 4)
+    for (const key of ['Enter', ' ', 'Tab', 'ArrowUp', 'ArrowDown', 'a']) assert.equal(tabIndexForKey(key, 2, 5), null, key)
+    assert.equal(tabIndexForKey('ArrowRight', 0, 0), null)
+  })
+
+  it('switch states at a glance: On, Off, and Off in server settings when the environment forces it', () => {
+    assert.deepEqual(switchChip(true, true), { label: 'On', tone: 'positive' })
+    assert.deepEqual(switchChip(true, false), { label: 'Off', tone: 'neutral' })
+    assert.deepEqual(switchChip(true, null), { label: 'Off', tone: 'neutral' })
+    assert.deepEqual(switchChip(false, false), { label: 'Off in server settings', tone: 'warning' })
+    assert.deepEqual(switchChip(false, true), { label: 'Off in server settings', tone: 'warning' })
+  })
+
+  it('the Memory view says memory use is off only when it is known to be off', () => {
+    assert.equal(memoryUseOff(memoryView(2, false)), true)
+    assert.equal(memoryUseOff(memoryView(2, true)), false)
+    assert.equal(memoryUseOff(memoryView(2, null)), false)
+    assert.equal(memoryUseOff({ ok: false, missing: false, message: 'x' }), false)
+  })
+
+  it('no em-dashes in any label', () => {
+    for (const label of [...Object.values(ASSISTANT_VIEW_LABELS), 'Off in server settings']) assert.equal(/[\u2013\u2014]/.test(label), false)
   })
 })

@@ -20,7 +20,7 @@ import {
 } from '@/lib/prospects/rubric'
 import { cn } from '@/lib/utils'
 
-type StatusTone = 'new' | 'active' | 'success' | 'muted' | 'warning'
+export type StatusTone = 'new' | 'active' | 'success' | 'muted' | 'warning'
 
 const TONE_CLASS: Record<StatusTone, string> = {
   new: 'bg-cobalt-soft font-medium text-foreground',
@@ -38,7 +38,7 @@ const DOT_CLASS: Record<StatusTone, string> = {
   warning: 'bg-warning-severe',
 }
 
-function StatusChip({ tone, label }: { tone: StatusTone; label: string }) {
+export function StatusChip({ tone, label }: { tone: StatusTone; label: string }) {
   return (
     <span
       className={cn(

@@ -16,7 +16,18 @@ import { PICKUP_NOTE, type ResearchRequestsResult } from '@/lib/assistant/resear
 import type { ProspectCandidate } from '@/lib/assistant/resolve'
 import type { AssistantReply, PendingCommand } from '@/lib/assistant/run'
 import { KEEP_FOR_OPTIONS, keepForLabel, type ConversationsView, type KeepFor, type SavedTurn } from '@/lib/assistant/conversations'
-import { conversationCountLabel, conversationHeader, isSelectedConversation, listedConversations, railTime, showsCapabilities } from '@/lib/intel/assistant-view'
+import type { MemoryView } from '@/lib/assistant/memory'
+import {
+  conversationCountLabel,
+  conversationHeader,
+  isSelectedConversation,
+  listedConversations,
+  railTime,
+  showsCapabilities,
+  tabCounts,
+  type AssistantView,
+} from '@/lib/intel/assistant-view'
+import { AssistantTabList, AssistantTabPanel, AssistantViewSection, ShowViewProvider, useAssistantView } from '@/app/intel/_components/assistant/AssistantTabs'
 
 import {
   askAssistant,
@@ -440,16 +451,16 @@ function ConversationHeading({
 
 function ResearchRequests({ result, pending, onRefresh }: { result: ResearchRequestsResult; pending: boolean; onRefresh: () => void }) {
   return (
-    <Panel
+    <AssistantViewSection
       title="Research requests"
-      headerAction={
+      action={
         <TextAction pending={pending} pendingLabel="Refreshing…" onClick={onRefresh}>
           Refresh
         </TextAction>
       }
+      description={<p>Research queued from this page. {PICKUP_NOTE} Times are Los Angeles time.</p>}
     >
-      <div className="flex min-w-0 flex-col gap-2">
-        <p className="intel-secondary text-meta">Research queued from this page. {PICKUP_NOTE} Times are Los Angeles time.</p>
+      <Panel>
         {!result.ok ? (
           <p className="intel-body text-warning-severe" role="alert">
             {REQUESTS_UNREADABLE}
@@ -472,8 +483,8 @@ function ResearchRequests({ result, pending, onRefresh }: { result: ResearchRequ
             ))}
           </ul>
         )}
-      </div>
-    </Panel>
+      </Panel>
+    </AssistantViewSection>
   )
 }
 
@@ -483,25 +494,39 @@ function ResearchRequests({ result, pending, onRefresh }: { result: ResearchRequ
  * second one?") can be read in context; the server treats those turns as
  * untrusted text and still validates, gates and loads everything itself.
  *
- * Layout: from lg, the conversation in the main column and the Conversations
- * rail on the right; below lg, the rail is a closed section at the top. The
- * main column runs: the conversation's heading, its turns, the Instruction
- * box directly under the last turn, then What it can do (an empty new
- * conversation only), Research requests and `after` (Controls and Activity).
+ * Layout: one tab row (Conversation, Memory, Research, Controls, Activity),
+ * one view shown at a time, the view named in the URL. Every view stays
+ * mounted and the inactive ones are hidden, so the open conversation, a
+ * pending confirmation or choice, and typed Instruction text all survive
+ * switching away and back. Nothing here switches the view by itself.
+ *
+ * The Conversation view: from lg, the conversation in the main column and the
+ * Conversations rail on the right; below lg, the rail is a closed section at
+ * the top. The main column runs: the conversation's heading, its turns, the
+ * Instruction box directly under the last turn, then What it can do (an empty
+ * new conversation only). The other views use the full content width at a
+ * readable line length.
  */
 export function AssistantConsole({
   initialRequests,
   initialConversations,
   switches,
-  after,
+  initialView,
+  memory,
+  views,
 }: {
   initialRequests: ResearchRequestsResult
   initialConversations: ConversationsView
   switches: Switches
-  /** Panels that follow Research requests in the main column, in order. */
-  after?: ReactNode
+  /** The view the URL named when the page was loaded. */
+  initialView: AssistantView
+  /** The owner's memory, for the count beside the Memory tab. */
+  memory: MemoryView
+  /** The views rendered on the server, each in its own tab. */
+  views: { memory: ReactNode; controls: ReactNode; activity: ReactNode }
 }) {
   const router = useRouter()
+  const [view, showView] = useAssistantView(initialView)
   const [instruction, setInstruction] = useState('')
   const [entries, setEntries] = useState<Entry[]>([])
   /** The saved conversation this page is in, or null for a new one (created by its first saved turn). */
@@ -585,7 +610,7 @@ export function AssistantConsole({
       }
       setEntries((current) => [...current, { id: nextId.current++, saved: null, asked, reply, chosen: null, decision: null, notice }])
       if (reply.ok && reply.kind === 'queued') refresh()
-      // A note saved from the conversation: the Memory panel is the server's render, so refresh it.
+      // A note saved from the conversation: the Memory view is the server's render, so refresh it. The view does not switch.
       if (reply.ok && reply.kind === 'reply' && reply.command === 'remember') router.refresh()
     })
   }
@@ -706,139 +731,156 @@ export function AssistantConsole({
   }
 
   return (
-    // From lg: the conversation, then a 300px rail. The rail comes first in the markup so that below lg it is the
-    // section at the top of the page; from lg it is placed in the second column.
-    <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_300px] lg:gap-6">
-      <ConversationRail
-        view={conversations}
-        openId={conversationId}
-        openingId={openingId}
-        openError={openError}
-        busy={busy}
-        expanded={railExpanded}
-        onToggle={() => setRailExpanded((value) => !value)}
-        onOpen={open}
-        onNew={startNew}
-        onDeleteAll={removeAll}
-        onKeepFor={keepFor}
-        message={railMessage}
-      />
+    <ShowViewProvider show={showView}>
+      <div className="flex min-w-0 flex-col gap-4">
+        <AssistantTabList active={view} counts={tabCounts(memory, requests)} onSelect={showView} />
 
-      <div className="flex min-w-0 flex-col gap-4 lg:col-start-1 lg:row-start-1">
-        <ConversationHeading
-          key={conversationId ?? 'new'}
-          heading={heading}
-          canDelete={canDelete}
-          busy={busy}
-          onDelete={removeOpen}
-          headingRef={headingRef}
-          message={headingMessage}
-        />
-
-        {!switches.assistant ? (
-          <p className="intel-body text-warning-severe" role="status">
-            {ASSISTANT_OFF_NOTE}
-          </p>
-        ) : !switches.actions ? (
-          <p className="intel-secondary text-meta" role="status">
-            {switches.settingsUnreadable === true ? SETTINGS_UNREADABLE_NOTE : ACTIONS_OFF_NOTE}
-          </p>
-        ) : null}
-
-        {entries.length > 0 ? (
-          <p className="intel-secondary text-meta">
-            Follow-up questions are read with the last few turns of this conversation.
-            {conversationId === null ? ' It is saved from its first answered instruction.' : ''}
-          </p>
-        ) : null}
-
-        {entries.map((entry) =>
-          entry.saved !== null ? (
-            <SavedEntryView key={entry.id} turn={entry.saved} />
-          ) : (
-            <EntryView key={entry.id} entry={entry} pending={busy} onChoose={choose} onConfirm={confirm} onCancel={(item) => decide(item, 'cancelled')} />
-          ),
-        )}
-
-        {pending ? (
-          <p className="intel-secondary text-meta" role="status">
-            {WORKING_NOTE}
-          </p>
-        ) : null}
-
-        <div ref={latestRef} aria-hidden="true" />
-
-        <Panel>
-          <form
-            className="flex min-w-0 flex-col gap-2"
-            aria-busy={pending}
-            onSubmit={(event) => {
-              event.preventDefault()
-              submit()
-            }}
-          >
-            <label htmlFor="assistant-instruction" className="intel-body font-medium text-body">
-              Instruction
-            </label>
-            <textarea
-              ref={inputRef}
-              id="assistant-instruction"
-              value={instruction}
-              rows={2}
-              maxLength={INSTRUCTION_MAX}
-              placeholder={entries.length === 0 ? 'For example: What needs my attention today?' : 'Ask a follow-up, or something new'}
-              onChange={(event) => setInstruction(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault()
-                  submit()
-                }
-              }}
-              className={`${fieldClassName} leading-relaxed`}
+        <AssistantTabPanel view="conversation" active={view}>
+          {/* From lg: the conversation, then a 300px rail. The rail comes first in the markup so that below lg it is the
+              section at the top of the view; from lg it is placed in the second column. */}
+          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_300px] lg:gap-6">
+            <ConversationRail
+              view={conversations}
+              openId={conversationId}
+              openingId={openingId}
+              openError={openError}
+              busy={busy}
+              expanded={railExpanded}
+              onToggle={() => setRailExpanded((value) => !value)}
+              onOpen={open}
+              onNew={startNew}
+              onDeleteAll={removeAll}
+              onKeepFor={keepFor}
+              message={railMessage}
             />
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-              <p className="intel-secondary text-meta">
-                {instruction.length} of {INSTRUCTION_MAX} characters.
-                {/* Only with a hardware keyboard and a fine pointer; touch keyboards have no Shift and Enter. CSS only, so server and client render the same markup. */}
-                <span className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline"> Enter asks; Shift and Enter adds a line.</span>
-              </p>
-              <Button type="submit" size="sm" disabled={busy || instruction.trim().length === 0} className={primaryButtonClassName}>
-                {pending ? 'Working…' : 'Ask'}
-              </Button>
+
+            <div className="flex min-w-0 flex-col gap-4 lg:col-start-1 lg:row-start-1">
+              <ConversationHeading
+                key={conversationId ?? 'new'}
+                heading={heading}
+                canDelete={canDelete}
+                busy={busy}
+                onDelete={removeOpen}
+                headingRef={headingRef}
+                message={headingMessage}
+              />
+
+              {!switches.assistant ? (
+                <p className="intel-body text-warning-severe" role="status">
+                  {ASSISTANT_OFF_NOTE}
+                </p>
+              ) : !switches.actions ? (
+                <p className="intel-secondary text-meta" role="status">
+                  {switches.settingsUnreadable === true ? SETTINGS_UNREADABLE_NOTE : ACTIONS_OFF_NOTE}
+                </p>
+              ) : null}
+
+              {entries.length > 0 ? (
+                <p className="intel-secondary text-meta">
+                  Follow-up questions are read with the last few turns of this conversation.
+                  {conversationId === null ? ' It is saved from its first answered instruction.' : ''}
+                </p>
+              ) : null}
+
+              {entries.map((entry) =>
+                entry.saved !== null ? (
+                  <SavedEntryView key={entry.id} turn={entry.saved} />
+                ) : (
+                  <EntryView key={entry.id} entry={entry} pending={busy} onChoose={choose} onConfirm={confirm} onCancel={(item) => decide(item, 'cancelled')} />
+                ),
+              )}
+
+              {pending ? (
+                <p className="intel-secondary text-meta" role="status">
+                  {WORKING_NOTE}
+                </p>
+              ) : null}
+
+              <div ref={latestRef} aria-hidden="true" />
+
+              <Panel>
+                <form
+                  className="flex min-w-0 flex-col gap-2"
+                  aria-busy={pending}
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    submit()
+                  }}
+                >
+                  <label htmlFor="assistant-instruction" className="intel-body font-medium text-body">
+                    Instruction
+                  </label>
+                  <textarea
+                    ref={inputRef}
+                    id="assistant-instruction"
+                    value={instruction}
+                    rows={2}
+                    maxLength={INSTRUCTION_MAX}
+                    placeholder={entries.length === 0 ? 'For example: What needs my attention today?' : 'Ask a follow-up, or something new'}
+                    onChange={(event) => setInstruction(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !event.shiftKey) {
+                        event.preventDefault()
+                        submit()
+                      }
+                    }}
+                    className={`${fieldClassName} leading-relaxed`}
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                    <p className="intel-secondary text-meta">
+                      {instruction.length} of {INSTRUCTION_MAX} characters.
+                      {/* Only with a hardware keyboard and a fine pointer; touch keyboards have no Shift and Enter. CSS only, so server and client render the same markup. */}
+                      <span className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline"> Enter asks; Shift and Enter adds a line.</span>
+                    </p>
+                    <Button type="submit" size="sm" disabled={busy || instruction.trim().length === 0} className={primaryButtonClassName}>
+                      {pending ? 'Working…' : 'Ask'}
+                    </Button>
+                  </div>
+                </form>
+              </Panel>
+
+              {showsCapabilities(conversationId, entries.length, busy) ? (
+                <Panel title="What it can do">
+                  <div className="flex min-w-0 flex-col gap-2">
+                    <ul className="flex flex-col gap-1">
+                      {EXAMPLES.map((example) => (
+                        <li key={example.text}>
+                          <TextAction
+                            className="text-left"
+                            onClick={() => {
+                              setInstruction(example.prefill)
+                              inputRef.current?.focus()
+                            }}
+                          >
+                            {example.text}
+                          </TextAction>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="intel-secondary text-meta">
+                      It reads what the dashboard already stores. Beyond reading, it can queue a prospect research run, to find new prospects or to
+                      research a saved prospect again, and remember a note under Memory, each only after you confirm it. It does nothing else.
+                    </p>
+                  </div>
+                </Panel>
+              ) : null}
             </div>
-          </form>
-        </Panel>
+          </div>
+        </AssistantTabPanel>
 
-        {showsCapabilities(conversationId, entries.length, busy) ? (
-          <Panel title="What it can do">
-            <div className="flex min-w-0 flex-col gap-2">
-              <ul className="flex flex-col gap-1">
-                {EXAMPLES.map((example) => (
-                  <li key={example.text}>
-                    <TextAction
-                      className="text-left"
-                      onClick={() => {
-                        setInstruction(example.prefill)
-                        inputRef.current?.focus()
-                      }}
-                    >
-                      {example.text}
-                    </TextAction>
-                  </li>
-                ))}
-              </ul>
-              <p className="intel-secondary text-meta">
-                It reads what the dashboard already stores. Beyond reading, it can queue a prospect research run, to find new prospects or to
-                research a saved prospect again, and remember a note under Memory, each only after you confirm it. It does nothing else.
-              </p>
-            </div>
-          </Panel>
-        ) : null}
-
-        <ResearchRequests result={requests} pending={refreshing} onRefresh={refresh} />
-
-        {after}
+        <AssistantTabPanel view="memory" active={view}>
+          {views.memory}
+        </AssistantTabPanel>
+        <AssistantTabPanel view="research" active={view}>
+          <ResearchRequests result={requests} pending={refreshing} onRefresh={refresh} />
+        </AssistantTabPanel>
+        <AssistantTabPanel view="controls" active={view}>
+          {views.controls}
+        </AssistantTabPanel>
+        <AssistantTabPanel view="activity" active={view}>
+          {views.activity}
+        </AssistantTabPanel>
       </div>
-    </div>
+    </ShowViewProvider>
   )
 }

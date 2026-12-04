@@ -202,16 +202,18 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
   confirms (remember). Not built:
   starting the runner on demand. Scope is in `docs/intel/PLAN.md` section 8.
 - Conversations are saved (migration `0038`, `lib/assistant/conversations.ts`)
-  and listed in a Conversations rail, on the right from lg and a closed
-  section at the top below it, where the owner opens, continues or deletes
+  and listed in a Conversations rail on the Conversation tab, on the right
+  from lg and a closed section at the top below it, where the owner opens, continues or deletes
   them. They are server actions only; the model has no path to them.
 - A refused answer names the kind of rule it broke, one sentence per reason
   written in code (`ANSWER_REFUSED_BECAUSE` in `lib/assistant/run.ts`), never
   the model's text or the data.
 - Memory (migration `0039`, `lib/assistant/memory.ts`): short notes the
   owner saves, by a confirmed "remember" (action class A1, a signed one-time
-  confirmation over the exact text) or on the Memory panel, where they are
-  also edited and deleted; "Use memory in answers" sits in Controls. Notes
+  confirmation over the exact text) or on the Memory tab, where they are
+  also edited and deleted; "Use memory in answers" sits in Controls. A note
+  never reorders or shortens a ranked list (top_prospects rows are checked
+  in code). Notes
   go only to the answering call of model-written commands, in their own
   block beside the data, and may shape emphasis, never facts or what the
   assistant may do. Never sent to the routing call, never saved in a
@@ -230,8 +232,10 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
   next step are in `docs/ai/JARVIS_PROGRESS.md`. Every command passes the
   policy gate in `lib/assistant/policy.ts` (deny by default, two owner
   switches from the environment and the stored row, audited per decision).
-  Below the conversation, Controls turns the assistant and its research
-  requests off or on, and Activity shows the audit record. Both use migration
+  The page is tabbed (Conversation, Memory, Research, Controls, Activity;
+  the view is in the URL as `?view=`, logic in `lib/intel/assistant-view.ts`).
+  Controls turns the assistant, its research requests and memory use off
+  or on, and Activity shows the audit record. Both use migration
   `0037` (`assistant_settings`, append-only `assistant_audit`,
   `set_assistant_switch`). Model-written answers state only what the data
   records; any judgment goes in one final paragraph beginning "Suggestion:",

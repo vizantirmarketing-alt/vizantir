@@ -233,6 +233,66 @@ export function relativePeriods(answer: string): string[] {
   return [...answer.matchAll(RELATIVE_PERIOD)].map((match) => match[0])
 }
 
+/* ---------- Rows of an ordered list (top_prospects) ---------- */
+
+/** A numbered row: "3. Name, ..." or "3) Name, ...". */
+const NUMBERED_ROW = /^[ \t]*\d{1,2}[.)][ \t]+/
+/** A row continued on an indented or bulleted line. */
+const CONTINUED_ROW = /^(?:[ \t]+\S|[ \t]*[-*\u2022][ \t])/
+/** A row that points back instead of giving its own figures: "scores above", "see above", "as above". "above" followed by another word ("score above its opportunity score") is not one. */
+const POINTS_BACK = /\b(?:scores?|figures?|details?|numbers?|see|as|listed|shown|given)[ \t]+above\b(?![ \t]*[A-Za-z0-9])/i
+
+/** Whether every listed prospect in the data has at least one recorded score. Unreadable data: false, so a row without a figure is never refused on a guess. */
+function everyListedScored(context: string): boolean {
+  try {
+    const data: unknown = JSON.parse(context)
+    const prospects = data !== null && typeof data === 'object' ? Reflect.get(data, 'prospects') : undefined
+    const rows = prospects !== null && typeof prospects === 'object' ? Reflect.get(prospects, 'listed') : undefined
+    if (!Array.isArray(rows) || rows.length === 0) return false
+    return rows.every((row: unknown) => row !== null && typeof row === 'object' && (typeof Reflect.get(row, 'fitScore') === 'number' || typeof Reflect.get(row, 'opportunityScore') === 'number'))
+  } catch {
+    return false
+  }
+}
+
+/** The numbered rows before the Suggestion paragraph, each with the indented or bulleted lines that continue it. */
+function numberedRows(answer: string): string[] {
+  const start = answer.search(SUGGESTION_START)
+  const body = start === -1 ? answer : answer.slice(0, start)
+  const rows: string[] = []
+  let current: string | null = null
+  let afterBlank = false
+  for (const line of body.split('\n')) {
+    if (NUMBERED_ROW.test(line)) {
+      if (current !== null) rows.push(current)
+      current = line.replace(NUMBERED_ROW, '')
+      afterBlank = false
+    } else if (current !== null) {
+      if (line.trim().length === 0) afterBlank = true
+      else if (!afterBlank || CONTINUED_ROW.test(line)) current += `\n${line}`
+      else {
+        rows.push(current)
+        current = null
+      }
+    }
+  }
+  if (current !== null) rows.push(current)
+  return rows
+}
+
+/**
+ * top_prospects: rows of the ordered list that do not stand on their own. A
+ * row that points back ("3. Smith & Shapiro, scores above") is always one. A
+ * row with no figure at all is one only when every listed prospect has a
+ * recorded score, so a prospect that truly has none is never refused.
+ */
+export function incompleteRows(answer: string, context = '{}'): string[] {
+  const scored = everyListedScored(context)
+  return numberedRows(answer)
+    .filter((row) => POINTS_BACK.test(row) || (scored && !/\d/.test(row)))
+    .map((row) => row.split('\n')[0]!.trim())
+}
+
 export function answerSystemPrompt(length: AnswerLength, extraRules = ''): string {
   return `You answer the owner of a small web design studio inside their private business dashboard.
 
@@ -274,7 +334,7 @@ const TASKS: Partial<Record<CommandName, string>> = {
   client_summary:
     'Summarize this client\'s measured numbers as recorded: for each source, its numbers for the current period by its dates, and any increase or decrease exactly as the supplied changes give it; for a source that was not read, its state as its statement gives it. Optionally end with one "Suggestion:" paragraph as the rules describe.',
   top_prospects:
-    'List these prospects in the order given, highest priority first, with their recorded scores and research confidence. Say how many there are in total for this review status beside how many are listed. Optionally end with one "Suggestion:" paragraph as the rules describe.',
+    'List these prospects in the order given, highest priority first, each in its own numbered row with its own recorded scores and research confidence. Say how many there are in total for this review status beside how many are listed. Optionally end with one "Suggestion:" paragraph as the rules describe.',
 }
 
 /**
@@ -315,9 +375,9 @@ export function buildAnswerMessage(
 const outputSchema = z.strictObject({ answer: z.string().trim().min(1) })
 
 /** Why an answer was refused by its own checks. */
-export type AnswerProblem = 'invalid_shape' | 'too_long' | 'invalid_url' | 'unsupported_absolute' | 'wrong_time_of_day' | 'unsupported_figure' | 'unsupported_ranking' | 'raw_field_name' | 'relative_period'
+export type AnswerProblem = 'invalid_shape' | 'too_long' | 'invalid_url' | 'unsupported_absolute' | 'wrong_time_of_day' | 'unsupported_figure' | 'unsupported_ranking' | 'raw_field_name' | 'relative_period' | 'incomplete_row'
 
-export type AnswerCheck = { ok: true; answer: string } | { ok: false; problem: AnswerProblem; words: number | null; claims?: AbsoluteClaim[]; greeting?: string; figures?: FigureProblem[]; rankings?: string[]; fieldNames?: string[]; periods?: string[] }
+export type AnswerCheck = { ok: true; answer: string } | { ok: false; problem: AnswerProblem; words: number | null; claims?: AbsoluteClaim[]; greeting?: string; figures?: FigureProblem[]; rankings?: string[]; fieldNames?: string[]; periods?: string[]; rows?: string[] }
 
 /** The absolute-claim check, for explain_score and compare_prospects. */
 export type ClaimCheck = { facts: ClaimFacts; compare: boolean }
@@ -382,7 +442,16 @@ export function writesLink(answer: string, context: string): boolean {
 }
 
 /** The validated answer, or the rule it broke. context is the JSON the answer was written from. */
-export function validateAnswer(raw: string, context: string, maxWords: number = ANSWER_MAX_WORDS, claimCheck?: ClaimCheck, now?: Date, factsOnly = false, datedPeriods = false): AnswerCheck {
+export function validateAnswer(
+  raw: string,
+  context: string,
+  maxWords: number = ANSWER_MAX_WORDS,
+  claimCheck?: ClaimCheck,
+  now?: Date,
+  factsOnly = false,
+  datedPeriods = false,
+  orderedRows = false,
+): AnswerCheck {
   let json: unknown
   try {
     json = JSON.parse(escapeRawControls(stripFences(raw)))
@@ -413,6 +482,11 @@ export function validateAnswer(raw: string, context: string, maxWords: number = 
     const periods = relativePeriods(answer)
     if (periods.length > 0) return { ok: false, problem: 'relative_period', words, periods }
   }
+  if (orderedRows) {
+    // top_prospects: every row of the ranked list keeps its own figures; none is shortened to point back at another.
+    const rows = incompleteRows(answer, context)
+    if (rows.length > 0) return { ok: false, problem: 'incomplete_row', words, rows }
+  }
   if (claimCheck !== undefined) {
     const claims = checkAbsoluteClaims(answer, claimCheck.facts, claimCheck.compare)
     if (claims.length > 0) return { ok: false, problem: 'unsupported_absolute', words, claims }
@@ -436,6 +510,8 @@ export function answerRetryInstruction(check: Extract<AnswerCheck, { ok: false }
           ? `Your previous answer ranked items outside the Suggestion paragraph: ${(check.rankings ?? []).map((phrase) => `"${phrase}"`).join(', ')}. The data does not rank items. State only what it records, and put any view of what to look at first in one final paragraph, on its own line, that begins exactly "Suggestion:" and cites only facts in the data.`
         : check.problem === 'relative_period'
           ? `Your previous answer named a period with relative words: ${(check.periods ?? []).map((phrase) => `"${phrase}"`).join(', ')}. Every period in the data is 28 days. Name each one by the dates given under periods.`
+        : check.problem === 'incomplete_row'
+          ? `Your previous answer gave numbered rows without their own figures: ${(check.rows ?? []).map((row) => `"${row}"`).join(', ')}. List every prospect in the order given, each once, in its own numbered row with its own recorded scores and research confidence. Never pull a prospect out of the list, repeat it, or shorten its row to point back to figures given elsewhere.`
         : check.problem === 'raw_field_name'
           ? `Your previous answer wrote data key names as identifiers: ${(check.fieldNames ?? []).map((name) => `"${name}" (write "${plainWords(name)}")`).join(', ')}. Write every name as plain words, never as a key from the data.`
         : check.problem === 'wrong_time_of_day'
@@ -476,16 +552,17 @@ export async function writeAnswer(
       ? FACTS_ANSWER_RULES + (command === 'summarize_briefing' ? LIVE_BRIEFING_RULES : command === 'client_summary' ? CLIENT_SUMMARY_RULES : '')
       : ''
   const datedPeriods = command === 'client_summary'
+  const orderedRows = command === 'top_prospects'
   const system = answerSystemPrompt(length, extraRules) + (history.length === 0 ? '' : ANSWER_CONVERSATION_RULES) + (memory === null ? '' : MEMORY_RULES)
   const claimCheck: ClaimCheck | undefined = scored && claims !== undefined ? { facts: claims, compare: command === 'compare_prospects' } : undefined
   const first = await callModel({ system, user })
   if (!first.ok) return { ok: false, reason: 'model_error', attempts: 1 }
-  const firstCheck = validateAnswer(first.text, context, length.max, claimCheck, now, factsOnly, datedPeriods)
+  const firstCheck = validateAnswer(first.text, context, length.max, claimCheck, now, factsOnly, datedPeriods, orderedRows)
   if (firstCheck.ok) return { ok: true, answer: firstCheck.answer, attempts: 1 }
 
   const second = await callModel({ system: system + answerRetryInstruction(firstCheck, length), user })
   if (!second.ok) return { ok: false, reason: 'model_error', attempts: 2 }
-  const secondCheck = validateAnswer(second.text, context, length.max, claimCheck, now, factsOnly, datedPeriods)
+  const secondCheck = validateAnswer(second.text, context, length.max, claimCheck, now, factsOnly, datedPeriods, orderedRows)
   if (secondCheck.ok) return { ok: true, answer: secondCheck.answer, attempts: 2 }
   return { ok: false, reason: `answer_${secondCheck.problem}`, attempts: 2 }
 }
