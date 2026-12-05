@@ -630,7 +630,8 @@ export async function loadOutreach(sources: AssistantSources, now: Date): Promis
 export async function loadTopProspects(sources: AssistantSources, filter: ProspectFilter, count: number): Promise<Loaded> {
   const read = needsFilteredRead(filter)
     ? await sources.filteredProspects(filter, count)
-    : await sources.topProspects(filter.review, count, { industry: filter.industry, market: filter.market, sort: filter.sort })
+    : // One spelling each at most here (needsFilteredRead sends several spellings to the filtered read).
+      await sources.topProspects(filter.review, count, { industry: filter.industry?.spellings[0] ?? null, market: filter.market?.spellings[0] ?? null, sort: filter.sort })
   if (read === null) return { ok: false, reason: 'failed' }
   if (read === TOO_MANY) return { ok: false, reason: 'too_many' }
   const rows = read.rows.slice(0, count)

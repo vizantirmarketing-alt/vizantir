@@ -2028,6 +2028,92 @@ How a request is resolved and loaded:
   scans at most 2,000 rows. The no-such-value reply says the values "could
   not be read, or none are recorded yet" when both are empty, and a stored
   value only on rows past the first 2,000 would not be offered.
+- `fetchProspects`' own priority sort asks for up to 5,000 rows in one
+  request, but the API returns at most its per-request maximum (1,000 by
+  default). So past that it can rank part of the set. The assistant uses it
+  only for review, a single industry or market, and sort. Fixing it belongs
+  to Prospect Research (`lib/prospects/load.ts`), which this work does not
+  change. The assistant's own two reads refuse a short read (below).
+- **Owner decision:** live data stores the industry as both "Law Firms" (14
+  prospects) and "law firms" (5). The assistant now treats them as one
+  value, but cleaning up the stored spellings is a data decision for the
+  owner. Nothing here changes stored data.
+
+### J8 fixes: one value per set of words, and no partial reads (same branch)
+
+Found by review and a live check. Same branch, not committed by this
+session, not deployed. No migration, no change to stored data, and
+`lib/prospects/load.ts` is unchanged.
+
+**1. Stored spellings of the same words are one value (industry and
+market).**
+- **Equivalence:** two stored values are the same value when their token
+  lists are equal (lower case, punctuation dropped, singular), defined once
+  in `sameStoredValue` (`records.ts`). "Law Firms", "law firms" and "Law
+  firm" are one; "Henderson" and "Henderson, NV" are not.
+- **Matching:** `matchStoredValue` groups the stored values first
+  (`groupStoredValues`) and runs the same three steps, in the same order,
+  over the groups.
+  - One group gives every stored spelling in it plus one label.
+  - Several distinct groups still ask which, one label each.
+- **Label rule (`storedGroupLabel`):** always a stored spelling, never
+  invented:
+  1. the spelling most prospects use, when counts are known
+  2. then a spelling that begins with a capital letter, over one that does
+     not (a capital is never added)
+  3. then alphabetical order, ignoring case
+  4. then plain character order, so input order never matters
+  - Filters have no counts, so they show "Law Firms" by step 2. Counts show
+    "Law Firms" by step 1 (14 against 5).
+- **ProspectFilter:** `industry` and `market` are now a group (a non-empty
+  list of stored spellings plus the label) or null. Every phrase, the
+  understood-as label and every reply show the label once.
+- **Loading:** a group with one spelling keeps the existing path. Several
+  spellings need an "in" filter, so `needsFilteredRead` sends them to the
+  filtered read, which uses `.in()` with exactly the stored spellings.
+- **Counts:** `prospect_counts` by industry or market merges spellings into
+  one line under the label; the total is unchanged. Review status and
+  confidence are counted as stored.
+- **Replies:** the no-such-value and several-values replies list one label
+  per group.
+
+**2. Never count or rank a partial read.**
+- **Where they live:** the filtered read and the counting read moved from
+  `sources.ts` to `lib/assistant/records-reads.ts`, unchanged in what they
+  select, with the client as a parameter so they can be tested.
+- **The check:** after the query, if fewer rows came back than the
+  database's exact count, each returns TOO_MANY (`readIsComplete`). For the
+  filtered read this happens before any filtering, sorting or counting in
+  code. The 5,000 bound still applies.
+- **No paging:** this change does not page through results.
+- **Messages:** both too-many messages no longer state a number. They say
+  more saved prospects match than this page can read in one go, that
+  nothing was listed (or counted), and to add a filter or open Prospect
+  Research.
+
+**Verification:**
+- **Typecheck:** clean.
+- **Lint:** 0 errors and 297 warnings before and after, the same list line
+  for line.
+- **Tests:** full suite over all 76 test files, 1,416 passed, 0 failed.
+  - `records-reads.test.ts` is new, with 7 tests against a fake query
+    builder.
+  - `records.test.ts` grew from 18 to 24.
+  - `assistant.test.ts` has 2 new end-to-end tests.
+- **Covered:**
+  - the live case: "law firms", "Law Firms", "law firm" and "LAW FIRMS"
+    resolve to one group of two spellings, and 19 prospects in one counts
+    line
+  - "Henderson" against "Henderson" and "Las Vegas, NV"
+  - two genuinely different groups still ask which
+  - the filtered read receives both spellings through `.in()`
+  - the label shows one name
+  - only stored spellings ever reach a query
+  - 1,000 rows against a count of 1,200 is TOO_MANY for both reads, and an
+    equal count passes
+  - a factor-filtered short page is TOO_MANY before any filtering
+
+**Not verified:** against the real database, and in a browser.
 
 **Next:** the owner reviews the branch and commits it; no migration is
 needed. After deploy, check on `/intel/ai`:

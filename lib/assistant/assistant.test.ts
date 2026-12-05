@@ -5331,8 +5331,27 @@ describe('top_prospects with filters: resolved in code, loaded by code, labelled
     const s = spied()
     const t = deps([{ command: 'top_prospects', params: { industry: 'law firms; drop table prospects', minFit: 80 } }, ANSWER], {}, s.overrides)
     answered(await handleAssistantRequest(t.deps, ask('x')))
-    assert.equal(s.filteredCalls[0]![0].industry, 'Law firms')
-    assert.ok(OPTIONS.industries.includes(s.filteredCalls[0]![0].industry!))
+    assert.deepEqual(s.filteredCalls[0]![0].industry, { label: 'Law firms', spellings: ['Law firms'] })
+    for (const spelling of s.filteredCalls[0]![0].industry!.spellings) assert.ok(OPTIONS.industries.includes(spelling))
+  })
+
+  it('the live case: "law firms" stored as "Law Firms" and "law firms" is one industry, read with both spellings, shown once', async () => {
+    for (const words of ['law firms', 'Law Firms', 'law firm', 'LAW FIRMS']) {
+      const filteredCalls: [ProspectFilter, number][] = []
+      const topCalls: unknown[][] = []
+      const t = deps([{ command: 'top_prospects', params: { industry: words, count: 10 } }, ANSWER], {}, {
+        prospectFilterOptions: async () => ({ industries: ['Law Firms', 'law firms', 'Dental offices'], markets: ['Henderson'] }),
+        topProspects: async (...args: unknown[]) => (topCalls.push(args), { total: 0, rows: [] }),
+        filteredProspects: async (filter, limit) => (filteredCalls.push([filter, limit]), { total: 19, rows: [{ ...prospect(HALCYON, 'Halcyon Dental', 'halcyon-dental.example'), industry: 'Law Firms' }] }),
+      })
+      const reply = answered(await handleAssistantRequest(t.deps, ask(`my ${words}`)))
+      assert.deepEqual(filteredCalls.map(([filter]) => filter.industry), [{ label: 'Law Firms', spellings: ['Law Firms', 'law firms'] }], words)
+      assert.deepEqual(topCalls, [], 'several spellings never go to the single-value list read')
+      assert.equal(reply.understoodAs, 'List the highest priority prospects: up to 10, unreviewed, Law Firms')
+      const sent = data(t.calls[1]!) as { filtersApplied: { value: string }; prospects: { total: number } }
+      assert.equal(sent.filtersApplied.value, 'unreviewed; Law Firms')
+      assert.equal(sent.prospects.total, 19)
+    }
   })
 
   it('several stored values match: a reply asking which, with no load and no model answer', async () => {
@@ -5340,7 +5359,8 @@ describe('top_prospects with filters: resolved in code, loaded by code, labelled
     const t = deps([{ command: 'top_prospects', params: { market: 'Las Vegas' } }], {}, s.overrides)
     const reply = await handleAssistantRequest(t.deps, ask('prospects in Las Vegas'))
     assert.ok(reply.ok && reply.kind === 'reply')
-    assert.equal(reply.message, severalValuesMessage('market', 'Las Vegas', ['Las Vegas, NV', 'North Las Vegas']))
+    assert.equal(reply.message, severalValuesMessage('market', 'Las Vegas', [{ label: 'Las Vegas, NV', spellings: ['Las Vegas, NV'] }, { label: 'North Las Vegas', spellings: ['North Las Vegas'] }]))
+    assert.equal(reply.message, 'Several saved markets match "Las Vegas": Las Vegas, NV, North Las Vegas. Ask again naming the market you mean. Nothing has been listed yet.')
     assert.deepEqual([s.topCalls, s.filteredCalls, t.calls.length], [[], [], 1])
   })
 
@@ -5471,6 +5491,15 @@ describe('top_prospects with filters: resolved in code, loaded by code, labelled
 })
 
 describe('prospect_counts: counted and written in code', () => {
+  it('spellings of the same industry are one line under the label most use; the total is unchanged', async () => {
+    const values = [...Array<string>(14).fill('Law Firms'), ...Array<string>(5).fill('law firms'), 'Dental offices']
+    const t = deps([{ command: 'prospect_counts', params: { by: 'industry' } }], {}, { prospectGroups: async () => values })
+    const reply = await handleAssistantRequest(t.deps, ask('how many prospects per industry?'))
+    assert.ok(reply.ok && reply.kind === 'reply')
+    assert.equal(reply.message, '20 saved prospects by industry, largest first:\nLaw Firms: 19\nDental offices: 1')
+    assert.equal(t.calls.length, 1)
+  })
+
   it('the total, then each value with its count, largest first, a link, and no model answer', async () => {
     const calls: unknown[][] = []
     const t = deps([{ command: 'prospect_counts', params: { by: 'industry', review: 'unreviewed' } }], {}, {

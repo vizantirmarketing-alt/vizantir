@@ -20,41 +20,51 @@ import {
   prospectCountsLabel,
   prospectCountsMessage,
   prospectFilterPhrases,
+  groupStoredValues,
   prospectListLabel,
+  readIsComplete,
+  sameStoredValue,
   severalValuesMessage,
+  storedGroupLabel,
   storedRating,
   type ProspectFilter,
+  type StoredGroup,
 } from './records'
 
 const BASE: ProspectFilter = { review: 'unreviewed', industry: null, market: null, sort: 'priority', minFit: null, minOpportunity: null, confidence: null, factor: null }
 const EM_DASH = /[–—]/
+
+/** One stored value with one spelling, and a group of several. */
+const g = (label: string, ...rest: string[]): StoredGroup => ({ label, spellings: [label, ...rest].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }) || (a < b ? -1 : 1)) as [string, ...string[]] })
+const one = (label: string, ...rest: string[]) => ({ kind: 'one', group: g(label, ...rest) })
 
 describe('matching the owner\'s words against stored industries and markets', () => {
   const industries = ['Law firms', 'Restaurants', 'Dental offices', 'Property management companies']
   const markets = ['Henderson', 'Las Vegas, NV', 'North Las Vegas', 'Summerlin']
 
   it('exact, ignoring case and surrounding space', () => {
-    assert.deepEqual(matchStoredValue('  law FIRMS ', industries), { kind: 'one', value: 'Law firms' })
-    assert.deepEqual(matchStoredValue('henderson', markets), { kind: 'one', value: 'Henderson' })
+    assert.deepEqual(matchStoredValue('  law FIRMS ', industries), one('Law firms'))
+    assert.deepEqual(matchStoredValue('henderson', markets), one('Henderson'))
   })
 
   it('singular and plural: "law firm" is "Law firms", "restaurant" is "Restaurants", "property management company" is "Property management companies"', () => {
-    assert.deepEqual(matchStoredValue('law firm', industries), { kind: 'one', value: 'Law firms' })
-    assert.deepEqual(matchStoredValue('restaurant', industries), { kind: 'one', value: 'Restaurants' })
-    assert.deepEqual(matchStoredValue('property management company', industries), { kind: 'one', value: 'Property management companies' })
+    assert.deepEqual(matchStoredValue('law firm', industries), one('Law firms'))
+    assert.deepEqual(matchStoredValue('restaurant', industries), one('Restaurants'))
+    assert.deepEqual(matchStoredValue('property management company', industries), one('Property management companies'))
   })
 
   it('"Henderson" matches "Henderson" and never "Las Vegas, NV"; whole words only', () => {
-    assert.deepEqual(matchStoredValue('Henderson', [...markets, 'Henderson, NV']), { kind: 'one', value: 'Henderson' })
-    assert.deepEqual(matchStoredValue('Henderson', ['Las Vegas, NV', 'Henderson, NV']), { kind: 'one', value: 'Henderson, NV' })
+    assert.deepEqual(matchStoredValue('Henderson', ['Henderson', 'Las Vegas, NV']), one('Henderson'))
+    assert.deepEqual(matchStoredValue('Henderson', [...markets, 'Henderson, NV']), one('Henderson'))
+    assert.deepEqual(matchStoredValue('Henderson', ['Las Vegas, NV', 'Henderson, NV']), one('Henderson, NV'))
     assert.deepEqual(matchStoredValue('Hend', markets), { kind: 'none' })
-    assert.deepEqual(matchStoredValue('Vegas', ['Las Vegas, NV', 'Summerlin']), { kind: 'one', value: 'Las Vegas, NV' })
+    assert.deepEqual(matchStoredValue('Vegas', ['Las Vegas, NV', 'Summerlin']), one('Las Vegas, NV'))
   })
 
-  it('an exact match wins over containment; several containments are choices', () => {
-    assert.deepEqual(matchStoredValue('Las Vegas', ['Las Vegas', 'North Las Vegas']), { kind: 'one', value: 'Las Vegas' })
-    assert.deepEqual(matchStoredValue('Las Vegas', markets), { kind: 'many', values: ['Las Vegas, NV', 'North Las Vegas'] })
-    assert.deepEqual(matchStoredValue('dental', ['Dental offices', 'Dental labs']), { kind: 'many', values: ['Dental offices', 'Dental labs'] })
+  it('an exact match wins over containment; genuinely different values are still choices, one label each', () => {
+    assert.deepEqual(matchStoredValue('Las Vegas', ['Las Vegas', 'North Las Vegas']), one('Las Vegas'))
+    assert.deepEqual(matchStoredValue('Las Vegas', markets), { kind: 'many', groups: [g('Las Vegas, NV'), g('North Las Vegas')] })
+    assert.deepEqual(matchStoredValue('dental', ['Dental offices', 'Dental labs', 'dental offices']), { kind: 'many', groups: [g('Dental labs'), g('Dental offices', 'dental offices')] })
   })
 
   it('no match, an empty phrase, punctuation only, or an injection attempt is none', () => {
@@ -64,36 +74,116 @@ describe('matching the owner\'s words against stored industries and markets', ()
     assert.deepEqual(matchStoredValue('law firms', []), { kind: 'none' })
   })
 
-  it('whatever the words, the only value that can come out is one of the stored values, exactly as stored', () => {
+  it('whatever the words, the only values that can come out are stored spellings, exactly as stored', () => {
     // Containing a stored value's words resolves to that stored value; the rest of the text goes nowhere.
-    assert.deepEqual(matchStoredValue('law firms; drop table prospects', industries), { kind: 'one', value: 'Law firms' })
+    assert.deepEqual(matchStoredValue('law firms; drop table prospects', industries), one('Law firms'))
+    const stored = [...industries, ...markets, 'law firms', 'LAW FIRM']
     for (const words of ['law firm', 'LAW FIRMS', 'law firms; drop table prospects', 'Henderson', 'dental', '%', "x' or '1'='1"]) {
-      const match = matchStoredValue(words, [...industries, ...markets])
-      const out = match.kind === 'one' ? [match.value] : match.kind === 'many' ? match.values : []
-      for (const value of out) assert.ok([...industries, ...markets].includes(value), `${words} -> ${value}`)
+      const match = matchStoredValue(words, stored)
+      const groups = match.kind === 'one' ? [match.group] : match.kind === 'many' ? match.groups : []
+      for (const group of groups) {
+        assert.ok(stored.includes(group.label), `${words} -> label ${group.label}`)
+        for (const spelling of group.spellings) assert.ok(stored.includes(spelling), `${words} -> ${spelling}`)
+      }
     }
   })
 
-  it('the replies list stored values, capped, with the true count, and ask which when several match', () => {
+  it('the replies list one label per group, capped, with the true count, and ask which when different values match', () => {
     const many = Array.from({ length: 27 }, (_, i) => `Market ${String(i + 1).padStart(2, '0')}`)
     const none = noSuchValueMessage('market', 'Boulder City', many)
     assert.match(none, /^No saved prospects have the market "Boulder City"\. The markets saved prospects have are: Market 01, Market 02/)
     assert.match(none, new RegExp(`and ${27 - STORED_VALUES_SHOWN} more \\(27 in all\\)\\.$`))
     assert.equal(none.includes('Market 21'), false)
     assert.equal(noSuchValueMessage('industry', 'casinos', ['Law firms']), 'No saved prospects have the industry "casinos". The industries saved prospects have are: Law firms.')
+    assert.equal(
+      noSuchValueMessage('industry', 'casinos', ['law firms', 'Law Firms', 'Dentists']),
+      'No saved prospects have the industry "casinos". The industries saved prospects have are: Dentists, Law Firms.',
+    )
     assert.match(noSuchValueMessage('industry', 'casinos', []), /could be read from saved prospects just now, or none are recorded yet/)
     assert.equal(
-      severalValuesMessage('market', 'Las Vegas', ['North Las Vegas', 'Las Vegas, NV']),
+      severalValuesMessage('market', 'Las Vegas', [g('North Las Vegas'), g('Las Vegas, NV')]),
       'Several saved markets match "Las Vegas": Las Vegas, NV, North Las Vegas. Ask again naming the market you mean. Nothing has been listed yet.',
     )
   })
 })
 
+describe('stored spellings of the same words are one value', () => {
+  // The live case: the industry is stored as both "Law Firms" (14 prospects) and "law firms" (5).
+  const LIVE = ['Law Firms', 'law firms', 'Dental offices']
+
+  it('equivalence: equal token lists; "Law Firms", "law firms" and "Law firm" are one, "Henderson" and "Henderson, NV" are not', () => {
+    assert.equal(sameStoredValue('Law Firms', 'law firms'), true)
+    assert.equal(sameStoredValue('Law Firms', 'Law firm'), true)
+    assert.equal(sameStoredValue('law-firms', 'Law Firms'), true)
+    assert.equal(sameStoredValue('Henderson', 'Henderson, NV'), false)
+    assert.equal(sameStoredValue('Law', 'Law Firms'), false)
+  })
+
+  it('"law firms", "Law Firms", "law firm" and "LAW FIRMS" all resolve to one group of the two stored spellings', () => {
+    for (const words of ['law firms', 'Law Firms', 'law firm', 'LAW FIRMS', ' Law  Firms ']) {
+      assert.deepEqual(matchStoredValue(words, LIVE), { kind: 'one', group: { label: 'Law Firms', spellings: ['Law Firms', 'law firms'] } }, words)
+    }
+  })
+
+  it('the label rule: most prospects when counts are known, then a spelling that starts with a capital, then alphabetical; always a stored spelling', () => {
+    assert.equal(storedGroupLabel(['law firms', 'Law Firms'], new Map([['Law Firms', 14], ['law firms', 5]])), 'Law Firms')
+    assert.equal(storedGroupLabel(['law firms', 'Law Firms'], new Map([['Law Firms', 2], ['law firms', 9]])), 'law firms', 'the spelling most use wins, even in lower case')
+    assert.equal(storedGroupLabel(['law firms', 'Law Firms']), 'Law Firms')
+    assert.equal(storedGroupLabel(['Law firms', 'Law Firms']), 'Law Firms', 'both capitalised and alphabetically equal: character order decides')
+    assert.equal(storedGroupLabel(['law firms', 'law firm']), 'law firm', 'no capital is ever added')
+    assert.equal(storedGroupLabel(['b', 'B', 'a']), 'B')
+    // The same answer whatever the input order.
+    assert.equal(storedGroupLabel(['Law Firms', 'law firms']), storedGroupLabel(['law firms', 'Law Firms']))
+    assert.deepEqual(groupStoredValues(['law firms', 'Henderson', 'Law Firms', '']), [g('Henderson'), { label: 'Law Firms', spellings: ['Law Firms', 'law firms'] }])
+  })
+
+  it('counts by industry merge the spellings into one line under the label most use; the total is unchanged', () => {
+    const values = [...Array<string>(14).fill('Law Firms'), ...Array<string>(5).fill('law firms'), 'Dental offices', null]
+    assert.deepEqual(countByValue('industry', values), [
+      { label: 'Law Firms', count: 19 },
+      { label: 'Dental offices', count: 1 },
+      { label: 'Not recorded', count: 1 },
+    ])
+    assert.equal(prospectCountsMessage('industry', 'all', values), '21 saved prospects by industry, largest first:\nLaw Firms: 19\nDental offices: 1\nNot recorded: 1')
+    assert.deepEqual(countByValue('market', ['Henderson', 'Henderson, NV', 'henderson']), [
+      { label: 'Henderson', count: 2 },
+      { label: 'Henderson, NV', count: 1 },
+    ])
+    // Review status and confidence are counted as stored.
+    assert.deepEqual(countByValue('review', ['accepted', 'accepted', 'unreviewed']), [
+      { label: 'Accepted', count: 2 },
+      { label: 'Unreviewed', count: 1 },
+    ])
+  })
+
+  it('the filter shows one name; several spellings need the separate read, one spelling does not', () => {
+    const law = { label: 'Law Firms', spellings: ['Law Firms', 'law firms'] } as const satisfies StoredGroup
+    const filter: ProspectFilter = { ...BASE, industry: law }
+    assert.equal(prospectListLabel(filter, 10), 'List the highest priority prospects: up to 10, unreviewed, Law Firms')
+    assert.deepEqual(prospectFilterPhrases(filter), ['unreviewed', 'Law Firms'])
+    assert.equal(noMatchingProspectsMessage({ ...filter, minFit: 99 }), 'No saved prospects match all of these filters: unreviewed, Law Firms, fit 99 or more.')
+    assert.equal(needsFilteredRead(filter), true)
+    assert.equal(needsFilteredRead({ ...BASE, market: { label: 'Henderson, NV', spellings: ['Henderson, NV', 'henderson, nv'] } }), true)
+    assert.equal(needsFilteredRead({ ...BASE, industry: g('Dental offices') }), false)
+  })
+})
+
+describe('a read is used only when it returned every row the database counted', () => {
+  it('short of the exact count, or over the bound, is not complete', () => {
+    assert.equal(readIsComplete(1000, 1200, 5000), false)
+    assert.equal(readIsComplete(1200, 1200, 5000), true)
+    assert.equal(readIsComplete(0, 0, 5000), true)
+    assert.equal(readIsComplete(5000, 5001, 5000), false)
+    assert.equal(readIsComplete(3, null, 5000), true)
+    assert.doesNotMatch(PROSPECT_COUNTS_TOO_MANY, /\d/, 'no number that may not be the real limit')
+  })
+})
+
 describe('prospect filters in plain words', () => {
-  const full: ProspectFilter = { ...BASE, industry: 'Law firms', market: 'Henderson', minFit: 85, minOpportunity: 60, confidence: 'high', factor: { key: 'navigation_conversion_friction', rating: 'strong' } }
+  const full: ProspectFilter = { ...BASE, industry: g('Law firms'), market: g('Henderson'), minFit: 85, minOpportunity: 60, confidence: 'high', factor: { key: 'navigation_conversion_friction', rating: 'strong' } }
 
   it('the understood-as label is built from resolved and validated values only', () => {
-    assert.equal(prospectListLabel({ ...BASE, industry: 'Law firms', market: 'Henderson', minFit: 85 }, 10), 'List the highest priority prospects: up to 10, unreviewed, Law firms, Henderson, fit 85 or more')
+    assert.equal(prospectListLabel({ ...BASE, industry: g('Law firms'), market: g('Henderson'), minFit: 85 }, 10), 'List the highest priority prospects: up to 10, unreviewed, Law firms, Henderson, fit 85 or more')
     assert.equal(prospectListLabel(BASE, 5), 'List the highest priority prospects: up to 5, unreviewed')
     assert.equal(prospectListLabel({ ...BASE, review: 'all', sort: 'opportunity' }, 5), 'List prospects by opportunity score, highest first: up to 5, all review statuses')
     assert.deepEqual(prospectFilterPhrases(full), [
@@ -107,8 +197,8 @@ describe('prospect filters in plain words', () => {
     ])
   })
 
-  it('only minimum scores, confidence and a factor need the separate read', () => {
-    assert.equal(needsFilteredRead({ ...BASE, review: 'all', industry: 'Law firms', market: 'Henderson', sort: 'fit' }), false)
+  it('only minimum scores, confidence, a factor or several spellings need the separate read', () => {
+    assert.equal(needsFilteredRead({ ...BASE, review: 'all', industry: g('Law firms'), market: g('Henderson'), sort: 'fit' }), false)
     for (const filter of [{ ...BASE, minFit: 1 }, { ...BASE, minOpportunity: 0 }, { ...BASE, confidence: 'low' as const }, { ...BASE, factor: { key: 'growth_signals' as const, rating: 'none' as const } }]) {
       assert.equal(needsFilteredRead(filter), true)
     }
@@ -130,7 +220,7 @@ describe('prospect filters in plain words', () => {
 
   it('zero matches names every filter', () => {
     assert.equal(
-      noMatchingProspectsMessage({ ...BASE, industry: 'Law firms', minFit: 95 }),
+      noMatchingProspectsMessage({ ...BASE, industry: g('Law firms'), minFit: 95 }),
       'No saved prospects match all of these filters: unreviewed, Law firms, fit 95 or more.',
     )
   })
@@ -170,7 +260,7 @@ describe('prospect counts, written in code', () => {
     assert.equal(lines[1], 'Market 00: 2')
     assert.equal(lines.length, 1 + PROSPECT_COUNT_LINES_MAX + 1)
     assert.equal(lines.at(-1), '5 more values: 5 in all')
-    assert.match(PROSPECT_COUNTS_TOO_MANY, /^More than 5,000 saved prospects match/)
+    assert.match(PROSPECT_COUNTS_TOO_MANY, /^More saved prospects match than this page can read in one go, so nothing was counted\. Add a filter, such as a review status, or open Prospect Research\.$/)
   })
 })
 
@@ -215,7 +305,7 @@ describe('findings filters', () => {
     const texts = [
       noSuchValueMessage('market', 'x', ['A']),
       noSuchValueMessage('market', 'x', []),
-      severalValuesMessage('industry', 'x', ['A', 'B']),
+      severalValuesMessage('industry', 'x', [g('A'), g('B')]),
       noMatchingProspectsMessage({ ...BASE, minFit: 1 }),
       prospectCountsMessage('industry', 'all', ['A']),
       PROSPECT_COUNTS_TOO_MANY,

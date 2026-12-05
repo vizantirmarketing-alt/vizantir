@@ -34,13 +34,20 @@ import {
 
 export type ReviewFilter = ProspectReviewStatus | 'all'
 
+/**
+ * One stored value as the owner means it: every stored spelling of the same
+ * words ("Law Firms", "law firms" and "Law firm" are one value), and the one
+ * label shown for them (storedGroupLabel). Spellings are exactly as saved.
+ */
+export type StoredGroup = { label: string; spellings: readonly [string, ...string[]] }
+
 /** A prospect list's filters, every value validated or resolved in code. */
 export type ProspectFilter = {
   review: ReviewFilter
-  /** A stored industry, exactly as saved; never the owner's words. */
-  industry: string | null
-  /** A stored market, exactly as saved; never the owner's words. */
-  market: string | null
+  /** The stored spellings of one industry, exactly as saved, and its label; never the owner's words. */
+  industry: StoredGroup | null
+  /** The stored spellings of one market, exactly as saved, and its label; never the owner's words. */
+  market: StoredGroup | null
   sort: ProspectSort
   minFit: number | null
   minOpportunity: number | null
@@ -48,9 +55,20 @@ export type ProspectFilter = {
   factor: { key: ProspectFactor; rating: ProspectRating } | null
 }
 
-/** Filters the Prospect Research list itself (fetchProspects) cannot express, so a separate select-only read is needed. */
+/**
+ * Filters the Prospect Research list itself (fetchProspects) cannot express, so a separate select-only read is
+ * needed: minimum scores, research confidence, a factor rating, or an industry or market stored under more than one
+ * spelling (an "in" filter; fetchProspects takes one value).
+ */
 export function needsFilteredRead(filter: ProspectFilter): boolean {
-  return filter.minFit !== null || filter.minOpportunity !== null || filter.confidence !== null || filter.factor !== null
+  return (
+    filter.minFit !== null ||
+    filter.minOpportunity !== null ||
+    filter.confidence !== null ||
+    filter.factor !== null ||
+    (filter.industry !== null && filter.industry.spellings.length > 1) ||
+    (filter.market !== null && filter.market.spellings.length > 1)
+  )
 }
 
 /** Whether anything beyond the review status narrows the list. */
@@ -65,8 +83,8 @@ export function reviewPhrase(review: ReviewFilter): string {
 /** The filters in plain words, in a fixed order, for the label, the data and the replies. */
 export function prospectFilterPhrases(filter: ProspectFilter): string[] {
   const phrases = [reviewPhrase(filter.review)]
-  if (filter.industry !== null) phrases.push(filter.industry)
-  if (filter.market !== null) phrases.push(filter.market)
+  if (filter.industry !== null) phrases.push(filter.industry.label)
+  if (filter.market !== null) phrases.push(filter.market.label)
   if (filter.minFit !== null) phrases.push(`fit ${filter.minFit} or more`)
   if (filter.minOpportunity !== null) phrases.push(`opportunity ${filter.minOpportunity} or more`)
   if (filter.confidence !== null) phrases.push(`${CONFIDENCE_LABELS[filter.confidence]} research confidence`)
@@ -138,33 +156,93 @@ function containsRun(outer: readonly string[], inner: readonly string[]): boolea
   return false
 }
 
-export type StoredMatch = { kind: 'one'; value: string } | { kind: 'many'; values: string[] } | { kind: 'none' }
-
-function tier(matches: readonly string[]): StoredMatch | null {
-  if (matches.length === 0) return null
-  return matches.length === 1 ? { kind: 'one', value: matches[0]! } : { kind: 'many', values: [...matches] }
+/** The key two stored values share when they are the same words: their token lists, joined. */
+function valueKey(value: string): string {
+  const words = tokens(value)
+  // A value with no letters or digits keys on itself, so it is never merged with another.
+  return words.length > 0 ? words.join(' ') : `\u0000${normal(value)}`
 }
 
 /**
- * The stored value the owner's words mean, tried in three steps, stopping at
- * the first that finds anything:
- *   1. exact, ignoring case and surrounding space
- *   2. the same words, singular or plural ("law firm" and "Law firms")
+ * Two stored values are the same value when their token lists are equal
+ * (tokens: lower case, punctuation dropped, singular). "Law Firms", "law firms"
+ * and "Law firm" are one; "Henderson" and "Henderson, NV" are not.
+ */
+export function sameStoredValue(a: string, b: string): boolean {
+  return valueKey(a) === valueKey(b)
+}
+
+const startsWithCapital = (value: string) => /^\p{Lu}/u.test(value.trim())
+
+/**
+ * The label for a group of stored spellings. Always one of the stored
+ * spellings, never one made up:
+ *   1. the spelling most prospects use, when counts are given
+ *   2. then a spelling that begins with a capital letter, over one that does
+ *      not (so "Law Firms" over "law firms"; a capital is never added)
+ *   3. then alphabetical order, ignoring case
+ *   4. then plain character order, so the result never depends on input order
+ */
+export function storedGroupLabel(spellings: readonly string[], counts?: ReadonlyMap<string, number>): string {
+  const sorted = [...spellings].sort(
+    (a, b) =>
+      (counts === undefined ? 0 : (counts.get(b) ?? 0) - (counts.get(a) ?? 0)) ||
+      Number(startsWithCapital(b)) - Number(startsWithCapital(a)) ||
+      a.localeCompare(b, 'en', { sensitivity: 'base' }) ||
+      (a < b ? -1 : a > b ? 1 : 0),
+  )
+  return sorted[0]!
+}
+
+/**
+ * The stored values as groups of the same words, each with every stored
+ * spelling (as saved, alphabetical) and its label, in label order. Blank
+ * values are left out.
+ */
+export function groupStoredValues(stored: readonly string[], counts?: ReadonlyMap<string, number>): StoredGroup[] {
+  const byKey = new Map<string, string[]>()
+  for (const value of new Set(stored)) {
+    if (value.trim().length === 0) continue
+    const key = valueKey(value)
+    byKey.set(key, [...(byKey.get(key) ?? []), value])
+  }
+  return [...byKey.values()]
+    .map((spellings): StoredGroup => {
+      const sorted = [...spellings].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }) || (a < b ? -1 : a > b ? 1 : 0))
+      return { label: storedGroupLabel(sorted, counts), spellings: sorted as [string, ...string[]] }
+    })
+    .sort((a, b) => a.label.localeCompare(b.label, 'en', { sensitivity: 'base' }))
+}
+
+export type StoredMatch = { kind: 'one'; group: StoredGroup } | { kind: 'many'; groups: StoredGroup[] } | { kind: 'none' }
+
+function tier(matches: readonly StoredGroup[]): StoredMatch | null {
+  if (matches.length === 0) return null
+  return matches.length === 1 ? { kind: 'one', group: matches[0]! } : { kind: 'many', groups: [...matches] }
+}
+
+/**
+ * The stored value the owner's words mean. The stored values are grouped first
+ * (groupStoredValues), so spellings of the same words are one value; then three
+ * steps over the groups, stopping at the first that finds anything:
+ *   1. exact: one of a group's spellings, ignoring case and surrounding space
+ *   2. the same words, singular or plural ("law firm" and "Law Firms")
  *   3. whole-word containment either way ("Henderson" and "Henderson, NV";
  *      never "Henderson" and "Las Vegas, NV", and never part of a word)
- * One value is a match; several are choices for the owner; none is none.
+ * One group is a match, with every stored spelling in it; several groups are
+ * choices for the owner, one label each; none is none.
  */
 export function matchStoredValue(words: string, stored: readonly string[]): StoredMatch {
   const wanted = normal(words)
   const wantedTokens = tokens(words)
   if (wanted.length === 0 || wantedTokens.length === 0) return { kind: 'none' }
-  const values = [...new Set(stored.filter((value) => value.trim().length > 0))]
+  const groups = groupStoredValues(stored)
   return (
-    tier(values.filter((value) => normal(value) === wanted)) ??
-    tier(values.filter((value) => tokens(value).join(' ') === wantedTokens.join(' '))) ??
+    tier(groups.filter((group) => group.spellings.some((value) => normal(value) === wanted))) ??
+    tier(groups.filter((group) => tokens(group.spellings[0]).join(' ') === wantedTokens.join(' '))) ??
     tier(
-      values.filter((value) => {
-        const own = tokens(value)
+      groups.filter((group) => {
+        const own = tokens(group.spellings[0])
         return containsRun(own, wantedTokens) || containsRun(wantedTokens, own)
       }),
     ) ?? { kind: 'none' }
@@ -184,18 +262,18 @@ function listedValues(values: readonly string[]): string {
 export type StoredKind = 'industry' | 'market'
 const PLURAL: Record<StoredKind, string> = { industry: 'industries', market: 'markets' }
 
-/** No stored value matches: said in code, with the stored values listed. */
+/** No stored value matches: said in code, with the stored values listed, one label for each group of the same words. */
 export function noSuchValueMessage(kind: StoredKind, words: string, stored: readonly string[]): string {
-  const values = [...new Set(stored.filter((value) => value.trim().length > 0))]
+  const values = groupStoredValues(stored).map((group) => group.label)
   if (values.length === 0) {
     return `No ${PLURAL[kind]} could be read from saved prospects just now, or none are recorded yet, so "${words}" could not be matched and nothing was listed.`
   }
   return `No saved prospects have the ${kind} "${words}". The ${PLURAL[kind]} saved prospects have are: ${listedValues(values)}.`
 }
 
-/** Several stored values match: said in code, asking which. Nothing has been listed yet. */
-export function severalValuesMessage(kind: StoredKind, words: string, values: readonly string[]): string {
-  return `Several saved ${PLURAL[kind]} match "${words}": ${listedValues(values)}. Ask again naming the ${kind} you mean. Nothing has been listed yet.`
+/** Several different stored values match: said in code, one label each, asking which. Nothing has been listed yet. */
+export function severalValuesMessage(kind: StoredKind, words: string, groups: readonly StoredGroup[]): string {
+  return `Several saved ${PLURAL[kind]} match "${words}": ${listedValues(groups.map((group) => group.label))}. Ask again naming the ${kind} you mean. Nothing has been listed yet.`
 }
 
 /* ---------- Prospect counts ---------- */
@@ -219,12 +297,29 @@ function groupLabel(by: ProspectCountGroup, value: string | null): string {
   return value
 }
 
-/** Each value with its count, largest first, ties in name order. */
+/**
+ * Each value with its count, largest first, ties in name order. By industry or
+ * market, spellings of the same words are one line (groupStoredValues), under
+ * the spelling most of those prospects use. Review status and confidence are
+ * counted as stored.
+ */
 export function countByValue(by: ProspectCountGroup, values: readonly (string | null)[]): { label: string; count: number }[] {
   const counts = new Map<string, number>()
-  for (const value of values) {
-    const label = groupLabel(by, value)
-    counts.set(label, (counts.get(label) ?? 0) + 1)
+  if (by === 'industry' || by === 'market') {
+    const bySpelling = new Map<string, number>()
+    for (const value of values) {
+      if (value === null || value.trim().length === 0) counts.set(NOT_RECORDED, (counts.get(NOT_RECORDED) ?? 0) + 1)
+      else bySpelling.set(value, (bySpelling.get(value) ?? 0) + 1)
+    }
+    for (const group of groupStoredValues([...bySpelling.keys()], bySpelling)) {
+      const count = group.spellings.reduce((sum, spelling) => sum + (bySpelling.get(spelling) ?? 0), 0)
+      counts.set(group.label, (counts.get(group.label) ?? 0) + count)
+    }
+  } else {
+    for (const value of values) {
+      const label = groupLabel(by, value)
+      counts.set(label, (counts.get(label) ?? 0) + 1)
+    }
   }
   return [...counts.entries()].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
 }
@@ -250,7 +345,20 @@ export function prospectCountsMessage(by: ProspectCountGroup, review: ReviewFilt
   return [heading, ...lines].join('\n')
 }
 
-export const PROSPECT_COUNTS_TOO_MANY = `More than ${PROSPECT_COUNTS_MAX_ROWS.toLocaleString('en-US')} saved prospects match, which is more than this page counts in one go, so nothing was counted. Prospect Research shows the full list.`
+/** Too many rows to read in one go: no number is stated, since the real ceiling may be the database's, not this page's. */
+export const PROSPECT_COUNTS_TOO_MANY =
+  'More saved prospects match than this page can read in one go, so nothing was counted. Add a filter, such as a review status, or open Prospect Research.'
+
+/**
+ * Whether a read returned every row the database counted. A read may return
+ * fewer rows than asked for (the API caps each request), and a count or a
+ * ranking built from part of the set would be wrong, so anything short of
+ * the exact count is treated as too many.
+ */
+export function readIsComplete(returned: number, exactCount: number | null, bound: number): boolean {
+  const count = exactCount ?? returned
+  return count <= bound && returned >= count
+}
 
 /* ---------- Findings filters ---------- */
 

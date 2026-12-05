@@ -83,6 +83,7 @@ import {
   prospectListLabel,
   severalValuesMessage,
   type ProspectFilter,
+  type StoredGroup,
   type StoredKind,
 } from '@/lib/assistant/records'
 import { CLIENTS_LINK, CLIENT_SOURCE_TIMEOUT_MS, chooseClientMessage, clientChoice, listClientsReply, loadClientSummary, noClientMessage, resolveClient, type ClientSourceName } from '@/lib/assistant/clients'
@@ -386,7 +387,7 @@ export const NO_BRIEFING = 'There is no stored briefing yet. One is written each
 export const NO_TOP_PROSPECTS = 'No saved prospects have that review status yet.'
 /** More prospects match than can be ordered in one go: fail closed, never a partial ranking presented as complete. */
 export const PROSPECTS_TOO_MANY =
-  'More than 5,000 saved prospects match, which is more than this page can put in order in one go, so nothing was listed. Add a filter, such as an industry, a market or a minimum score.'
+  'More saved prospects match than this page can read in one go, so nothing was listed. Add a filter, such as an industry, a market or a minimum score, or open Prospect Research.'
 export const SAME_PROSPECT = 'Those name the same prospect. Name at least two different prospects to compare.'
 export const CLIENTS_UNAVAILABLE = 'Clients could not be looked up just now, so nothing was answered. Try again shortly.'
 export const CLIENT_GONE = 'That client could not be found among the active clients, so nothing was answered. It may have been made inactive.'
@@ -795,7 +796,7 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     let prospectFilter: ProspectFilter | null = null
     if (command.command === 'top_prospects') {
       const { industry: industryWords, market: marketWords } = command.params
-      let resolved: { industry: string | null; market: string | null } = { industry: null, market: null }
+      let resolved: { industry: StoredGroup | null; market: StoredGroup | null } = { industry: null, market: null }
       if (industryWords !== undefined || marketWords !== undefined) {
         const options = await bounded(readFilterOptions(deps.sources))
         if (options === OUT_OF_TIME) return fail('out_of_time')
@@ -805,8 +806,9 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
           if (words === undefined) continue
           const match = matchStoredValue(words, stored[kind])
           if (match.kind === 'none') return { ok: true, kind: 'reply', command: 'top_prospects', understoodAs: label, message: noSuchValueMessage(kind, words, stored[kind]), links: [PROSPECT_RESEARCH_LINK] }
-          if (match.kind === 'many') return { ok: true, kind: 'reply', command: 'top_prospects', understoodAs: label, message: severalValuesMessage(kind, words, match.values), links: [PROSPECT_RESEARCH_LINK] }
-          resolved = { ...resolved, [kind]: match.value }
+          if (match.kind === 'many') return { ok: true, kind: 'reply', command: 'top_prospects', understoodAs: label, message: severalValuesMessage(kind, words, match.groups), links: [PROSPECT_RESEARCH_LINK] }
+          // Every stored spelling of the same words, and one label for them.
+          resolved = { ...resolved, [kind]: match.group }
         }
       }
       prospectFilter = prospectFilterFrom(command.params, resolved)

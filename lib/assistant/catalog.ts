@@ -23,6 +23,7 @@ import {
   prospectCountsLabel,
   prospectListLabel,
   type ProspectFilter,
+  type StoredGroup,
 } from '@/lib/assistant/records'
 
 export const COMMANDS = [
@@ -173,7 +174,7 @@ type TopProspectsParams = Extract<Command, { command: 'top_prospects' }>['params
  * code resolved them to, or null before they are resolved. The owner's words
  * are never put here.
  */
-export function prospectFilterFrom(params: TopProspectsParams, resolved: { industry: string | null; market: string | null }): ProspectFilter {
+export function prospectFilterFrom(params: TopProspectsParams, resolved: { industry: StoredGroup | null; market: StoredGroup | null }): ProspectFilter {
   return {
     review: params.review ?? 'unreviewed',
     industry: resolved.industry,
