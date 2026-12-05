@@ -64,7 +64,7 @@ export const TOOL_REGISTRY: Record<CommandName, ToolPolicy> = {
   research_status: READ,
   // Read-only: outreach counts and business names; no addresses, phone numbers or draft text.
   outreach_status: READ,
-  // Read-only: the highest priority prospects for one review status.
+  // Read-only: saved prospects, filtered and ordered as Prospect Research orders them; filters resolved in code.
   top_prospects: READ,
   // Read-only: the active clients by name, written out in code (no model answer).
   list_clients: READ,
@@ -74,6 +74,8 @@ export const TOOL_REGISTRY: Record<CommandName, ToolPolicy> = {
   remember: REMEMBER,
   // Read-only: the owner's own notes, written out in code (no model answer).
   recall_memory: READ,
+  // Read-only: saved prospects counted by one column, written out in code (no model answer).
+  prospect_counts: READ,
 }
 
 /** settingsUnreadable: the stored row could not be read, so actions are off whatever it says. */

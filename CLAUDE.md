@@ -190,16 +190,21 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
 - Phase 1, Prospect Research: live. `/intel/prospects`, `lib/prospects/`.
 - Phase 2, scheduled research and daily briefing: live. `/intel/briefing`,
   `lib/briefing/`, run by the daily `/api/cron/briefing` (`vercel.json`).
-- Phase 3, command center at `/intel/ai`: live. `lib/assistant/`. Fifteen
+- Phase 3, command center at `/intel/ai`: live. `lib/assistant/`. Sixteen
   commands (`lib/assistant/catalog.ts`): eight read-only answers written by
   the model from data loaded in code (briefing summary, score explanation,
-  prospect comparison, inquiry review, findings summary, outreach status, top
-  prospects, client summary), four read-only replies written in code
-  (current time, research request status, list of active clients, what the
-  assistant remembers), two that queue a research run after the owner
-  confirms (find new prospects; research a saved prospect again, including a
-  targeted run), and one that saves a note to memory after the owner
-  confirms (remember). Not built:
+  prospect comparison, inquiry review, findings summary with optional
+  section, confidence and status filters, outreach status, prospect lists
+  filtered by review status, industry, market, minimum scores, research
+  confidence or one rubric factor, client summary), five read-only replies
+  written in code (current time, research request status, list of active
+  clients, what the assistant remembers, prospect counts by industry,
+  market, review status or confidence), two that queue a research run
+  after the owner confirms (find new prospects; research a saved prospect
+  again, including a targeted run), and one that saves a note to memory
+  after the owner confirms (remember). Industry and market words are
+  matched in code against stored values before any load
+  (`lib/assistant/records.ts`). Not built:
   starting the runner on demand. Scope is in `docs/intel/PLAN.md` section 8.
 - Conversations are saved (migration `0038`, `lib/assistant/conversations.ts`)
   and listed in a Conversations rail on the Conversation tab, on the right

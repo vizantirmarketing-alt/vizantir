@@ -53,6 +53,20 @@ import {
   type ComparedProspect,
 } from '@/lib/assistant/comparison'
 import type { ProspectSearch } from '@/lib/assistant/resolve'
+import {
+  PROSPECT_ORDER_TEXT,
+  filterFindings,
+  findingsFilterPhrases,
+  findingsFiltered,
+  findingsIncludeHidden,
+  needsFilteredRead,
+  prospectFilterPhrases,
+  type FindingsFilter,
+  type ProspectCountGroup,
+  type ProspectFilter,
+  type ReviewFilter,
+} from '@/lib/assistant/records'
+import type { ProspectSort } from '@/lib/prospects/params'
 import type { DashboardCruxResult, DashboardGa4Result, DashboardGscResult, DashboardUptimeResult, DashboardWindow } from '@/lib/clients/dashboard'
 import type { IntelClient } from '@/lib/clients/load'
 import { briefingFigureLines, checkBriefing, namedIds, SECTION_NAMES, type BriefingCheck, type LiveReads, type SectionName, type StatusesById } from '@/lib/assistant/since-briefing'
@@ -106,8 +120,14 @@ export type OutreachStatusRead = {
   sentRecently: (Omit<OutreachLeadLine, 'status'> & { sentAt: string })[]
 }
 
-/** The highest priority prospects for one review status, and that status's true total. */
+/** Prospects matching a list's filters, in the list's order, and the true total that match. */
 export type TopProspectsRead = { total: number; rows: ProspectListRow[] }
+
+/** More rows match than a read may order or count in one go: it fails closed, never a partial ranking. */
+export const TOO_MANY = 'too_many' as const
+
+/** The stored industries and markets, as Prospect Research offers them as filters. */
+export type ProspectFilterOptionsRead = { industries: string[]; markets: string[] }
 
 /** Every read the assistant makes. Each returns null (or ok: false) when it fails. */
 export type AssistantSources = {
@@ -117,12 +137,24 @@ export type AssistantSources = {
   searchProspects: ProspectSearch
   /** One read per open status, newest first, with that status's true total. */
   openInquiries: () => Promise<InquiryStatusRead[] | null>
-  /** The default Intel findings feed (completed and dismissed are hidden), as the briefing reads it. */
-  findings: () => Promise<DecisionFeedItem[] | null>
+  /** The Intel findings feed as the briefing reads it: completed and dismissed are hidden unless includeHidden is set. */
+  findings: (options?: { includeHidden?: boolean }) => Promise<DecisionFeedItem[] | null>
   /** Live outreach counts and the businesses behind them, reduced to names and statuses. */
   outreach: (now: Date) => Promise<OutreachStatusRead | null>
-  /** Prospects with this review status, highest priority first (the Prospect Research order), and the true total. */
-  topProspects: (review: ProspectReviewStatus, limit: number) => Promise<TopProspectsRead | null>
+  /**
+   * The Prospect Research list itself (fetchProspects, page 1): this review status (or all), optionally one stored
+   * industry and one stored market, in that page's order for the sort, with the true total.
+   */
+  topProspects: (review: ReviewFilter, limit: number, options?: { industry: string | null; market: string | null; sort: ProspectSort }) => Promise<TopProspectsRead | null>
+  /**
+   * The filters fetchProspects cannot express (minimum scores, research confidence, one factor's rating), as one
+   * select-only read that mirrors its columns and order. Every value is enum-validated or a resolved stored value.
+   */
+  filteredProspects: (filter: ProspectFilter, limit: number) => Promise<TopProspectsRead | typeof TOO_MANY | null>
+  /** The distinct stored industries and markets (fetchProspectFilterOptions). Both empty when unread or none saved. */
+  prospectFilterOptions: () => Promise<ProspectFilterOptionsRead>
+  /** One column of every prospect with this review status (or all), for counting in code. */
+  prospectGroups: (by: ProspectCountGroup, review: ReviewFilter) => Promise<(string | null)[] | typeof TOO_MANY | null>
   /** How many prospects have this review status, counted only. */
   prospectCount: (review: ProspectReviewStatus) => Promise<number | null>
   /** The stored status of exactly these inquiries, by id (id and status only). An id with no row is absent. */
@@ -144,7 +176,7 @@ export type AssistantSources = {
 /** fallback (summarize_briefing only): the recorded figures written in code, shown when the written summary is refused twice. */
 export type Loaded =
   | { ok: true; data: Record<string, unknown>; links: RecordLink[]; claims?: ClaimFacts; fallback?: string[] }
-  | { ok: false; reason: 'failed' | 'not_found' | 'too_large' | 'empty' }
+  | { ok: false; reason: 'failed' | 'not_found' | 'too_large' | 'empty' | 'too_many' }
 
 type Listed<T> = { total: number; listedCount: number; listed: T[] }
 
@@ -534,12 +566,22 @@ export function outreachData(read: OutreachStatusRead) {
 
 /* ---------- Top prospects ---------- */
 
-export function topProspectsData(read: TopProspectsRead, review: ProspectReviewStatus) {
+const REVIEW_STATUS_MEANING = "The owner's decision on a prospect: Unreviewed, Accepted, Rejected or Archived."
+
+export function topProspectsData(read: TopProspectsRead, filter: ProspectFilter) {
+  const all = filter.review === 'all'
   return {
     note: TIME_ZONE_NOTE,
-    reviewStatus: { value: PROSPECT_REVIEW_LABELS[review], meaning: "The owner's decision these prospects share: Unreviewed, Accepted, Rejected or Archived." },
-    order:
-      'Highest priority first, as Prospect Research sorts them: priorityScore is 60% of fitScore plus 40% of opportunityScore, rounded to a whole number. Prospects missing a score sort last.',
+    filtersApplied: {
+      value: prospectFilterPhrases(filter).join('; '),
+      meaning:
+        'The filters applied in code before listing, in plain words. Only prospects matching every one are counted in prospects.total. An industry or market here is the value stored on saved prospects.',
+    },
+    reviewStatus:
+      filter.review === 'all'
+        ? { value: 'All review statuses', meaning: `${REVIEW_STATUS_MEANING} Each listed prospect carries its own.` }
+        : { value: PROSPECT_REVIEW_LABELS[filter.review], meaning: `${REVIEW_STATUS_MEANING} These prospects share this one.` },
+    order: PROSPECT_ORDER_TEXT[filter.sort],
     prospects: listed(
       read.total,
       read.rows.map((row) => ({
@@ -552,6 +594,7 @@ export function topProspectsData(read: TopProspectsRead, review: ProspectReviewS
         opportunityScore: row.opportunityScore,
         priorityScore: displayedPriority(row.fitScore, row.opportunityScore),
         researchConfidence: researchConfidence(row.confidence),
+        ...(all ? { reviewStatus: PROSPECT_REVIEW_LABELS[row.reviewStatus] } : {}),
         lastResearchedAt: laTime(row.lastResearchedAt),
       })),
     ),
@@ -578,13 +621,21 @@ export async function loadOutreach(sources: AssistantSources, now: Date): Promis
   return sized({ note: TIME_ZONE_NOTE, outreach: outreachData(read) }, [OUTREACH_LINK])
 }
 
-/** Links to each listed prospect, built here from ids: a follow-up ("compare the top three") names them from these. */
-export async function loadTopProspects(sources: AssistantSources, review: ProspectReviewStatus, count: number): Promise<Loaded> {
-  const read = await sources.topProspects(review, count)
+/**
+ * Links to each listed prospect, built here from ids: a follow-up ("compare the top three") names them from these.
+ * The Prospect Research list (fetchProspects) serves every filter it can express; only minimum scores, research
+ * confidence and a factor rating go through the separate select-only read. Industry and market are stored values,
+ * resolved in run.ts before this is called.
+ */
+export async function loadTopProspects(sources: AssistantSources, filter: ProspectFilter, count: number): Promise<Loaded> {
+  const read = needsFilteredRead(filter)
+    ? await sources.filteredProspects(filter, count)
+    : await sources.topProspects(filter.review, count, { industry: filter.industry, market: filter.market, sort: filter.sort })
   if (read === null) return { ok: false, reason: 'failed' }
+  if (read === TOO_MANY) return { ok: false, reason: 'too_many' }
   const rows = read.rows.slice(0, count)
   if (rows.length === 0) return { ok: false, reason: 'empty' }
-  return sized(topProspectsData({ total: read.total, rows }, review), [...rows.map(prospectLink), PROSPECT_RESEARCH_LINK])
+  return sized(topProspectsData({ total: Math.max(read.total, rows.length), rows }, filter), [...rows.map(prospectLink), PROSPECT_RESEARCH_LINK])
 }
 
 /** One live read; a throw is a failed read, never an unchanged one. */
@@ -721,9 +772,20 @@ export async function loadInquiries(sources: AssistantSources, now: Date): Promi
   )
 }
 
-export async function loadFindings(sources: AssistantSources, limit: number): Promise<Loaded> {
-  const items = await sources.findings()
-  if (items === null) return { ok: false, reason: 'failed' }
+const NO_FINDINGS_FILTER: FindingsFilter = { category: null, confidence: null, status: null }
+
+/**
+ * The findings feed, filtered in code (the feed itself is unchanged): only the items matching every filter, in the
+ * feed's own order, with the true total matched. Asking for a status the default feed hides (completed, dismissed)
+ * reads the feed with hidden findings included. No filter: every open finding, as before. Zero matches with a
+ * filter: 'empty', answered in code.
+ */
+export async function loadFindings(sources: AssistantSources, limit: number, filter: FindingsFilter = NO_FINDINGS_FILTER): Promise<Loaded> {
+  const filtered = findingsFiltered(filter)
+  const feed = findingsIncludeHidden(filter) ? await sources.findings({ includeHidden: true }) : await sources.findings()
+  if (feed === null) return { ok: false, reason: 'failed' }
+  const items = filtered ? filterFindings(feed, filter) : feed
+  if (filtered && items.length === 0) return { ok: false, reason: 'empty' }
   const shown = items.slice(0, limit).map((item) => ({
     findingKey: item.findingKey,
     title: item.title,
@@ -732,5 +794,20 @@ export async function loadFindings(sources: AssistantSources, limit: number): Pr
     description: clip(item.description, FINDING_TEXT_MAX_CHARS),
     recommendedAction: item.recommendedAction === null ? null : clip(item.recommendedAction, FINDING_TEXT_MAX_CHARS),
   }))
-  return sized({ findings: { meaning: `Open Intel findings, as the findings feed lists them. ${FINDINGS_NOTE}`, note: TIME_ZONE_NOTE, ...listed(items.length, shown) } }, [FINDINGS_LINK])
+  const meaning = findingsIncludeHidden(filter)
+    ? `Intel findings, as the findings feed lists them with completed and dismissed findings included, matching filtersApplied. ${FINDINGS_NOTE}`
+    : `Open Intel findings, as the findings feed lists them${filtered ? ', matching filtersApplied' : ''}. ${FINDINGS_NOTE}`
+  return sized(
+    {
+      findings: {
+        meaning: `${meaning} Findings are issues and opportunities Intel's automated checks raised about the studio's own website, its search visibility and search demand. No finding is a prospect or belongs to one.`,
+        ...(filtered
+          ? { filtersApplied: { value: findingsFilterPhrases(filter).join('; '), meaning: 'The filters applied in code. Only findings matching every one are counted in total.' } }
+          : {}),
+        note: TIME_ZONE_NOTE,
+        ...listed(items.length, shown),
+      },
+    },
+    [FINDINGS_LINK],
+  )
 }

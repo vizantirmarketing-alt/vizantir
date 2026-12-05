@@ -12,6 +12,7 @@ import {
   DEFAULT_ASSISTANT_VIEW,
   activeResearchCount,
   memoryUseOff,
+  notesBesideChip,
   parseAssistantView,
   switchChip,
   tabCounts,
@@ -216,5 +217,20 @@ describe('the assistant page views', () => {
 
   it('no em-dashes in any label', () => {
     for (const label of [...Object.values(ASSISTANT_VIEW_LABELS), 'Off in server settings']) assert.equal(/[\u2013\u2014]/.test(label), false)
+  })
+})
+
+describe('the sentences under a switch', () => {
+  it('drops a bare "On." or "Off." that only repeats the chip, and keeps every longer sentence', () => {
+    assert.deepEqual(notesBesideChip(['On.', null]), [])
+    assert.deepEqual(notesBesideChip(['Off.']), [])
+    assert.deepEqual(notesBesideChip(['Off: turned off here.']), ['Off: turned off here.'])
+    assert.deepEqual(notesBesideChip(['Off: turned off in the server environment. The switch here cannot turn it on.', 'Turning this off also cancels.']), [
+      'Off: turned off in the server environment. The switch here cannot turn it on.',
+      'Turning this off also cancels.',
+    ])
+    assert.deepEqual(notesBesideChip(['On, following the server environment: the stored setting could not be read.']), [
+      'On, following the server environment: the stored setting could not be read.',
+    ])
   })
 })

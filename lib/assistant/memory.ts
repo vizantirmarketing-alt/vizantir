@@ -242,12 +242,22 @@ export function rememberConfirmMessage(text: string): string {
 
 export const NOTHING_REMEMBERED = 'Nothing is remembered yet. Ask me to remember a preference or a note, or add one under Memory on this page.'
 
-/** recall_memory's reply, written here: every note of the owner's, newest first, with its saved date. No model call. */
+/**
+ * One note's dates as the Memory tab gives them, written out in full: "Saved December 1, 2026, edited December 4,
+ * 2026", or "Saved December 1, 2026" when it was never edited (or only on the day it was saved).
+ */
+export function recallDates(item: MemoryItem): string {
+  const saved = memoryDate(item.createdAt)
+  const edited = memoryDate(item.updatedAt)
+  return edited === saved ? `Saved ${saved}` : `Saved ${saved}, edited ${edited}`
+}
+
+/** recall_memory's reply, written here: every note of the owner's, newest by last saved first, with its dates. No model call. */
 export function recallReply(items: readonly MemoryItem[], useInAnswers: boolean | null = null): string {
   if (items.length === 0) return NOTHING_REMEMBERED
   const newest = [...items].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
   const heading = newest.length === 1 ? 'One note is remembered:' : `${newest.length} notes are remembered, newest first:`
-  const rows = newest.map((item) => `Saved ${memoryDate(item.updatedAt)}: ${item.text}`)
+  const rows = newest.map((item) => `${recallDates(item)}: ${item.text}`)
   const tail = useInAnswers === false ? ['"Use memory in answers" is off, so these are not used in answers until it is switched on.'] : []
   return [heading, ...rows, ...tail, 'You can change or delete them under Memory on this page.'].join('\n')
 }

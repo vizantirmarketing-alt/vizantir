@@ -14,7 +14,16 @@
 
 import { z } from 'zod'
 
-import { PROSPECT_REVIEW_LABELS, PROSPECT_REVIEW_STATUSES, RUN_TARGET_COUNT_MAX, RUN_TEXT_MAX } from '@/lib/prospects/params'
+import { DECISION_CATEGORIES, DECISION_CONFIDENCES, DECISION_STATUSES } from '@/lib/intel/decision-params'
+import { PROSPECT_REVIEW_STATUSES, PROSPECT_SORTS, RUN_TARGET_COUNT_MAX, RUN_TEXT_MAX } from '@/lib/prospects/params'
+import { CONFIDENCE_LEVELS, PROSPECT_FACTORS, PROSPECT_RATINGS } from '@/lib/prospects/rubric'
+import {
+  PROSPECT_COUNT_GROUPS,
+  findingsFilterPhrases,
+  prospectCountsLabel,
+  prospectListLabel,
+  type ProspectFilter,
+} from '@/lib/assistant/records'
 
 export const COMMANDS = [
   'summarize_briefing',
@@ -32,6 +41,7 @@ export const COMMANDS = [
   'client_summary',
   'remember',
   'recall_memory',
+  'prospect_counts',
 ] as const
 export type CommandName = (typeof COMMANDS)[number]
 
@@ -64,6 +74,30 @@ export const ASSISTANT_RATE_LIMIT_KEY = 'intel-assistant'
 
 const prospectRef = z.string().trim().min(1).max(PROSPECT_REF_MAX)
 const text = z.string().trim().min(1).max(RUN_TEXT_MAX)
+/** A review status, or every status. */
+const reviewOrAll = z.enum([...PROSPECT_REVIEW_STATUSES, 'all'])
+const score = z.number().int().min(0).max(100)
+
+/**
+ * top_prospects' filters. industry and market are the owner's own words,
+ * matched against stored values in code before any load (records.ts); every
+ * other value is an enum or a bounded number. A factor needs a rating and a
+ * rating needs a factor.
+ */
+const topProspectsParams = z
+  .strictObject({
+    review: reviewOrAll.optional(),
+    industry: text.optional(),
+    market: text.optional(),
+    sort: z.enum(PROSPECT_SORTS).optional(),
+    count: z.number().int().min(1).max(TOP_PROSPECTS_MAX).optional(),
+    minFit: score.optional(),
+    minOpportunity: score.optional(),
+    confidence: z.enum(CONFIDENCE_LEVELS).optional(),
+    factor: z.enum(PROSPECT_FACTORS).optional(),
+    rating: z.enum(PROSPECT_RATINGS).optional(),
+  })
+  .refine((params) => (params.factor === undefined) === (params.rating === undefined), { message: 'factor and rating go together' })
 
 /** Every command with its validated parameters. Unknown keys refuse. */
 export const commandSchema = z.discriminatedUnion('command', [
@@ -76,7 +110,14 @@ export const commandSchema = z.discriminatedUnion('command', [
   z.strictObject({ command: z.literal('review_inquiries'), params: z.strictObject({}).default({}) }),
   z.strictObject({
     command: z.literal('summarize_findings'),
-    params: z.strictObject({ limit: z.number().int().min(1).max(FINDINGS_LIMIT_MAX).optional() }).default({}),
+    params: z
+      .strictObject({
+        limit: z.number().int().min(1).max(FINDINGS_LIMIT_MAX).optional(),
+        category: z.enum(DECISION_CATEGORIES).optional(),
+        confidence: z.enum(DECISION_CONFIDENCES).optional(),
+        status: z.enum(DECISION_STATUSES).optional(),
+      })
+      .default({}),
   }),
   z.strictObject({
     command: z.literal('find_prospects'),
@@ -88,17 +129,16 @@ export const commandSchema = z.discriminatedUnion('command', [
   z.strictObject({ command: z.literal('outreach_status'), params: z.strictObject({}).default({}) }),
   z.strictObject({
     command: z.literal('top_prospects'),
-    params: z
-      .strictObject({
-        review: z.enum(PROSPECT_REVIEW_STATUSES).optional(),
-        count: z.number().int().min(1).max(TOP_PROSPECTS_MAX).optional(),
-      })
-      .default({}),
+    params: topProspectsParams.default({}),
   }),
   z.strictObject({ command: z.literal('list_clients'), params: z.strictObject({}).default({}) }),
   z.strictObject({ command: z.literal('client_summary'), params: z.strictObject({ client: z.string().trim().min(1).max(CLIENT_REF_MAX) }) }),
   z.strictObject({ command: z.literal('remember'), params: z.strictObject({ text: z.string().trim().min(1).max(REMEMBER_TEXT_MAX) }) }),
   z.strictObject({ command: z.literal('recall_memory'), params: z.strictObject({}).default({}) }),
+  z.strictObject({
+    command: z.literal('prospect_counts'),
+    params: z.strictObject({ by: z.enum(PROSPECT_COUNT_GROUPS), review: reviewOrAll.optional() }),
+  }),
 ])
 export type Command = z.infer<typeof commandSchema>
 
@@ -123,6 +163,27 @@ export const COMMAND_LABELS: Record<CommandName, string> = {
   // Never the note itself: this label is shown, saved with the turn and sent back as conversation context.
   remember: 'Remember a note',
   recall_memory: 'Show what the assistant remembers',
+  prospect_counts: 'Count saved prospects',
+}
+
+type TopProspectsParams = Extract<Command, { command: 'top_prospects' }>['params']
+
+/**
+ * top_prospects' filters with industry and market as given: the stored values
+ * code resolved them to, or null before they are resolved. The owner's words
+ * are never put here.
+ */
+export function prospectFilterFrom(params: TopProspectsParams, resolved: { industry: string | null; market: string | null }): ProspectFilter {
+  return {
+    review: params.review ?? 'unreviewed',
+    industry: resolved.industry,
+    market: resolved.market,
+    sort: params.sort ?? 'priority',
+    minFit: params.minFit ?? null,
+    minOpportunity: params.minOpportunity ?? null,
+    confidence: params.confidence ?? null,
+    factor: params.factor !== undefined && params.rating !== undefined ? { key: params.factor, rating: params.rating } : null,
+  }
 }
 
 /** The quiet line above an answer: how the instruction was read, from the validated command only. */
@@ -136,12 +197,21 @@ export function understoodAs(command: Command): string {
       return `${label}: ${command.params.client}`
     case 'compare_prospects':
       return `${label}: ${command.params.prospects.join(', ')}`
-    case 'summarize_findings':
-      return command.params.limit === undefined ? label : `${label}, up to ${command.params.limit}`
+    case 'summarize_findings': {
+      // Enum values only, written in their plain labels.
+      const { limit, category, confidence, status } = command.params
+      const phrases = findingsFilterPhrases({ category: category ?? null, confidence: confidence ?? null, status: status ?? null })
+      const head = phrases.length === 0 ? label : `${label}: ${phrases.join(', ')}`
+      return limit === undefined ? head : `${head}, up to ${limit}`
+    }
     case 'find_prospects':
       return `${label}: ${command.params.count} ${command.params.industry} in ${command.params.market}`
     case 'top_prospects':
-      return `${label}: up to ${command.params.count ?? TOP_PROSPECTS_DEFAULT}, ${PROSPECT_REVIEW_LABELS[command.params.review ?? 'unreviewed'].toLowerCase()}`
+      // Before industry and market are resolved in code they are left out: the label never carries the model's wording.
+      // run.ts relabels the turn with the stored values once they are resolved.
+      return prospectListLabel(prospectFilterFrom(command.params, { industry: null, market: null }), command.params.count ?? TOP_PROSPECTS_DEFAULT)
+    case 'prospect_counts':
+      return prospectCountsLabel(command.params.by, command.params.review ?? 'all')
     default:
       return label
   }
@@ -154,9 +224,14 @@ export const EXAMPLES: readonly { text: string; prefill: string }[] = [
   { text: 'Explain the score for a prospect, by name or domain', prefill: 'Explain the score for ' },
   { text: 'Compare two to five prospects', prefill: 'Compare ' },
   { text: 'Which inquiries should I follow up first?', prefill: 'Which inquiries should I follow up first?' },
-  { text: 'Summarize the open findings', prefill: 'Summarize the open findings' },
+  { text: 'Summarize the open findings, or only some: by section, confidence or status', prefill: 'Summarize the open findings' },
   { text: 'How is my outreach going?', prefill: 'How is my outreach going?' },
   { text: 'Show my five highest priority unreviewed prospects', prefill: 'Show my five highest priority unreviewed prospects' },
+  {
+    text: 'Filter saved prospects: by industry, market, review status, minimum fit or opportunity score, research confidence or one rubric factor',
+    prefill: 'Show my unreviewed law firms with fit 85 or more',
+  },
+  { text: 'Count saved prospects by industry, market, review status or research confidence', prefill: 'How many prospects do I have in each industry?' },
   { text: 'How is my research going?', prefill: 'How is my research going?' },
   { text: 'List my clients', prefill: 'List my clients' },
   { text: "How is a client's site doing? Name the client", prefill: 'How is the site doing for ' },
@@ -170,4 +245,4 @@ export const EXAMPLES: readonly { text: string; prefill: string }[] = [
 export const WORKING_NOTE = 'Working on it. Most answers come back quickly. A client summary can take longer when its figures have to be fetched fresh from Google and UptimeRobot.'
 
 export const UNSUPPORTED_MESSAGE =
-  'This page answers from data the dashboard already stores. It can summarize the latest briefing, explain a prospect score, compare two to five prospects, review open inbound inquiries, summarize open findings, summarize outreach counts and what is waiting, list the highest priority prospects, show where research requests from this page stand, list the active clients, summarize the site numbers of one client, and tell you the current date and time. It can also queue research, after you confirm: to find new prospects, given a number, an industry and a market, or to research one saved prospect again. It can remember a preference or a note after you confirm it, and say what it remembers; to change or delete a note, use Memory on this page.'
+  'This page answers from data the dashboard already stores. It can summarize the latest briefing, explain a prospect score, compare two to five prospects, review open inbound inquiries, summarize open findings (all of them, or only one section, confidence or status), summarize outreach counts and what is waiting, list saved prospects (the highest priority ones, or filtered by industry, market, review status, a minimum fit or opportunity score, research confidence or one rubric factor, in priority, fit, opportunity or last researched order), count saved prospects by industry, market, review status or research confidence, show where research requests from this page stand, list the active clients, summarize the site numbers of one client, and tell you the current date and time. It can also queue research, after you confirm: to find new prospects, given a number, an industry and a market, or to research one saved prospect again. It can remember a preference or a note after you confirm it, and say what it remembers; to change or delete a note, use Memory on this page.'

@@ -9,7 +9,7 @@ import { StatusChip, type StatusTone } from '@/app/intel/_components/ui/StatusCh
 import { TextAction } from '@/app/intel/_components/ui/TextAction'
 import type { ActivityLine, ControlsView, SwitchName } from '@/lib/assistant/controls'
 import type { MemoryView } from '@/lib/assistant/memory'
-import { switchChip, type SwitchChip } from '@/lib/intel/assistant-view'
+import { notesBesideChip, switchChip, type SwitchChip } from '@/lib/intel/assistant-view'
 
 import { setAssistantMemoryUse, setAssistantSwitch } from '@/app/intel/(app)/ai/actions'
 
@@ -35,7 +35,11 @@ function SwitchRow({ label, chip, notes, action }: { label: string; chip: Switch
           <span className="intel-body font-medium text-foreground">{label}</span>
           <StatusChip tone={CHIP_TONE[chip.tone]} label={chip.label} />
         </p>
-        {notes.map((note) => (note === null ? null : <span key={note} className="block intel-secondary text-meta">{note}</span>))}
+        {notesBesideChip(notes).map((note) => (
+          <span key={note} className="block intel-secondary text-meta">
+            {note}
+          </span>
+        ))}
       </div>
       {action === null ? null : <div className="shrink-0 sm:pt-0.5">{action}</div>}
     </li>

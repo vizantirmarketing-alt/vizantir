@@ -50,11 +50,13 @@ import {
   INSTRUCTION_MAX,
   UNSUPPORTED_MESSAGE,
   commandSchema,
+  prospectFilterFrom,
   understoodAs,
   type Command,
   type CommandName,
 } from '@/lib/assistant/catalog'
 import {
+  FINDINGS_LINK,
   PROSPECT_RESEARCH_LINK,
   loadBriefing,
   loadCompare,
@@ -64,10 +66,25 @@ import {
   loadOutreach,
   loadTopProspects,
   LINKS_MAX,
+  TOO_MANY,
   type AssistantSources,
   type Loaded,
+  type ProspectFilterOptionsRead,
   type RecordLink,
 } from '@/lib/assistant/context'
+import {
+  PROSPECT_COUNTS_TOO_MANY,
+  matchStoredValue,
+  narrowsBeyondReview,
+  noMatchingFindingsMessage,
+  noMatchingProspectsMessage,
+  noSuchValueMessage,
+  prospectCountsMessage,
+  prospectListLabel,
+  severalValuesMessage,
+  type ProspectFilter,
+  type StoredKind,
+} from '@/lib/assistant/records'
 import { CLIENTS_LINK, CLIENT_SOURCE_TIMEOUT_MS, chooseClientMessage, clientChoice, listClientsReply, loadClientSummary, noClientMessage, resolveClient, type ClientSourceName } from '@/lib/assistant/clients'
 import type { IntelClient } from '@/lib/clients/load'
 import { historySchema, withoutMemoryText, type HistoryTurn } from '@/lib/assistant/history'
@@ -132,6 +149,7 @@ export const FAILURE_REASONS = [
   'answer_relative_period',
   'answer_incomplete_row',
   'clients_unavailable',
+  'prospects_too_many',
   'client_not_found',
   'research_check_error',
   'research_daily_limit',
@@ -366,6 +384,9 @@ export const TOO_LARGE = 'The data for this is too large to answer from in one g
 export const PROSPECT_GONE = 'That prospect could not be found. It may have been removed.'
 export const NO_BRIEFING = 'There is no stored briefing yet. One is written each morning, or from the Briefing page.'
 export const NO_TOP_PROSPECTS = 'No saved prospects have that review status yet.'
+/** More prospects match than can be ordered in one go: fail closed, never a partial ranking presented as complete. */
+export const PROSPECTS_TOO_MANY =
+  'More than 5,000 saved prospects match, which is more than this page can put in order in one go, so nothing was listed. Add a filter, such as an industry, a market or a minimum score.'
 export const SAME_PROSPECT = 'Those name the same prospect. Name at least two different prospects to compare.'
 export const CLIENTS_UNAVAILABLE = 'Clients could not be looked up just now, so nothing was answered. Try again shortly.'
 export const CLIENT_GONE = 'That client could not be found among the active clients, so nothing was answered. It may have been made inactive.'
@@ -439,6 +460,8 @@ export function messageFor(reason: FailureReason): string {
       return answerRefused(reason)
     case 'clients_unavailable':
       return CLIENTS_UNAVAILABLE
+    case 'prospects_too_many':
+      return PROSPECTS_TOO_MANY
     case 'client_not_found':
       return CLIENT_GONE
     case 'research_check_error':
@@ -641,6 +664,19 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
       return { ok: true, kind: 'reply', command: 'list_clients', understoodAs: label, message: reply.message, links: reply.links }
     }
 
+    if (command.command === 'prospect_counts') {
+      // One column of every matching prospect, counted and written out in code. No model answer.
+      const review = command.params.review ?? 'all'
+      const values = await bounded(readProspectGroups(deps.sources, command.params.by, review))
+      if (values === OUT_OF_TIME) return fail('out_of_time')
+      if (values === null) return fail('load_error')
+      if (values === TOO_MANY) {
+        deps.log({ reason: 'prospects_too_many', command: 'prospect_counts' })
+        return { ok: true, kind: 'reply', command: 'prospect_counts', understoodAs: label, message: PROSPECT_COUNTS_TOO_MANY, links: [PROSPECT_RESEARCH_LINK] }
+      }
+      return { ok: true, kind: 'reply', command: 'prospect_counts', understoodAs: label, message: prospectCountsMessage(command.params.by, review, values), links: [PROSPECT_RESEARCH_LINK] }
+    }
+
     if (command.command === 'client_summary') {
       // The client is resolved in code against the active clients, never by the model.
       const ref = command.params.client
@@ -754,6 +790,29 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
       }
     }
 
+    // top_prospects: the owner's industry and market words are matched in code against the values saved prospects
+    // have, before any load. Only a stored value goes on; none or several are answered in code with no model call.
+    let prospectFilter: ProspectFilter | null = null
+    if (command.command === 'top_prospects') {
+      const { industry: industryWords, market: marketWords } = command.params
+      let resolved: { industry: string | null; market: string | null } = { industry: null, market: null }
+      if (industryWords !== undefined || marketWords !== undefined) {
+        const options = await bounded(readFilterOptions(deps.sources))
+        if (options === OUT_OF_TIME) return fail('out_of_time')
+        if (options === null) return fail('load_error')
+        const stored: Record<StoredKind, string[]> = { industry: options.industries, market: options.markets }
+        for (const [kind, words] of [['industry', industryWords], ['market', marketWords]] as const) {
+          if (words === undefined) continue
+          const match = matchStoredValue(words, stored[kind])
+          if (match.kind === 'none') return { ok: true, kind: 'reply', command: 'top_prospects', understoodAs: label, message: noSuchValueMessage(kind, words, stored[kind]), links: [PROSPECT_RESEARCH_LINK] }
+          if (match.kind === 'many') return { ok: true, kind: 'reply', command: 'top_prospects', understoodAs: label, message: severalValuesMessage(kind, words, match.values), links: [PROSPECT_RESEARCH_LINK] }
+          resolved = { ...resolved, [kind]: match.value }
+        }
+      }
+      prospectFilter = prospectFilterFrom(command.params, resolved)
+      label = prospectListLabel(prospectFilter, command.params.count ?? TOP_PROSPECTS_DEFAULT)
+    }
+
     let load: Promise<Loaded>
     switch (command.command) {
       case 'summarize_briefing':
@@ -772,21 +831,28 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
         load = loadInquiries(deps.sources, deps.now())
         break
       case 'summarize_findings':
-        load = loadFindings(deps.sources, command.params.limit ?? FINDINGS_LIMIT_DEFAULT)
+        load = loadFindings(deps.sources, command.params.limit ?? FINDINGS_LIMIT_DEFAULT, findingsFilterOf(command.params))
         break
       case 'outreach_status':
         load = loadOutreach(deps.sources, deps.now())
         break
       case 'top_prospects':
-        load = loadTopProspects(deps.sources, command.params.review ?? 'unreviewed', command.params.count ?? TOP_PROSPECTS_DEFAULT)
+        load = loadTopProspects(deps.sources, prospectFilter ?? prospectFilterFrom(command.params, { industry: null, market: null }), command.params.count ?? TOP_PROSPECTS_DEFAULT)
         break
     }
     const loaded = await bounded(load)
     if (loaded === OUT_OF_TIME) return fail('out_of_time')
     if (!loaded.ok) {
       if (loaded.reason === 'empty' && command.command === 'top_prospects') {
-        return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: NO_TOP_PROSPECTS, links: [PROSPECT_RESEARCH_LINK] }
+        // Zero matches, said in code with the filters named. Only a review status alone keeps the earlier line.
+        const filter = prospectFilter ?? prospectFilterFrom(command.params, { industry: null, market: null })
+        const message = narrowsBeyondReview(filter) || filter.review === 'all' ? noMatchingProspectsMessage(filter) : NO_TOP_PROSPECTS
+        return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message, links: [PROSPECT_RESEARCH_LINK] }
       }
+      if (loaded.reason === 'empty' && command.command === 'summarize_findings') {
+        return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: noMatchingFindingsMessage(findingsFilterOf(command.params)), links: [FINDINGS_LINK] }
+      }
+      if (loaded.reason === 'too_many') return fail('prospects_too_many')
       if (loaded.reason === 'empty') {
         return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: NO_BRIEFING, links: [{ label: 'Briefing', href: '/intel/briefing' }] }
       }
@@ -845,6 +911,29 @@ async function answerMemory(
   if (read === OUT_OF_TIME || read.state === 'error') return { block: null, note: { memoryNote: MEMORY_NOT_READ_NOTE } }
   if (read.state !== 'ok') return { block: null, note: {} }
   return { block: memoryBlock(read.items, deps.now()), note: {} }
+}
+
+/** summarize_findings' filters, every value enum-validated by the catalog schema. */
+function findingsFilterOf(params: Extract<Command, { command: 'summarize_findings' }>['params']) {
+  return { category: params.category ?? null, confidence: params.confidence ?? null, status: params.status ?? null }
+}
+
+/** The stored industries and markets. A throw is a failed read. */
+async function readFilterOptions(sources: AssistantSources): Promise<ProspectFilterOptionsRead | null> {
+  try {
+    return await sources.prospectFilterOptions()
+  } catch {
+    return null
+  }
+}
+
+/** One column of every matching prospect. A throw is a failed read. */
+async function readProspectGroups(sources: AssistantSources, by: Extract<Command, { command: 'prospect_counts' }>['params']['by'], review: ProspectFilter['review']) {
+  try {
+    return await sources.prospectGroups(by, review)
+  } catch {
+    return null
+  }
 }
 
 /** The active clients, or null when they could not be read. A throw is a failed read. */

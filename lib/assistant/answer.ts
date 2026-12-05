@@ -42,12 +42,16 @@ export const ANSWER_LENGTHS: Record<CommandName, AnswerLength> = {
   current_time: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
   research_status: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
   outreach_status: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
-  top_prospects: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
+  // Up to TOP_PROSPECTS_MAX numbered rows, each with name, domain, industry, market, three scores, research confidence and
+  // when it was last researched (about 28 words a row), plus the filters, the total matched and a Suggestion: a complete
+  // list of ten measured 315 words, over the default cap, so this command alone gets room for it, with some margin.
+  top_prospects: { target: 220, max: 340 },
   list_clients: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
   client_summary: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
   // Written in code, never by the model; listed because every command has a length.
   remember: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
   recall_memory: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
+  prospect_counts: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
 }
 
 /** Extra rules for the commands that explain or compare scores. */
@@ -334,7 +338,7 @@ const TASKS: Partial<Record<CommandName, string>> = {
   client_summary:
     'Summarize this client\'s measured numbers as recorded: for each source, its numbers for the current period by its dates, and any increase or decrease exactly as the supplied changes give it; for a source that was not read, its state as its statement gives it. Optionally end with one "Suggestion:" paragraph as the rules describe.',
   top_prospects:
-    'List these prospects in the order given, highest priority first, each in its own numbered row with its own recorded scores and research confidence. Say how many there are in total for this review status beside how many are listed. Optionally end with one "Suggestion:" paragraph as the rules describe.',
+    'List these prospects in the order given (order says what it is), each in its own numbered row with its own recorded scores and research confidence. First state the filters as filtersApplied gives them, and how many prospects match in total (prospects.total) beside how many are listed. Optionally end with one "Suggestion:" paragraph as the rules describe.',
 }
 
 /**

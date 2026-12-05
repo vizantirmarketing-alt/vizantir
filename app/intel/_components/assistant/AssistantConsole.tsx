@@ -858,8 +858,9 @@ export function AssistantConsole({
                       ))}
                     </ul>
                     <p className="intel-secondary text-meta">
-                      It reads what the dashboard already stores. Beyond reading, it can queue a prospect research run, to find new prospects or to
-                      research a saved prospect again, and remember a note under Memory, each only after you confirm it. It does nothing else.
+                      It reads what the dashboard already stores, and can filter and count saved prospects and filter findings. Beyond reading, it
+                      can queue a prospect research run, to find new prospects or to research a saved prospect again, and remember a note under
+                      Memory, each only after you confirm it. It does nothing else.
                     </p>
                   </div>
                 </Panel>

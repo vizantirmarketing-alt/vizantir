@@ -162,3 +162,11 @@ export function switchChip(environment: boolean, effective: boolean | null): Swi
   if (!environment) return { label: 'Off in server settings', tone: 'warning' }
   return effective === true ? { label: 'On', tone: 'positive' } : { label: 'Off', tone: 'neutral' }
 }
+
+/**
+ * The sentences under a switch, without one that only repeats its chip: a bare
+ * "On." or "Off." says nothing the chip does not. Every longer sentence stays.
+ */
+export function notesBesideChip(notes: readonly (string | null)[]): string[] {
+  return notes.filter((note): note is string => note !== null && note.trim() !== 'On.' && note.trim() !== 'Off.')
+}

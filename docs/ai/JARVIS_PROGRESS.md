@@ -7,6 +7,31 @@ this file and the code disagree, the code is right and this file gets fixed.
 Keep business records (prospect names, drafts, inquiry details) out of this
 file. The repository is public.
 
+## Deployed (J7 and its follow-up)
+
+`d033e78` is deployed to production. It adds J7 and its follow-up:
+- memory (migration `0039`)
+- the tabbed `/intel/ai`
+- the ranked-list rule
+- refused confirmations recorded in Activity
+
+**Verified live on Dec 4, 2026:** the tabs render, and recall lists both
+notes.
+
+**Browser-verified on localhost before deploy:**
+- confirm-to-save
+- a 30 minute expiry refusing a late click
+- recall
+- memory on and off in a top prospects answer
+- the ranked list kept whole
+- add, edit and delete
+- audit rows with ids only
+
+**Not exercised by hand:**
+- the Refused audit line for an expired confirmation (covered by tests)
+- the assistant switch off with a pending remember
+- a real phone
+
 ## Deployed, 2026-12-01 (J6b)
 
 `main` is at `261eea7`, deployed to production on 2026-12-01. It adds J6b:
@@ -1532,7 +1557,7 @@ Typecheck clean; lint clean on `lib/assistant`. Assistant tests: 291
 passed, 0 failed. Full suite: 1,322 passed, 0 failed. Not checked against
 the live model.
 
-## J7, implemented, not deployed: owner-controlled memory
+## J7, deployed (`d033e78`, see the top of this file): owner-controlled memory
 
 Branch `jarvis/j7-memory` from `main` at `261eea7`, committed and pushed
 for review. Migration `0039` is written and NOT applied. Not merged, not
@@ -1730,7 +1755,7 @@ components. Assistant tests: 312 passed, 0 failed. Full suite: 1,343 passed,
 0 failed. Not checked in a browser or against the live model. The
 migration is not applied to the project.
 
-### J7 follow-up: tabs, ranked lists kept whole, refused confirmations recorded (same branch, uncommitted)
+### J7 follow-up: tabs, ranked lists kept whole, refused confirmations recorded (deployed in `d033e78`)
 
 Same branch, `jarvis/j7-memory`, on top of `8cb8408`. Not committed, not
 pushed, not merged, not deployed. No migration written or changed: the new
@@ -1860,6 +1885,158 @@ conversation.
   - a screen reader
   - the new answer check against the live model
 
+## J8, implemented, not committed: questions across saved records
+
+Branch `jarvis/j8-records`. Not committed by this session, not merged, not
+deployed. No migration written or applied, no new dependency.
+- **Not changed:** `lib/briefing/`, `lib/prospects/load.ts`, scoring and
+  rubric code, the findings feed, Intel measurement logic, outreach sending
+  and the research runner.
+- **Read-only:** every new or changed command is A0 with effect null in
+  `TOOL_REGISTRY`.
+
+**1. Filtered prospect lists (`top_prospects`, same name).**
+
+New optional params, all in the strict Zod schema with bounds:
+- `review`: the four statuses or `all`; `unreviewed` by default, as before.
+- `industry` and `market`: the owner's words, up to 120 characters.
+- `sort`: the values of `PROSPECT_SORTS`.
+- `count`: as before.
+- `minFit` and `minOpportunity`: whole numbers from 0 to 100.
+- `confidence`: one of `CONFIDENCE_LEVELS`.
+- `factor` and `rating`: a key of `PROSPECT_FACTORS` and a value of
+  `PROSPECT_RATINGS`, both or neither.
+
+How a request is resolved and loaded:
+- **Industry and market:** resolved before any load in
+  `records.ts matchStoredValue`, against the stored values that
+  `fetchProspectFilterOptions` reads (reused unchanged). The steps are exact
+  (ignoring case and space), then singular or plural, then whole-word
+  containment either way. "Henderson" matches "Henderson, NV" and never
+  "Las Vegas, NV", and never part of a word.
+- **One match:** the stored value is used, never the owner's words.
+- **None or several:** a reply written in code with no model answer. It
+  lists the stored values (at most 20, with the true count) or names the
+  candidates and asks which.
+- **Why not the choose pattern:** its selections must be UUIDs, so it
+  would have to be loosened to carry a stored value. It is a plain reply
+  instead.
+- **Loading:** the Prospect Research list (`fetchProspects`, page 1) serves
+  review, industry, market and sort. Only minimum scores, confidence and a
+  factor rating go through one new select-only read, `filteredProspects`
+  in `sources.ts`.
+- **What that read selects:** the list's ten columns, plus, for a factor
+  filter, that one key of `factor_ratings` (`factor_ratings->>key`, the key
+  enum-checked). A missing or unrecognized rating is read as unknown, as
+  `readFactorRatings` reads it.
+- **How it filters and orders:** query builder only, with `count: 'exact'`.
+  It orders in the database as `fetchProspects` does; priority is sorted in
+  code with `comparePriority`. It fails closed above 5,000 rows with a plain
+  message, never a partial ranking.
+- **Where the factor filter runs:** in code, so the total is counted there
+  too.
+- **The data:** `filtersApplied` in plain words; `order` text matching the
+  sort used; the true total beside how many are listed; and each row's
+  review status when the list covers every status.
+- **Zero matches:** a reply in code naming the filters. A review status
+  alone keeps the old line.
+- **Understood as:** built from validated and resolved values only, e.g.
+  "List the highest priority prospects: up to 10, unreviewed, Law firms,
+  Henderson, fit 85 or more". Before resolution it leaves industry and
+  market out.
+- **The answer:** the task now asks it to state the filters and the total
+  matched. FACTS_ANSWER_RULES, the Suggestion rule and the ordered-row check
+  all still apply.
+- **Length:** a complete 10-row list measured 315 words, over the default
+  cap of 250. So top_prospects alone moved to target 220 and max 340, which
+  leaves some margin; a test pins it.
+
+**2. `prospect_counts` (new, the 16th command).**
+- **Params:** `by` (industry, market, review or confidence) and an optional
+  review status or `all`, which is the default.
+- **The read:** `prospectGroups` reads only the grouping column, with the
+  review filter as a query condition, bounded at 5,000 rows. Above that it
+  fails closed with a plain message.
+- **The reply:** written entirely in code. It gives the total, then each
+  value with its count, largest first, with ties in name order and missing
+  values as "Not recorded". It lists up to 30 values, sums the rest in one
+  line, and links to Prospect Research. There is no model answer.
+
+**3. Filtered findings (`summarize_findings`).**
+- **Params:** optional `category`, `confidence` and `status`, checked
+  against `DECISION_CATEGORIES`, `DECISION_CONFIDENCES` and
+  `DECISION_STATUSES`.
+- **How it filters:** in code, over what `fetchDecisionFeed` returns. Asking
+  for completed or dismissed passes the feed's own `includeHidden` option;
+  the feed is not changed.
+- **The data:** `filtersApplied` and the true total matched. The findings'
+  meaning now says no finding is a prospect. `BRIEFING_LIST_MEANINGS` is
+  unchanged.
+- **Zero matches:** a reply in code.
+- **Without filters:** exactly as before.
+
+**4. Routing prompt and help text.**
+- **Routing prompt:** `interpret.ts` gives every factor's key, label, score
+  and its own `FACTOR_DEFINITIONS` text. It adds the performance factor's
+  measured thresholds from `measure.ts`, since its definition only says who
+  sets it.
+- **Rating direction:** for opportunity factors, strong means more problems
+  found.
+- **Unknown factors:** words that fit no factor give unsupported; a key is
+  never invented.
+- **Examples:** three each for the new params and `prospect_counts`. A list
+  and a count together is unsupported.
+- **Help text:** `COMMAND_LABELS`, `EXAMPLES`, `UNSUPPORTED_MESSAGE` and
+  "What it can do" are updated.
+
+**5. Small fixes.**
+- **Controls tab:** a sentence that is only "On." or "Off." is dropped under
+  its chip (`notesBesideChip`). Longer sentences stay.
+- **Recall:** reads "Saved December 1, 2026, edited December 4, 2026: <note>",
+  or "Saved <date>: <note>" when never edited, newest by last saved first.
+- **CLAUDE.md:** the assistant section's count and list are corrected.
+
+**Verification:**
+- **Typecheck:** clean.
+- **Lint:** 0 errors and 297 warnings before and after, the same list line
+  for line.
+- **Tests:** full suite over all 75 test files, 1,401 passed, 0 failed.
+  - `lib/assistant/records.test.ts` is new, with 18 tests.
+  - 19 new tests in `assistant.test.ts` and 1 in `assistant-view.test.ts`.
+  - Six existing assertions were updated for the intended changes:
+    `review: "all"` is now valid, the help text changed, and the count
+    objects include the three new reads.
+- **Safety, each covered by a test:**
+  - the owner's industry or market never reaches a query unresolved,
+    including injection-shaped strings
+  - unknown factor keys, ratings, sorts, confidences, categories and
+    statuses are refused by the schema before any read
+  - memory never enters the routing call and never changes which records
+    are loaded or their order
+  - `prospect_counts`, zero matches and no-such-value make no model answer
+  - the true total is reported when more match than are listed
+
+**Not verified:**
+- the new reads against the real database
+- the routing prompt against the live model, including whether it maps
+  "weak on mobile" or "no clear contact path" to the intended factor and
+  rating
+- the pages in a browser
+
+**Known limits:**
+- `fetchProspectFilterOptions` returns empty lists on a failed read and
+  scans at most 2,000 rows. The no-such-value reply says the values "could
+  not be read, or none are recorded yet" when both are empty, and a stored
+  value only on rows past the first 2,000 would not be offered.
+
+**Next:** the owner reviews the branch and commits it; no migration is
+needed. After deploy, check on `/intel/ai`:
+- a filtered list by industry and market, a minimum score, and a factor
+- a count by industry
+- a findings filter
+- one industry that is not stored, and one market that matches two stored
+  values
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a
@@ -1881,9 +2058,9 @@ conversation.
 
 1. Owner exercises the research requests switch, cancel-on-off with a real
    waiting run, and a research request confirmed from a conversation.
-2. Owner reviews J7 (memory), its follow-up (tabs, ranked lists, refused
-   confirmations recorded) and migration `0039`, then follows the J7
-   go-live order above. The follow-up is not committed yet.
+2. Owner reviews J8 (questions across saved records) on
+   `jarvis/j8-records`, commits and deploys it, then runs the live checks
+   in the J8 section. No migration.
 3. Latest against earlier evidence after a research rerun, since it affects
    score explanations.
 
