@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import { ChevronRight } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { CollapsedSection } from '@/app/intel/_components/ui/CollapsedSection'
 import { Panel } from '@/app/intel/_components/ui/Panel'
 import { TextAction } from '@/app/intel/_components/ui/TextAction'
 import { EXAMPLES, INSTRUCTION_MAX, WORKING_NOTE } from '@/lib/assistant/catalog'
@@ -730,6 +731,32 @@ export function AssistantConsole({
     add(`Confirmed: ${understoodAs}`, { kind: 'confirm', ...confirmation })
   }
 
+  /** "What it can do": the examples (each fills the Instruction box) and what it will not do. */
+  const capabilities = (
+    <div className="flex min-w-0 flex-col gap-2">
+      <ul className="flex flex-col gap-1">
+        {EXAMPLES.map((example) => (
+          <li key={example.text}>
+            <TextAction
+              className="text-left"
+              onClick={() => {
+                setInstruction(example.prefill)
+                inputRef.current?.focus()
+              }}
+            >
+              {example.text}
+            </TextAction>
+          </li>
+        ))}
+      </ul>
+      <p className="intel-secondary text-meta">
+        It reads what the dashboard already stores, and can filter and count saved prospects and filter findings. Beyond reading, it
+        can queue a prospect research run, to find new prospects or to research a saved prospect again, and remember a note under
+        Memory, each only after you confirm it. It does nothing else.
+      </p>
+    </div>
+  )
+
   return (
     <ShowViewProvider show={showView}>
       <div className="flex min-w-0 flex-col gap-4">
@@ -839,32 +866,17 @@ export function AssistantConsole({
                 </form>
               </Panel>
 
+              {/* An empty new conversation shows it open. Once there are turns it stays reachable as a closed section, since a
+                  declined request points here (catalog.ts declineMessage). */}
               {showsCapabilities(conversationId, entries.length, busy) ? (
                 <Panel title="What it can do">
-                  <div className="flex min-w-0 flex-col gap-2">
-                    <ul className="flex flex-col gap-1">
-                      {EXAMPLES.map((example) => (
-                        <li key={example.text}>
-                          <TextAction
-                            className="text-left"
-                            onClick={() => {
-                              setInstruction(example.prefill)
-                              inputRef.current?.focus()
-                            }}
-                          >
-                            {example.text}
-                          </TextAction>
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="intel-secondary text-meta">
-                      It reads what the dashboard already stores, and can filter and count saved prospects and filter findings. Beyond reading, it
-                      can queue a prospect research run, to find new prospects or to research a saved prospect again, and remember a note under
-                      Memory, each only after you confirm it. It does nothing else.
-                    </p>
-                  </div>
+                  {capabilities}
                 </Panel>
-              ) : null}
+              ) : (
+                <CollapsedSection title="What it can do" status="Examples to ask, and what it will not do">
+                  {capabilities}
+                </CollapsedSection>
+              )}
             </div>
           </div>
         </AssistantTabPanel>

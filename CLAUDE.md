@@ -191,12 +191,13 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
 - Phase 2, scheduled research and daily briefing: live. `/intel/briefing`,
   `lib/briefing/`, run by the daily `/api/cron/briefing` (`vercel.json`).
 - Phase 3, command center at `/intel/ai`: live. `lib/assistant/`. Sixteen
-  commands (`lib/assistant/catalog.ts`): eight read-only answers written by
+  commands (`lib/assistant/catalog.ts`): seven read-only answers written by
   the model from data loaded in code (briefing summary, score explanation,
   prospect comparison, inquiry review, findings summary with optional
-  section, confidence and status filters, outreach status, prospect lists
-  filtered by review status, industry, market, minimum scores, research
-  confidence or one rubric factor, client summary), five read-only replies
+  section, confidence and status filters, outreach status, client summary),
+  one read-only prospect list written in code with only its Suggestion
+  written by the model (filtered by review status, industry, market,
+  minimum scores, research confidence or one rubric factor), five read-only replies
   written in code (current time, research request status, list of active
   clients, what the assistant remembers, prospect counts by industry,
   market, review status or confidence), two that queue a research run
@@ -210,6 +211,16 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
   and listed in a Conversations rail on the Conversation tab, on the right
   from lg and a closed section at the top below it, where the owner opens, continues or deletes
   them. They are server actions only; the model has no path to them.
+- A prospect list is written in code: an opening line (`records.ts`
+  `prospectOpeningLine`: how many are listed of the true total, the filters
+  applied and the order) and the numbered rows (`context.ts`
+  `prospectRowsText`). The model writes only its Suggestion, one paragraph
+  checked in `answer.ts`, or none; if the Suggestion is refused or cannot
+  be written, the list still comes back with a line saying so. A filtered
+  findings summary opens with the same kind of line. A list or count limited by a condition no
+  parameter expresses is routed as unsupported. A declined instruction gets
+  a short reply written in code from a reason code (`catalog.ts`
+  `declineMessage`), pointing to What it can do.
 - A refused answer names the kind of rule it broke, one sentence per reason
   written in code (`ANSWER_REFUSED_BECAUSE` in `lib/assistant/run.ts`), never
   the model's text or the data.

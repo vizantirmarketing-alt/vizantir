@@ -9,8 +9,11 @@ import {
   PROSPECT_ORDER_TEXT,
   STORED_VALUES_SHOWN,
   countByValue,
+  PROSPECT_ORDER_PHRASES,
   filterFindings,
   findingsFilterPhrases,
+  findingsOpeningLine,
+  prospectOpeningLine,
   findingsIncludeHidden,
   matchStoredValue,
   needsFilteredRead,
@@ -185,7 +188,7 @@ describe('prospect filters in plain words', () => {
   it('the understood-as label is built from resolved and validated values only', () => {
     assert.equal(prospectListLabel({ ...BASE, industry: g('Law firms'), market: g('Henderson'), minFit: 85 }, 10), 'List the highest priority prospects: up to 10, unreviewed, Law firms, Henderson, fit 85 or more')
     assert.equal(prospectListLabel(BASE, 5), 'List the highest priority prospects: up to 5, unreviewed')
-    assert.equal(prospectListLabel({ ...BASE, review: 'all', sort: 'opportunity' }, 5), 'List prospects by opportunity score, highest first: up to 5, all review statuses')
+    assert.equal(prospectListLabel({ ...BASE, review: 'all', sort: 'opportunity' }, 5), 'List prospects, highest opportunity score first: up to 5, all review statuses')
     assert.deepEqual(prospectFilterPhrases(full), [
       'unreviewed',
       'Law firms',
@@ -206,8 +209,8 @@ describe('prospect filters in plain words', () => {
 
   it('the order text names the sort actually used', () => {
     assert.match(PROSPECT_ORDER_TEXT.priority, /60% of fitScore plus 40% of opportunityScore/)
-    assert.match(PROSPECT_ORDER_TEXT.fit, /^Highest fitScore first/)
-    assert.match(PROSPECT_ORDER_TEXT.opportunity, /^Highest opportunityScore first/)
+    assert.match(PROSPECT_ORDER_TEXT.fit, /^Highest fit score first \(fitScore\)/)
+    assert.match(PROSPECT_ORDER_TEXT.opportunity, /^Highest opportunity score first \(opportunityScore\)/)
     assert.match(PROSPECT_ORDER_TEXT.researched, /^Most recently researched first/)
   })
 
@@ -313,5 +316,67 @@ describe('findings filters', () => {
       ...Object.values(PROSPECT_ORDER_TEXT),
     ]
     for (const text of texts) assert.equal(EM_DASH.test(text), false, text)
+  })
+})
+
+describe('the opening line above a list, written in code', () => {
+  const lawFirms: StoredGroup = { label: 'Law Firms', spellings: ['Law Firms', 'law firms'] }
+
+  it('fewer listed than match: "Listed: 5 of 39 saved prospects." with the filters and the order', () => {
+    assert.equal(
+      prospectOpeningLine({ ...BASE, industry: lawFirms, market: g('Henderson') }, 39, 5),
+      'Listed: 5 of 39 saved prospects. Filters: unreviewed, Law Firms, Henderson. Order: highest priority first.',
+    )
+    assert.equal(prospectOpeningLine(BASE, 39, 1), 'Listed: 1 of 39 saved prospects. Filters: unreviewed. Order: highest priority first.')
+  })
+
+  it('every match listed: "Listed: all 5 saved prospects that match."; exactly one: "Listed: the 1 saved prospect that matches."', () => {
+    assert.equal(prospectOpeningLine({ ...BASE, minFit: 85 }, 5, 5), 'Listed: all 5 saved prospects that match. Filters: unreviewed, fit 85 or more. Order: highest priority first.')
+    assert.equal(
+      prospectOpeningLine({ ...BASE, factor: { key: 'navigation_conversion_friction', rating: 'strong' } }, 1, 1),
+      'Listed: the 1 saved prospect that matches. Filters: unreviewed, Navigation and conversion friction rated Strong. Order: highest priority first.',
+    )
+  })
+
+  it('each sort, in the same words as the label and the data', () => {
+    assert.equal(prospectOpeningLine({ ...BASE, sort: 'priority' }, 12, 3), 'Listed: 3 of 12 saved prospects. Filters: unreviewed. Order: highest priority first.')
+    assert.equal(prospectOpeningLine({ ...BASE, sort: 'fit' }, 12, 3), 'Listed: 3 of 12 saved prospects. Filters: unreviewed. Order: highest fit score first.')
+    assert.equal(prospectOpeningLine({ ...BASE, sort: 'opportunity' }, 12, 3), 'Listed: 3 of 12 saved prospects. Filters: unreviewed. Order: highest opportunity score first.')
+    assert.equal(prospectOpeningLine({ ...BASE, sort: 'researched' }, 12, 3), 'Listed: 3 of 12 saved prospects. Filters: unreviewed. Order: most recently researched first.')
+    for (const sort of ['priority', 'fit', 'opportunity', 'researched'] as const) {
+      const phrase = PROSPECT_ORDER_PHRASES[sort]
+      assert.ok(PROSPECT_ORDER_TEXT[sort].toLowerCase().startsWith(phrase), sort)
+      assert.ok(prospectOpeningLine({ ...BASE, sort }, 2, 2).endsWith(`Order: ${phrase}.`), sort)
+      assert.ok(sort === 'priority' ? prospectListLabel({ ...BASE, sort }, 5).startsWith('List the highest priority prospects') : prospectListLabel({ ...BASE, sort }, 5).includes(phrase), sort)
+    }
+  })
+
+  it('a grouped industry shows its one label; the filters are the label\'s own phrases', () => {
+    const filter: ProspectFilter = { ...BASE, review: 'all', industry: lawFirms }
+    const line = prospectOpeningLine(filter, 19, 10)
+    assert.equal(line, 'Listed: 10 of 19 saved prospects. Filters: all review statuses, Law Firms. Order: highest priority first.')
+    assert.equal(line.includes('law firms'), false)
+    assert.ok(line.includes(`Filters: ${prospectFilterPhrases(filter).join(', ')}.`))
+  })
+
+  it('no filter beyond the review status still says which status', () => {
+    assert.equal(prospectOpeningLine(BASE, 39, 5), 'Listed: 5 of 39 saved prospects. Filters: unreviewed. Order: highest priority first.')
+    assert.equal(prospectOpeningLine({ ...BASE, review: 'accepted' }, 2, 2), 'Listed: all 2 saved prospects that match. Filters: accepted. Order: highest priority first.')
+  })
+
+  it('findings: the same style, "open findings" unless a hidden status was asked for', () => {
+    assert.equal(
+      findingsOpeningLine({ category: 'opportunity', confidence: null, status: 'new' }, 9, 4),
+      'Listed: 4 of 9 open findings that match. Filters: section Opportunities, status New.',
+    )
+    assert.equal(findingsOpeningLine({ category: null, confidence: 'high', status: null }, 3, 3), 'Listed: all 3 open findings that match. Filters: High confidence.')
+    assert.equal(findingsOpeningLine({ category: 'system', confidence: null, status: null }, 1, 1), 'Listed: the 1 open finding that matches. Filters: section System.')
+    assert.equal(findingsOpeningLine({ category: null, confidence: null, status: 'completed' }, 12, 10), 'Listed: 10 of 12 findings that match. Filters: status Completed.')
+  })
+
+  it('no em-dashes in any opening line', () => {
+    for (const line of [prospectOpeningLine({ ...BASE, industry: lawFirms, minFit: 85 }, 39, 5), findingsOpeningLine({ category: 'opportunity', confidence: 'high', status: 'new' }, 9, 4)]) {
+      assert.equal(EM_DASH.test(line), false, line)
+    }
   })
 })

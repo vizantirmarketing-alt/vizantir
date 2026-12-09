@@ -92,26 +92,54 @@ export function prospectFilterPhrases(filter: ProspectFilter): string[] {
   return phrases
 }
 
+/**
+ * Each sort's order in a few plain words. The understood-as label, the data's
+ * order text and the opening line written in code above a list all start
+ * from these, so they can never disagree.
+ */
+export const PROSPECT_ORDER_PHRASES: Record<ProspectSort, string> = {
+  priority: 'highest priority first',
+  fit: 'highest fit score first',
+  opportunity: 'highest opportunity score first',
+  researched: 'most recently researched first',
+}
+
+const capitalized = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}`
+
 /** The head of the understood-as label: what the order is. Priority keeps the command's own label. */
-const LIST_HEADS: Record<ProspectSort, string> = {
-  priority: 'List the highest priority prospects',
-  fit: 'List prospects by fit score, highest first',
-  opportunity: 'List prospects by opportunity score, highest first',
-  researched: 'List prospects by when they were last researched, newest first',
+function listHead(sort: ProspectSort): string {
+  return sort === 'priority' ? 'List the highest priority prospects' : `List prospects, ${PROSPECT_ORDER_PHRASES[sort]}`
 }
 
 /** "List the highest priority prospects: up to 10, unreviewed, Law firms, Henderson, fit 85 or more". Built from validated and resolved values only. */
 export function prospectListLabel(filter: ProspectFilter, count: number): string {
-  return `${LIST_HEADS[filter.sort]}: ${[`up to ${count}`, ...prospectFilterPhrases(filter)].join(', ')}`
+  return `${listHead(filter.sort)}: ${[`up to ${count}`, ...prospectFilterPhrases(filter)].join(', ')}`
 }
 
-/** The order the data is in, matching the sort actually used. */
+/** The order the data is in, matching the sort actually used, starting with its order phrase. */
 export const PROSPECT_ORDER_TEXT: Record<ProspectSort, string> = {
-  priority:
-    'Highest priority first, as Prospect Research sorts them: priorityScore is 60% of fitScore plus 40% of opportunityScore, rounded to a whole number. Prospects missing a score sort last.',
-  fit: 'Highest fitScore first, as Prospect Research sorts by fit. Prospects with no fit score sort last; ties are in name order.',
-  opportunity: 'Highest opportunityScore first, as Prospect Research sorts by opportunity. Prospects with no opportunity score sort last; ties are in name order.',
-  researched: 'Most recently researched first, by lastResearchedAt, as Prospect Research sorts by last researched; ties are in name order.',
+  priority: `${capitalized(PROSPECT_ORDER_PHRASES.priority)}, as Prospect Research sorts them: priorityScore is 60% of fitScore plus 40% of opportunityScore, rounded to a whole number. Prospects missing a score sort last.`,
+  fit: `${capitalized(PROSPECT_ORDER_PHRASES.fit)} (fitScore), as Prospect Research sorts by fit. Prospects with no fit score sort last; ties are in name order.`,
+  opportunity: `${capitalized(PROSPECT_ORDER_PHRASES.opportunity)} (opportunityScore), as Prospect Research sorts by opportunity. Prospects with no opportunity score sort last; ties are in name order.`,
+  researched: `${capitalized(PROSPECT_ORDER_PHRASES.researched)}, by lastResearchedAt, as Prospect Research sorts by last researched; ties are in name order.`,
+}
+
+/** "Listed: 5 of 39 <plural>.", "Listed: all 5 <plural> that match." or "Listed: the 1 <singular> that matches." */
+function listedPart(listed: number, total: number, singular: string, plural: string): string {
+  if (listed < total) return `Listed: ${listed} of ${total} ${total === 1 ? singular : plural}.`
+  return total === 1 ? `Listed: the 1 ${singular} that matches.` : `Listed: all ${total} ${plural} that match.`
+}
+
+/**
+ * The opening line above a top_prospects answer, written here, never by the
+ * model: how many are listed of the true total, the filters actually applied
+ * (prospectFilterPhrases, as in the label and the data) and the order
+ * (PROSPECT_ORDER_PHRASES). For example "Listed: 5 of 39 saved prospects.
+ * Filters: unreviewed, Law Firms, Henderson. Order: highest priority first."
+ */
+export function prospectOpeningLine(filter: ProspectFilter, total: number, listed: number): string {
+  const all = Math.max(total, listed)
+  return `${listedPart(listed, all, 'saved prospect', 'saved prospects')} Filters: ${prospectFilterPhrases(filter).join(', ')}. Order: ${PROSPECT_ORDER_PHRASES[filter.sort]}.`
 }
 
 /** A stored factor rating as the rubric reads it: missing or unrecognized is unknown (readFactorRatings). */
@@ -391,6 +419,22 @@ export function filterFindings(items: readonly DecisionFeedItem[], filter: Findi
       (filter.confidence === null || item.confidence === filter.confidence) &&
       (filter.status === null || item.status === filter.status),
   )
+}
+
+/**
+ * The opening line above a filtered summarize_findings answer, written here:
+ * how many are listed of the true total matched, and the filters. "open
+ * findings", unless the filter asks for a status the default feed hides.
+ * For example "Listed: 4 of 9 open findings that match. Filters: section
+ * Opportunities, status New."
+ */
+export function findingsOpeningLine(filter: FindingsFilter, total: number, listed: number): string {
+  const open = !findingsIncludeHidden(filter)
+  const singular = open ? 'open finding' : 'finding'
+  const plural = open ? 'open findings' : 'findings'
+  const all = Math.max(total, listed)
+  const count = listed < all ? `Listed: ${listed} of ${all} ${all === 1 ? singular : plural} that ${all === 1 ? 'matches' : 'match'}.` : listedPart(listed, all, singular, plural)
+  return `${count} Filters: ${findingsFilterPhrases(filter).join(', ')}.`
 }
 
 export function noMatchingFindingsMessage(filter: FindingsFilter): string {

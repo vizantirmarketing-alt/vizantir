@@ -14,7 +14,7 @@ import type { CallModel } from '@/lib/briefing/narrative'
 import { wordCount } from '@/lib/briefing/narrative'
 
 import type { CommandName } from '@/lib/assistant/catalog'
-import { checkAbsoluteClaims, checkPointFigures, type AbsoluteClaim, type ClaimFacts, type FigureProblem } from '@/lib/assistant/comparison'
+import { checkAbsoluteClaims, checkListSuperlatives, checkPointFigures, type AbsoluteClaim, type ClaimFacts, type FigureProblem, type ListFacts } from '@/lib/assistant/comparison'
 import { nowBlock, wrongGreeting } from '@/lib/assistant/clock'
 import { answerHistory, type HistoryTurn } from '@/lib/assistant/history'
 import { MEMORY_RULES, type MemoryBlock } from '@/lib/assistant/memory'
@@ -42,10 +42,9 @@ export const ANSWER_LENGTHS: Record<CommandName, AnswerLength> = {
   current_time: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
   research_status: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
   outreach_status: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
-  // Up to TOP_PROSPECTS_MAX numbered rows, each with name, domain, industry, market, three scores, research confidence and
-  // when it was last researched (about 28 words a row), plus the filters, the total matched and a Suggestion: a complete
-  // list of ten measured 315 words, over the default cap, so this command alone gets room for it, with some margin.
-  top_prospects: { target: 220, max: 340 },
+  // The list itself is written in code (context.ts prospectRowsText); this governs only the model's Suggestion paragraph,
+  // one short paragraph about which listed prospect to look at first and why.
+  top_prospects: { target: 50, max: 100 },
   list_clients: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
   client_summary: { target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS },
   // Written in code, never by the model; listed because every command has a length.
@@ -237,64 +236,25 @@ export function relativePeriods(answer: string): string[] {
   return [...answer.matchAll(RELATIVE_PERIOD)].map((match) => match[0])
 }
 
-/* ---------- Rows of an ordered list (top_prospects) ---------- */
+/* ---------- A Suggestion on its own (top_prospects) ---------- */
 
-/** A numbered row: "3. Name, ..." or "3) Name, ...". */
-const NUMBERED_ROW = /^[ \t]*\d{1,2}[.)][ \t]+/
-/** A row continued on an indented or bulleted line. */
-const CONTINUED_ROW = /^(?:[ \t]+\S|[ \t]*[-*\u2022][ \t])/
-/** A row that points back instead of giving its own figures: "scores above", "see above", "as above". "above" followed by another word ("score above its opportunity score") is not one. */
-const POINTS_BACK = /\b(?:scores?|figures?|details?|numbers?|see|as|listed|shown|given)[ \t]+above\b(?![ \t]*[A-Za-z0-9])/i
-
-/** Whether every listed prospect in the data has at least one recorded score. Unreadable data: false, so a row without a figure is never refused on a guess. */
-function everyListedScored(context: string): boolean {
-  try {
-    const data: unknown = JSON.parse(context)
-    const prospects = data !== null && typeof data === 'object' ? Reflect.get(data, 'prospects') : undefined
-    const rows = prospects !== null && typeof prospects === 'object' ? Reflect.get(prospects, 'listed') : undefined
-    if (!Array.isArray(rows) || rows.length === 0) return false
-    return rows.every((row: unknown) => row !== null && typeof row === 'object' && (typeof Reflect.get(row, 'fitScore') === 'number' || typeof Reflect.get(row, 'opportunityScore') === 'number'))
-  } catch {
-    return false
-  }
-}
-
-/** The numbered rows before the Suggestion paragraph, each with the indented or bulleted lines that continue it. */
-function numberedRows(answer: string): string[] {
-  const start = answer.search(SUGGESTION_START)
-  const body = start === -1 ? answer : answer.slice(0, start)
-  const rows: string[] = []
-  let current: string | null = null
-  let afterBlank = false
-  for (const line of body.split('\n')) {
-    if (NUMBERED_ROW.test(line)) {
-      if (current !== null) rows.push(current)
-      current = line.replace(NUMBERED_ROW, '')
-      afterBlank = false
-    } else if (current !== null) {
-      if (line.trim().length === 0) afterBlank = true
-      else if (!afterBlank || CONTINUED_ROW.test(line)) current += `\n${line}`
-      else {
-        rows.push(current)
-        current = null
-      }
-    }
-  }
-  if (current !== null) rows.push(current)
-  return rows
-}
+/** A line that starts a numbered or bulleted list item. */
+const LIST_LINE = /^[ \t]*(?:\d{1,2}[.)]|[-*\u2022])[ \t]+/
 
 /**
- * top_prospects: rows of the ordered list that do not stand on their own. A
- * row that points back ("3. Smith & Shapiro, scores above") is always one. A
- * row with no figure at all is one only when every listed prospect has a
- * recorded score, so a prospect that truly has none is never refused.
+ * top_prospects: the list is written in code, so the model writes only its
+ * Suggestion. Its text must be one paragraph that begins exactly
+ * "Suggestion:", with no list item and no second paragraph. Returns the first
+ * line that breaks that, or null when it is a single Suggestion paragraph.
+ * An empty answer (no suggestion) is handled before this is called.
  */
-export function incompleteRows(answer: string, context = '{}'): string[] {
-  const scored = everyListedScored(context)
-  return numberedRows(answer)
-    .filter((row) => POINTS_BACK.test(row) || (scored && !/\d/.test(row)))
-    .map((row) => row.split('\n')[0]!.trim())
+export function notASuggestion(answer: string): string | null {
+  const text = answer.trim()
+  const firstLine = text.split('\n')[0]!.trim()
+  if (!text.startsWith('Suggestion:')) return firstLine
+  if (/\n[ \t]*\n/.test(text)) return text.split(/\n[ \t]*\n/)[1]!.split('\n')[0]!.trim()
+  const listed = text.split('\n').find((line) => LIST_LINE.test(line))
+  return listed === undefined ? null : listed.trim()
 }
 
 export function answerSystemPrompt(length: AnswerLength, extraRules = ''): string {
@@ -332,13 +292,13 @@ const TASKS: Partial<Record<CommandName, string>> = {
   review_inquiries:
     'Review these open inquiries as recorded: how many are open in each status, and each listed one by status, age in days, service and budget. If the owner asks which to follow up first, give that view only in the final "Suggestion:" paragraph as the rules describe, citing only those facts.',
   summarize_findings:
-    'Summarize these open findings as recorded: each one\'s title, category, confidence and status, and its recorded recommended action where there is one. Optionally end with one "Suggestion:" paragraph on what to look at first and why, as the rules describe.',
+    'Summarize these open findings as recorded: each one\'s title, category, confidence and status, and its recorded recommended action where there is one. Describe the set of findings only by the filters in "data" (filtersApplied, when present), never by a condition taken from the instruction. When filtersApplied is present, a line above your answer already states how many are listed and the filters, so do not repeat them. Optionally end with one "Suggestion:" paragraph on what to look at first and why, as the rules describe.',
   outreach_status:
     'Summarize where outreach stands from these counts and lists: what is waiting for the owner and what was sent. Use the count names and meanings as given. Name businesses only as listed, and say when a list is part of a larger total. Optionally end with one "Suggestion:" paragraph as the rules describe.',
   client_summary:
     'Summarize this client\'s measured numbers as recorded: for each source, its numbers for the current period by its dates, and any increase or decrease exactly as the supplied changes give it; for a source that was not read, its state as its statement gives it. Optionally end with one "Suggestion:" paragraph as the rules describe.',
   top_prospects:
-    'List these prospects in the order given (order says what it is), each in its own numbered row with its own recorded scores and research confidence. First state the filters as filtersApplied gives them, and how many prospects match in total (prospects.total) beside how many are listed. Optionally end with one "Suggestion:" paragraph as the rules describe.',
+    'The list of these prospects, how many there are, the filters and the order are written in code above your text, so do not list the prospects or restate any of that. Write only one short paragraph that begins exactly "Suggestion:" with your own view of which listed prospect the owner could look at first and why, citing only facts in "data" and the filters given there (filtersApplied), never a condition taken from the instruction. A statement that a prospect has the highest, lowest, most or least of anything may only repeat a comparison given under comparisons, with the scope given there: never state or imply anything about prospects that are not listed, never use the total as the scope of a comparison unless comparisons.scope.alsoTrueForEveryMatch says it holds for every matching prospect, and state a tie as a tie. Write nothing else: no introduction, no list, no second paragraph. When there is nothing worth suggesting, return {"answer": ""}.',
 }
 
 /**
@@ -377,11 +337,13 @@ export function buildAnswerMessage(
 }
 
 const outputSchema = z.strictObject({ answer: z.string().trim().min(1) })
+/** top_prospects only: an empty answer is the explicit "no suggestion". */
+const suggestionOutputSchema = z.strictObject({ answer: z.string().trim() })
 
 /** Why an answer was refused by its own checks. */
-export type AnswerProblem = 'invalid_shape' | 'too_long' | 'invalid_url' | 'unsupported_absolute' | 'wrong_time_of_day' | 'unsupported_figure' | 'unsupported_ranking' | 'raw_field_name' | 'relative_period' | 'incomplete_row'
+export type AnswerProblem = 'invalid_shape' | 'too_long' | 'invalid_url' | 'unsupported_absolute' | 'wrong_time_of_day' | 'unsupported_figure' | 'unsupported_ranking' | 'raw_field_name' | 'relative_period' | 'not_suggestion' | 'unsupported_superlative'
 
-export type AnswerCheck = { ok: true; answer: string } | { ok: false; problem: AnswerProblem; words: number | null; claims?: AbsoluteClaim[]; greeting?: string; figures?: FigureProblem[]; rankings?: string[]; fieldNames?: string[]; periods?: string[]; rows?: string[] }
+export type AnswerCheck = { ok: true; answer: string } | { ok: false; problem: AnswerProblem; words: number | null; claims?: AbsoluteClaim[]; greeting?: string; figures?: FigureProblem[]; rankings?: string[]; fieldNames?: string[]; periods?: string[]; offending?: string; superlatives?: AbsoluteClaim[] }
 
 /** The absolute-claim check, for explain_score and compare_prospects. */
 export type ClaimCheck = { facts: ClaimFacts; compare: boolean }
@@ -454,7 +416,8 @@ export function validateAnswer(
   now?: Date,
   factsOnly = false,
   datedPeriods = false,
-  orderedRows = false,
+  suggestionOnly = false,
+  listFacts?: ListFacts,
 ): AnswerCheck {
   let json: unknown
   try {
@@ -462,11 +425,17 @@ export function validateAnswer(
   } catch {
     return { ok: false, problem: 'invalid_shape', words: null }
   }
-  const parsed = outputSchema.safeParse(json)
+  const parsed = (suggestionOnly ? suggestionOutputSchema : outputSchema).safeParse(json)
   if (!parsed.success) return { ok: false, problem: 'invalid_shape', words: null }
   const answer = parsed.data.answer.replace(/\s*[—–]\s*/g, ', ')
   const words = wordCount(answer)
+  // top_prospects: an empty answer is the explicit "no suggestion"; anything else must be one Suggestion paragraph.
+  if (suggestionOnly && answer.length === 0) return { ok: true, answer: '' }
   if (words > maxWords) return { ok: false, problem: 'too_long', words }
+  if (suggestionOnly) {
+    const offending = notASuggestion(answer)
+    if (offending !== null) return { ok: false, problem: 'not_suggestion', words, offending }
+  }
   if (writesLink(answer, context)) return { ok: false, problem: 'invalid_url', words }
   // Every model-written answer: a data key written as an identifier is refused, with the token named.
   const fieldNames = rawFieldNames(answer, context)
@@ -486,17 +455,17 @@ export function validateAnswer(
     const periods = relativePeriods(answer)
     if (periods.length > 0) return { ok: false, problem: 'relative_period', words, periods }
   }
-  if (orderedRows) {
-    // top_prospects: every row of the ranked list keeps its own figures; none is shortened to point back at another.
-    const rows = incompleteRows(answer, context)
-    if (rows.length > 0) return { ok: false, problem: 'incomplete_row', words, rows }
-  }
   if (claimCheck !== undefined) {
     const claims = checkAbsoluteClaims(answer, claimCheck.facts, claimCheck.compare)
     if (claims.length > 0) return { ok: false, problem: 'unsupported_absolute', words, claims }
     // Point figures: a cost must be a supplied pointsNotEarned figure; no "worst/best possible".
     const figures = checkPointFigures(answer, claimCheck.facts)
     if (figures.length > 0) return { ok: false, problem: 'unsupported_figure', words, figures }
+  }
+  if (suggestionOnly && listFacts !== undefined) {
+    // top_prospects: a highest or lowest claim must hold among the listed rows, and keep to the scope the data grants.
+    const superlatives = checkListSuperlatives(answer, listFacts)
+    if (superlatives.length > 0) return { ok: false, problem: 'unsupported_superlative', words, superlatives }
   }
   return { ok: true, answer }
 }
@@ -514,8 +483,10 @@ export function answerRetryInstruction(check: Extract<AnswerCheck, { ok: false }
           ? `Your previous answer ranked items outside the Suggestion paragraph: ${(check.rankings ?? []).map((phrase) => `"${phrase}"`).join(', ')}. The data does not rank items. State only what it records, and put any view of what to look at first in one final paragraph, on its own line, that begins exactly "Suggestion:" and cites only facts in the data.`
         : check.problem === 'relative_period'
           ? `Your previous answer named a period with relative words: ${(check.periods ?? []).map((phrase) => `"${phrase}"`).join(', ')}. Every period in the data is 28 days. Name each one by the dates given under periods.`
-        : check.problem === 'incomplete_row'
-          ? `Your previous answer gave numbered rows without their own figures: ${(check.rows ?? []).map((row) => `"${row}"`).join(', ')}. List every prospect in the order given, each once, in its own numbered row with its own recorded scores and research confidence. Never pull a prospect out of the list, repeat it, or shorten its row to point back to figures given elsewhere.`
+        : check.problem === 'unsupported_superlative'
+          ? `Your previous Suggestion made comparisons the listed prospects do not support: ${(check.superlatives ?? []).map((claim) => `"${claim.phrase}" (${claim.reason})`).join('; ')}. A highest, lowest, most or least claim may only repeat a comparison given under comparisons, with the scope given under comparisons.scope. Never state or imply anything about prospects that are not listed, never use the total as the scope unless comparisons.scope.alsoTrueForEveryMatch says so, and state a tie as a tie.`
+        : check.problem === 'not_suggestion'
+          ? `Your previous answer was not a single Suggestion paragraph; it had: "${check.offending ?? ''}". The list, its count, filters and order are written in code. Return only one short paragraph that begins exactly "Suggestion:", with no list, no introduction and no second paragraph, or {"answer": ""} when there is nothing worth suggesting.`
         : check.problem === 'raw_field_name'
           ? `Your previous answer wrote data key names as identifiers: ${(check.fieldNames ?? []).map((name) => `"${name}" (write "${plainWords(name)}")`).join(', ')}. Write every name as plain words, never as a key from the data.`
         : check.problem === 'wrong_time_of_day'
@@ -543,6 +514,7 @@ export async function writeAnswer(
   history: readonly HistoryTurn[] = [],
   now?: Date,
   memory: MemoryBlock | null = null,
+  listFacts?: ListFacts,
 ): Promise<AnswerResult> {
   const user = buildAnswerMessage(command, instruction, data, history, now, memory)
   // The checks run against the data alone, never the memory block.
@@ -556,17 +528,18 @@ export async function writeAnswer(
       ? FACTS_ANSWER_RULES + (command === 'summarize_briefing' ? LIVE_BRIEFING_RULES : command === 'client_summary' ? CLIENT_SUMMARY_RULES : '')
       : ''
   const datedPeriods = command === 'client_summary'
-  const orderedRows = command === 'top_prospects'
+  // top_prospects: the list is written in code; the model writes only the Suggestion, or nothing.
+  const suggestionOnly = command === 'top_prospects'
   const system = answerSystemPrompt(length, extraRules) + (history.length === 0 ? '' : ANSWER_CONVERSATION_RULES) + (memory === null ? '' : MEMORY_RULES)
   const claimCheck: ClaimCheck | undefined = scored && claims !== undefined ? { facts: claims, compare: command === 'compare_prospects' } : undefined
   const first = await callModel({ system, user })
   if (!first.ok) return { ok: false, reason: 'model_error', attempts: 1 }
-  const firstCheck = validateAnswer(first.text, context, length.max, claimCheck, now, factsOnly, datedPeriods, orderedRows)
+  const firstCheck = validateAnswer(first.text, context, length.max, claimCheck, now, factsOnly, datedPeriods, suggestionOnly, listFacts)
   if (firstCheck.ok) return { ok: true, answer: firstCheck.answer, attempts: 1 }
 
   const second = await callModel({ system: system + answerRetryInstruction(firstCheck, length), user })
   if (!second.ok) return { ok: false, reason: 'model_error', attempts: 2 }
-  const secondCheck = validateAnswer(second.text, context, length.max, claimCheck, now, factsOnly, datedPeriods, orderedRows)
+  const secondCheck = validateAnswer(second.text, context, length.max, claimCheck, now, factsOnly, datedPeriods, suggestionOnly, listFacts)
   if (secondCheck.ok) return { ok: true, answer: secondCheck.answer, attempts: 2 }
   return { ok: false, reason: `answer_${secondCheck.problem}`, attempts: 2 }
 }

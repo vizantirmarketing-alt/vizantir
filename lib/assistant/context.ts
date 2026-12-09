@@ -51,16 +51,20 @@ import {
   ratingCountsLine,
   type ClaimFacts,
   type ComparedProspect,
+  type ListFacts,
+  type ListMetric,
 } from '@/lib/assistant/comparison'
 import type { ProspectSearch } from '@/lib/assistant/resolve'
 import {
   PROSPECT_ORDER_TEXT,
   filterFindings,
+  findingsOpeningLine,
   findingsFilterPhrases,
   findingsFiltered,
   findingsIncludeHidden,
   needsFilteredRead,
   prospectFilterPhrases,
+  prospectOpeningLine,
   type FindingsFilter,
   type ProspectCountGroup,
   type ProspectFilter,
@@ -174,8 +178,14 @@ export type AssistantSources = {
 
 /** claims: what the absolute-claim check needs (explain_score and compare_prospects only). */
 /** fallback (summarize_briefing only): the recorded figures written in code, shown when the written summary is refused twice. */
+/**
+ * header (top_prospects, and summarize_findings with a filter): the opening line written in code, shown above the
+ * model's text and saved with it, so the count, the filters and the order are never the model's to state.
+ */
+/** list (top_prospects): the numbered rows written in code, shown under the header; the model writes only a Suggestion. */
+/** listFacts (top_prospects): what the Suggestion's superlative check knows, built with the comparisons in the data. */
 export type Loaded =
-  | { ok: true; data: Record<string, unknown>; links: RecordLink[]; claims?: ClaimFacts; fallback?: string[] }
+  | { ok: true; data: Record<string, unknown>; links: RecordLink[]; claims?: ClaimFacts; fallback?: string[]; header?: string; list?: string; listFacts?: ListFacts }
   | { ok: false; reason: 'failed' | 'not_found' | 'too_large' | 'empty' | 'too_many' }
 
 type Listed<T> = { total: number; listedCount: number; listed: T[] }
@@ -566,7 +576,125 @@ export function outreachData(read: OutreachStatusRead) {
 
 /* ---------- Top prospects ---------- */
 
+/** A score in a row written in code: the figure, or "not recorded". */
+function rowScore(value: number | null): string {
+  return value === null ? 'not recorded' : String(value)
+}
+
+/**
+ * The numbered rows of a prospect list, written here from the same rows the
+ * data is built from, in the order loaded, one row per prospect with a blank
+ * line between rows:
+ *   "1. Smith & Shapiro (smithshapiro.com), Henderson, law firms. Fit score
+ *   85, opportunity score 85, priority score 85. Research confidence: High.
+ *   Last researched Nov 20, 2026, 10:33 PM PST."
+ * A missing market or industry is left out. A missing score reads "not
+ * recorded", and so does the priority score when displayedPriority cannot
+ * compute it. Every value comes from the helpers the data uses.
+ */
+export function prospectRowsText(rows: readonly ProspectListRow[]): string {
+  return rows
+    .map((row, index) => {
+      const place = [row.market, row.industry].filter((value): value is string => value !== null && value.trim().length > 0)
+      const who = [`${row.name} (${row.domain})`, ...place].join(', ')
+      const scores = `Fit score ${rowScore(row.fitScore)}, opportunity score ${rowScore(row.opportunityScore)}, priority score ${rowScore(displayedPriority(row.fitScore, row.opportunityScore))}.`
+      const researched = laTime(row.lastResearchedAt)
+      return `${index + 1}. ${who}. ${scores} Research confidence: ${researchConfidence(row.confidence).level}. ${researched === null ? 'Last researched: not recorded.' : `Last researched ${researched}.`}`
+    })
+    .join('\n\n')
+}
+
 const REVIEW_STATUS_MEANING = "The owner's decision on a prospect: Unreviewed, Accepted, Rejected or Archived."
+
+/** A listed prospect's name in the comparisons; its domain too when another listed prospect has the same name. */
+function listedLabels(rows: readonly ProspectListRow[]): string[] {
+  return rows.map((row) => (rows.filter((other) => other.name === row.name).length > 1 ? `${row.name} (${row.domain})` : row.name))
+}
+
+const SORT_GUARANTEE: Record<ProspectFilter['sort'], { metric: ListMetric | null; words: string }> = {
+  priority: { metric: 'priority', words: 'the highest priority score' },
+  fit: { metric: 'fit', words: 'the highest fit score' },
+  opportunity: { metric: 'opportunity', words: 'the highest opportunity score' },
+  researched: { metric: null, words: 'the most recent research' },
+}
+
+const SCORE_WORDS: Record<ListMetric, string> = { fit: 'fit score', opportunity: 'opportunity score', priority: 'priority score' }
+
+/**
+ * Comparisons among the listed prospects, computed here so the model never
+ * works them out: for each score the highest and the lowest value and every
+ * listed prospect that has it (ties included), with any prospect that has no
+ * recorded value named as not recorded; the most and least recently
+ * researched; and the scope in plain words. The scope says these cover only
+ * the listed prospects, and then, only when it is true, what also holds for
+ * every matching prospect: all of it when every match is listed, otherwise
+ * only the "highest" the sort guarantees for the first listed prospect.
+ * Returns the facts the Suggestion check uses as well, from the same values.
+ */
+export function listComparisons(rows: readonly ProspectListRow[], sort: ProspectFilter['sort'], total: number) {
+  const labels = listedLabels(rows)
+  const listed = rows.length
+  const allListed = total <= listed
+  const values = rows.map((row, i) => ({ label: labels[i]!, fit: row.fitScore, opportunity: row.opportunityScore, priority: displayedPriority(row.fitScore, row.opportunityScore) }))
+
+  const extremes = (metric: ListMetric) => {
+    const recorded = values.filter((row) => row[metric] !== null)
+    const pick = (value: number) => ({ value, prospects: recorded.filter((row) => row[metric] === value).map((row) => row.label) })
+    const numbers = recorded.map((row) => row[metric] as number)
+    return {
+      meaning: `The highest and lowest ${SCORE_WORDS[metric]} among the listed prospects, with every listed prospect that has it; a tie lists them all. notRecorded names listed prospects with no ${SCORE_WORDS[metric]}, which are left out of this comparison.`,
+      highest: numbers.length === 0 ? null : pick(Math.max(...numbers)),
+      lowest: numbers.length === 0 ? null : pick(Math.min(...numbers)),
+      notRecorded: values.filter((row) => row[metric] === null).map((row) => row.label),
+    }
+  }
+
+  const dated = rows.map((row, i) => ({ label: labels[i]!, at: Date.parse(row.lastResearchedAt), iso: row.lastResearchedAt })).filter((row) => !Number.isNaN(row.at))
+  const researchedAt = (pick: 'max' | 'min') => {
+    if (dated.length === 0) return null
+    const at = pick === 'max' ? Math.max(...dated.map((row) => row.at)) : Math.min(...dated.map((row) => row.at))
+    const holders = dated.filter((row) => row.at === at)
+    return { at: laTime(holders[0]!.iso), prospects: holders.map((row) => row.label) }
+  }
+
+  const guarantee = SORT_GUARANTEE[sort]
+  const first = values[0]
+  const sortHolds = !allListed && first !== undefined && (guarantee.metric === null ? dated.some((row) => row.label === first.label) : first[guarantee.metric] !== null)
+  const listedWords = listed === 1 ? 'the 1 listed prospect' : `the ${listed} listed prospects`
+  const scope = {
+    meaning: 'Which prospects the comparisons above cover. Any highest, lowest, most or least claim must keep to this scope.',
+    listedOnly: allListed
+      ? `These comparisons cover ${listedWords}.`
+      : `These comparisons cover only ${listedWords}, not the other ${total - listed} that match. Nothing else is known about the prospects that are not listed.`,
+    alsoTrueForEveryMatch: allListed
+      ? total === 1
+        ? 'The only matching prospect is listed, so these comparisons hold for every matching prospect.'
+        : `Every matching prospect is listed, so these comparisons hold for all ${total} of them.`
+      : sortHolds
+        ? `${first!.label} has ${guarantee.words} of all ${total} matching prospects, because the list is sorted that way. Nothing else here holds beyond the listed prospects.`
+        : null,
+  }
+
+  const facts: ListFacts = {
+    rows: values,
+    total,
+    allListed,
+    fullSetHighest: allListed ? ['fit', 'opportunity', 'priority'] : sortHolds && guarantee.metric !== null ? [guarantee.metric] : [],
+  }
+  const data = {
+    meaning: 'Comparisons computed in code from the listed prospects. Repeat them as given, with the scope given under scope; do not work out any other comparison.',
+    scope,
+    fitScore: extremes('fit'),
+    opportunityScore: extremes('opportunity'),
+    priorityScore: extremes('priority'),
+    lastResearched: {
+      meaning: 'The most and least recently researched among the listed prospects, with every listed prospect researched at that time.',
+      mostRecent: researchedAt('max'),
+      leastRecent: researchedAt('min'),
+    },
+  }
+  return { data, facts }
+}
 
 export function topProspectsData(read: TopProspectsRead, filter: ProspectFilter) {
   const all = filter.review === 'all'
@@ -582,6 +710,7 @@ export function topProspectsData(read: TopProspectsRead, filter: ProspectFilter)
         ? { value: 'All review statuses', meaning: `${REVIEW_STATUS_MEANING} Each listed prospect carries its own.` }
         : { value: PROSPECT_REVIEW_LABELS[filter.review], meaning: `${REVIEW_STATUS_MEANING} These prospects share this one.` },
     order: PROSPECT_ORDER_TEXT[filter.sort],
+    comparisons: listComparisons(read.rows, filter.sort, read.total).data,
     prospects: listed(
       read.total,
       read.rows.map((row) => ({
@@ -636,7 +765,10 @@ export async function loadTopProspects(sources: AssistantSources, filter: Prospe
   if (read === TOO_MANY) return { ok: false, reason: 'too_many' }
   const rows = read.rows.slice(0, count)
   if (rows.length === 0) return { ok: false, reason: 'empty' }
-  return sized(topProspectsData({ total: Math.max(read.total, rows.length), rows }, filter), [...rows.map(prospectLink), PROSPECT_RESEARCH_LINK])
+  const total = Math.max(read.total, rows.length)
+  const loaded = sized(topProspectsData({ total, rows }, filter), [...rows.map(prospectLink), PROSPECT_RESEARCH_LINK])
+  const listFacts = listComparisons(rows, filter.sort, total).facts
+  return loaded.ok ? { ...loaded, header: prospectOpeningLine(filter, total, rows.length), list: prospectRowsText(rows), listFacts } : loaded
 }
 
 /** One live read; a throw is a failed read, never an unchanged one. */
@@ -798,7 +930,7 @@ export async function loadFindings(sources: AssistantSources, limit: number, fil
   const meaning = findingsIncludeHidden(filter)
     ? `Intel findings, as the findings feed lists them with completed and dismissed findings included, matching filtersApplied. ${FINDINGS_NOTE}`
     : `Open Intel findings, as the findings feed lists them${filtered ? ', matching filtersApplied' : ''}. ${FINDINGS_NOTE}`
-  return sized(
+  const loaded = sized(
     {
       findings: {
         meaning: `${meaning} Findings are issues and opportunities Intel's automated checks raised about the studio's own website, its search visibility and search demand. No finding is a prospect or belongs to one.`,
@@ -811,4 +943,6 @@ export async function loadFindings(sources: AssistantSources, limit: number, fil
     },
     [FINDINGS_LINK],
   )
+  // Unfiltered answers stay as they were; a filtered one opens with the line written in code.
+  return loaded.ok && filtered ? { ...loaded, header: findingsOpeningLine(filter, items.length, shown.length) } : loaded
 }

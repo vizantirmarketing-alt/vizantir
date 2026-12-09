@@ -436,3 +436,146 @@ export function checkPointFigures(answer: string, facts: ClaimFacts): FigureProb
   for (const match of answer.matchAll(POSSIBLE)) problems.push({ phrase: match[0], reason: 'nothing in the data says a result is the worst or best possible' })
   return problems
 }
+
+/* ---------- Superlatives in a prospect list's Suggestion (top_prospects) ---------- */
+
+export type ListMetric = 'fit' | 'opportunity' | 'priority'
+
+/**
+ * What a prospect list's Suggestion may claim, from the rows written in code:
+ * each listed prospect's three scores (null when not recorded), how many match
+ * in all, and which "highest" claims also hold for every matching prospect.
+ * fullSetHighest is every metric when every match is listed; otherwise only the
+ * one the sort guarantees for the first listed prospect (fit, opportunity or
+ * priority sort), and none for the last-researched sort.
+ */
+export type ListFacts = {
+  rows: { label: string; fit: number | null; opportunity: number | null; priority: number | null }[]
+  total: number
+  allListed: boolean
+  fullSetHighest: ListMetric[]
+}
+
+const SUPERLATIVE = /\b(highest|lowest|strongest|weakest|greatest|largest|smallest|best|worst)\b/gi
+const LOW_WORDS = new Set(['lowest', 'weakest', 'smallest', 'worst'])
+/** A score named after a superlative: "fit score", "opportunity scores", "priority score", or "priority" right after it ("highest priority"). */
+const METRIC = /\b(fit|opportunity|priority)(\s+scores?)?\b/gi
+/** Where a superlative's clause ends: another clause, a comparison, or a contrast. */
+const CLAUSE_END = /[;:]|\b(?:while|whereas|but|although|though|than|however)\b/i
+/** Wording that excludes a tie: "the only one with", "alone", "outright". */
+const EXCLUSIVE = /\b(?:the only|only one|alone|solely|uniquely|outright|no other|sole)\b/i
+
+const COUNT_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+  thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
+}
+
+const escapeForRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** Listed prospects named in a sentence, by full name or by their first two words, with where they are named. */
+function namedRows(sentence: string, facts: ListFacts): { label: string; at: number }[] {
+  const found: { label: string; at: number }[] = []
+  for (const row of facts.rows) {
+    const words = row.label.split(/\s+/)
+    const forms = [row.label, ...(words.length > 2 ? [words.slice(0, 2).join(' ')] : [])]
+    for (const form of forms) {
+      const match = new RegExp(`(?<![A-Za-z])${escapeForRegExp(form)}(?![A-Za-z])`, 'i').exec(sentence)
+      if (match !== null) {
+        found.push({ label: row.label, at: match.index })
+        break
+      }
+    }
+  }
+  return found.sort((a, b) => a.at - b.at)
+}
+
+/**
+ * Whether the sentence scopes a claim to every matching prospect rather than
+ * the listed ones: the total number ("among the 19", "of all 19") when more
+ * match than are listed; "of all" or "among all" not followed by the listed
+ * count or "listed", "shown" or "these"; "of your" or "among your"; "overall".
+ */
+function fullSetScope(sentence: string, facts: ListFacts): boolean {
+  const listed = facts.rows.length
+  if (facts.total > listed) {
+    for (const m of sentence.matchAll(/\b(\d+|[a-z]+)\b/gi)) {
+      const word = m[1]!.toLowerCase()
+      const value = /^\d+$/.test(word) ? Number(word) : COUNT_WORDS[word]
+      if (value === facts.total) return true
+    }
+  }
+  for (const m of sentence.matchAll(/\b(?:of|among|across|out of)\s+(?:all|every)\b(?:\s+(?:of\s+)?(?:the\s+)?(\S+))?/gi)) {
+    const next = (m[1] ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')
+    const nextValue = /^\d+$/.test(next) ? Number(next) : COUNT_WORDS[next]
+    if (nextValue === listed || /^(?:listed|shown|these|here)$/.test(next)) continue
+    return true
+  }
+  return /\b(?:of|among|across)\s+(?:all\s+)?(?:of\s+)?your\b|\boverall\b/i.test(sentence)
+}
+
+/**
+ * The highest-or-lowest claims in a prospect list's Suggestion that the listed
+ * rows do not support. Empty when there are none. Each superlative word
+ * (highest, lowest, best, strongest...) claims every score named after it in
+ * the same clause, for the listed prospect the sentence names (the nearest
+ * one before the word, else the nearest after it).
+ *   - The named prospect must hold that extreme among the listed rows. A tie
+ *     counts as holding it, unless the wording excludes the others ("the
+ *     only", "alone", "outright"). A prospect with no recorded value never
+ *     holds it.
+ *   - A claim scoped to every matching prospect (see fullSetScope, read from
+ *     the claim's own stretch of the sentence) needs the data to grant it:
+ *     every match listed, or a "highest" the sort guarantees for the first
+ *     listed prospect.
+ * A denied claim ("does not have the highest") is not checked.
+ */
+export function checkListSuperlatives(answer: string, facts: ListFacts): AbsoluteClaim[] {
+  const found: AbsoluteClaim[] = []
+  for (const sentence of sentences(answer)) {
+    const supers = [...sentence.matchAll(SUPERLATIVE)]
+    const names = namedRows(sentence, facts)
+    supers.forEach((s, index) => {
+      const start = s.index ?? 0
+      if (NEGATED_BEFORE.test(sentence.slice(0, start))) return
+      const direction = LOW_WORDS.has(s[1]!.toLowerCase()) ? 'lowest' : 'highest'
+      // The clause: up to the next superlative, a clause break, or another listed prospect named after the word.
+      let end = index + 1 < supers.length ? (supers[index + 1]!.index ?? sentence.length) : sentence.length
+      const breakAt = sentence.slice(start + s[0].length).search(CLAUSE_END)
+      if (breakAt !== -1) end = Math.min(end, start + s[0].length + breakAt)
+      const before = names.filter((n) => n.at < start)
+      const subject = before.at(-1) ?? names.find((n) => n.at > start) ?? null
+      const laterName = names.find((n) => n.at > start && n.label !== subject?.label)
+      if (laterName !== undefined) end = Math.min(end, laterName.at)
+      const clause = sentence.slice(start, end)
+      // The claim's scope is read from its own stretch of the sentence: from the previous superlative (or the sentence
+      // start, so "Among all 19, ..." counts) to the end of its clause, so a scope given for one claim is not read into another.
+      const scopeFrom = index === 0 ? 0 : (supers[index - 1]!.index ?? 0) + supers[index - 1]![0].length
+      const wide = fullSetScope(sentence.slice(scopeFrom, end), facts)
+      const metrics: ListMetric[] = []
+      for (const m of clause.matchAll(METRIC)) {
+        const metric = m[1]!.toLowerCase() as ListMetric
+        // fit and opportunity need "score" after them; "priority" may stand alone right after the superlative ("highest priority").
+        const right = m[2] !== undefined || (metric === 'priority' && (m.index ?? 0) <= s[0].length + 1)
+        if (right && !metrics.includes(metric)) metrics.push(metric)
+      }
+      const exclusive = EXCLUSIVE.test(sentence)
+      for (const metric of metrics) {
+        const recorded = facts.rows.filter((row) => row[metric] !== null)
+        const values = recorded.map((row) => row[metric] as number)
+        const extreme = values.length === 0 ? null : direction === 'highest' ? Math.max(...values) : Math.min(...values)
+        const holders = extreme === null ? [] : recorded.filter((row) => row[metric] === extreme).map((row) => row.label)
+        const phrase = `${s[0]} ${metric} score`
+        if (subject !== null) {
+          const row = facts.rows.find((candidate) => candidate.label === subject.label)!
+          if (row[metric] === null) found.push({ phrase, reason: `${subject.label} has no recorded ${metric} score` })
+          else if (!holders.includes(subject.label)) found.push({ phrase, reason: `among the listed prospects the ${direction} ${metric} score is ${extreme}, held by ${holders.join(' and ')}, not ${subject.label}` })
+          else if (exclusive && holders.length > 1) found.push({ phrase, reason: `${subject.label} shares the ${direction} ${metric} score with ${holders.filter((h) => h !== subject.label).join(' and ')}` })
+        }
+        if (wide && !facts.allListed && !(direction === 'highest' && facts.fullSetHighest.includes(metric))) {
+          found.push({ phrase, reason: `claims the ${direction} ${metric} score across all ${facts.total} matching prospects, but only the ${facts.rows.length} listed are known for that` })
+        }
+      }
+    })
+  }
+  return found
+}

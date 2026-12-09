@@ -143,8 +143,33 @@ export const commandSchema = z.discriminatedUnion('command', [
 ])
 export type Command = z.infer<typeof commandSchema>
 
-/** What the interpreting call may return: one command, or unsupported. */
-export const interpretationSchema = z.union([commandSchema, z.strictObject({ command: z.literal('unsupported') })])
+/**
+ * Why the routing call declined an instruction: one of these codes, never free
+ * text. The reply is written in code from the code (declineMessage).
+ */
+export const DECLINE_REASONS = [
+  // A list or count limited by a condition no parameter expresses.
+  'no_matching_filter',
+  // More than one request at once.
+  'several_requests',
+  // Asks to change, send, delete, publish or buy something.
+  'changes_something',
+  // Asks to forget, change or delete a remembered note.
+  'memory_change',
+  // A required value is missing.
+  'missing_value',
+  // Anything else.
+  'other',
+] as const
+export type DeclineReason = (typeof DECLINE_REASONS)[number]
+
+/**
+ * What the interpreting call may return: one command, or unsupported with an
+ * optional reason code. A reason outside the enum, or any other key, fails the
+ * schema like any malformed reply, and is answered as unsupported with the
+ * general reason (interpret.ts readInterpretation); it is never repaired.
+ */
+export const interpretationSchema = z.union([commandSchema, z.strictObject({ command: z.literal('unsupported'), reason: z.enum(DECLINE_REASONS).optional() })])
 export type Interpretation = z.infer<typeof interpretationSchema>
 
 export const COMMAND_LABELS: Record<CommandName, string> = {
@@ -245,5 +270,24 @@ export const EXAMPLES: readonly { text: string; prefill: string }[] = [
 /** Shown while an instruction is being answered. No duration: a client summary on a cold cache takes longer than the rest. */
 export const WORKING_NOTE = 'Working on it. Most answers come back quickly. A client summary can take longer when its figures have to be fetched fresh from Google and UptimeRobot.'
 
-export const UNSUPPORTED_MESSAGE =
-  'This page answers from data the dashboard already stores. It can summarize the latest briefing, explain a prospect score, compare two to five prospects, review open inbound inquiries, summarize open findings (all of them, or only one section, confidence or status), summarize outreach counts and what is waiting, list saved prospects (the highest priority ones, or filtered by industry, market, review status, a minimum fit or opportunity score, research confidence or one rubric factor, in priority, fit, opportunity or last researched order), count saved prospects by industry, market, review status or research confidence, show where research requests from this page stand, list the active clients, summarize the site numbers of one client, and tell you the current date and time. It can also queue research, after you confirm: to find new prospects, given a number, an industry and a market, or to research one saved prospect again. It can remember a preference or a note after you confirm it, and say what it remembers; to change or delete a note, use Memory on this page.'
+/** Where the page lists what the assistant can do: the declined reply points there. */
+export const WHAT_IT_CAN_DO_POINTER = 'See What it can do, under the Instruction box on the Conversation tab.'
+
+const DECLINE_SENTENCES: Record<DeclineReason, string> = {
+  no_matching_filter:
+    'That asks for a condition the assistant has no filter for, so it was not answered rather than answered without it. Prospects can be filtered by industry, market, review status, minimum fit or opportunity score, research confidence or one rubric factor, and findings by section, confidence and status.',
+  several_requests: 'That asks for more than one thing at once. Ask for one at a time.',
+  changes_something: 'The assistant cannot change, send, delete, publish or buy anything.',
+  memory_change: 'Notes cannot be changed or deleted from a conversation. Change or delete them on the Memory tab.',
+  missing_value: 'That is missing something the assistant needs, such as which prospect, client, market or industry.',
+  other: 'That is not something the assistant can do from this page.',
+}
+
+/**
+ * The reply to a declined instruction, written entirely here: why, in one or
+ * two short sentences, then where to see what the assistant can do. A missing
+ * reason is the general one.
+ */
+export function declineMessage(reason: DeclineReason | undefined): string {
+  return `${DECLINE_SENTENCES[reason ?? 'other']} ${WHAT_IT_CAN_DO_POINTER}`
+}

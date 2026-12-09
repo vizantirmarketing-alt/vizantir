@@ -7,6 +7,29 @@ this file and the code disagree, the code is right and this file gets fixed.
 Keep business records (prospect names, drafts, inquiry details) out of this
 file. The repository is public.
 
+## Deployed (J8, questions across records)
+
+`8cf83e6` is deployed to production. It adds J8 and its fixes:
+- filtered prospect lists
+- prospect counts
+- filtered findings
+- one value per set of stored words
+- no partial reads
+
+**Verified live on Dec 4, 2026:** a rubric-factor filter. "No clear
+contact path" resolved to Navigation and conversion friction rated Strong,
+with 1 match.
+
+**Verified on localhost before deploy:**
+- counts by industry with two stored spellings merged (21 and 19 of 40)
+- an industry plus minimum fit filter
+- an industry plus market filter
+
+**Not exercised by hand:**
+- findings filters
+- sort orders other than priority
+- the too-many refusal
+
 ## Deployed (J7 and its follow-up)
 
 `d033e78` is deployed to production. It adds J7 and its follow-up:
@@ -1885,7 +1908,7 @@ conversation.
   - a screen reader
   - the new answer check against the live model
 
-## J8, implemented, not committed: questions across saved records
+## J8, deployed (`8cf83e6`, see the top of this file): questions across saved records
 
 Branch `jarvis/j8-records`. Not committed by this session, not merged, not
 deployed. No migration written or applied, no new dependency.
@@ -2123,6 +2146,421 @@ needed. After deploy, check on `/intel/ai`:
 - one industry that is not stored, and one market that matches two stored
   values
 
+## J9, implemented, not committed: the opening line of a list is written in code
+
+Branch `jarvis/j9-list-header`. Not committed by this session, not merged,
+not deployed. No migration, no new dependency.
+
+**The problem:**
+- **What happened:** on the previous version, "Show my unreviewed
+  prospects with no clear contact path" was routed with no such filter.
+  The answer opened "You have 39 unreviewed prospects with no clear contact
+  path", but 39 was every unreviewed prospect.
+- **Why it can recur:** that phrase now resolves to a factor, but the
+  same failure was possible for any condition no parameter expresses.
+
+**1. The opening line of a list answer is written in code.**
+- **top_prospects:** `prospectOpeningLine` (`records.ts`) writes it from
+  the resolved filter, the true total, the number listed and the sort.
+  - **Filters part:** reuses `prospectFilterPhrases`.
+  - **Order part:** a new `PROSPECT_ORDER_PHRASES` table, which the
+    understood-as label and the data's order text now also derive from, so
+    the three cannot disagree.
+  - **Exact wording:**
+    - "Listed: 5 of 39 saved prospects. Filters: unreviewed, Law Firms,
+      Henderson. Order: highest priority first."
+    - "Listed: all 5 saved prospects that match. Filters: ... Order: ..."
+    - "Listed: the 1 saved prospect that matches. Filters: ... Order: ..."
+    - Order is "highest priority first", "highest fit score first",
+      "highest opportunity score first" or "most recently researched
+      first".
+  - **Label change:** the label head for non-priority sorts now reads
+    "List prospects, highest fit score first" and so on, from the same
+    table.
+- **Where it is joined:** the loader returns the line as `header`, and
+  `run.ts` joins it as the line, a blank line, then the model's text into
+  `reply.answer`.
+  - The saved turn (`turnRecord`) and the page's follow-up history both
+    read `reply.answer`, so they carry exactly what the owner saw.
+  - Links are unchanged.
+- **The task:** the model now begins directly with row 1, writes no
+  introduction, and does not state the count, the filters or the order.
+  The Suggestion may describe the listed prospects only by facts in "data"
+  and the filters given there, never by a condition taken from the
+  instruction.
+- **The check:** a new problem, `list_intro`, refuses any non-blank text
+  before the first numbered row (`textBeforeList`), with one retry.
+  - An answer with no numbered row at all is refused under the same
+    problem, with its own retry wording, because either way the model did
+    not start at row 1.
+  - The owner is told: "It wrote its own introduction before the numbered
+    list, or left the list out, instead of starting at the first row."
+- **Length:** re-measured. A complete 10-row list is now 260 words, or 296
+  with a Suggestion (it was 315 with the introduction). The cap went from
+  max 340 to max 320, target 200.
+- **summarize_findings:** with any filter, the answer opens with
+  `findingsOpeningLine`, e.g. "Listed: 4 of 9 open findings that match.
+  Filters: section Opportunities, status New."
+  - All listed: "Listed: all 3 open findings that match." One: "Listed:
+    the 1 open finding that matches."
+  - It says "findings" instead of "open findings" when a completed or
+    dismissed status was asked for.
+  - Unfiltered answers are unchanged.
+  - There is no introduction check, since this answer is prose. The task
+    adds that the set is described only by the filters in "data".
+
+**2. Routing declines a condition it cannot express.**
+- **The rule:** `interpret.ts` now says that a list or count limited by a
+  condition no parameter expresses is unsupported. It never drops part of
+  the request, and never routes as if the condition had been applied.
+- **Examples:**
+  - not called or emailed: unsupported
+  - has a phone number: unsupported
+  - added this week, or matches my notes: unsupported
+  - a condition that maps to a parameter, such as "no clear contact path",
+    is still routed as usual
+
+**3. The unsupported reply.**
+- **Unchanged:** it still lists the prospect filters, the counts and the
+  findings filters. It is 1,077 characters, under the 4,000-character
+  saved reply bound.
+- **No new call:** no model call was added.
+
+**Verification:**
+- **Typecheck:** clean.
+- **Lint:** 0 errors and 297 warnings before and after, the same list line
+  for line.
+- **Tests:** full suite over all 76 test files, 1,431 passed, 0 failed.
+  - New: 7 opening-line tests in `records.test.ts` and 8 in
+    `assistant.test.ts`.
+  - Updated: existing top_prospects tests now use answers that start at
+    row 1, and assertions expect the joined text. Label and order-text
+    expectations follow the shared phrases.
+- **Covered:**
+  - each opening-line case: fewer listed, all listed, exactly one, each
+    sort, a grouped industry label, and no filter beyond review status
+  - the observed introduction is refused and retried, and row 1 first
+    passes
+  - no numbered row is refused
+  - the joined reply is what is saved and what comes back as history
+  - filtered findings get the line and unfiltered findings do not
+  - briefing, score explanation, comparison, client summary, outreach and
+    inquiry answers are the model's text alone
+  - the routing rule's text is in the prompt
+  - a declined request gets the unsupported reply with no extra call
+
+**Not verified:**
+- against the live model, including whether it now declines "prospects I
+  have not called" and starts at row 1 without a retry
+- in a browser
+
+**Next:** the owner reviews and commits `jarvis/j9-list-header`, then
+deploys. Live checks:
+- a top prospects list, which should open with the "Listed:" line and
+  start at row 1
+- "unreviewed prospects I have not called yet", which should get the
+  unsupported reply
+- a filtered findings summary
+
+### J9 follow-up: a list is rows and a Suggestion; a decline says why (same branch)
+
+Same branch, not committed by this session, not deployed. No migration.
+
+**1. A prospect list is the numbered rows and an optional Suggestion,
+nothing else.**
+- **What was observed on localhost:** after five correct rows the model
+  added "These five are part of 19 total unreviewed law firm prospects."
+  The sentence was true, but it was the model describing the set.
+- **The check:** `textOutsideList` (`answer.ts`) replaces the earlier
+  before-row-1 check. Every non-blank line must belong either to a numbered
+  row or to the single final Suggestion paragraph.
+  - **A row:** the numbered line plus the indented or bulleted lines under
+    it, with blank lines between allowed.
+  - **Stricter than `numberedRows`:** an unindented line under a row counts
+    as outside the list here, so a sentence about the set cannot pass as a
+    wrapped row. `numberedRows` itself, used for the figure check, is
+    unchanged.
+  - **The Suggestion:** runs from "Suggestion:" to the end as one paragraph
+    (numbered steps inside it are fine). A second paragraph after it is
+    extra text, and so is a Suggestion placed before the rows.
+- **Refusals:** any other line refuses the answer under the same problem
+  (`list_intro`, code unchanged), with one retry. No numbered row at all is
+  still refused under it, with its own retry wording.
+- **The owner is told:** "It wrote text of its own before, between or after
+  the numbered rows, or left the list out, instead of giving only the rows
+  and an optional Suggestion."
+- **The task:** now says only the numbered rows and an optional Suggestion,
+  with no sentence anywhere about how many there are, which filters apply,
+  or the order.
+- **`MEMORY_RULES`:** for an ordered list a note may now show only in the
+  Suggestion paragraph. The prose wording is unchanged.
+
+**2. A declined request says why, briefly, in code.**
+- **The reason:** the routing call's unsupported result gains an optional
+  `reason` from a fixed enum (`DECLINE_REASONS` in `catalog.ts`):
+  `no_matching_filter`, `several_requests`, `changes_something`,
+  `memory_change`, `missing_value` and `other`.
+- **Out-of-enum values are rejected:** a value outside the enum, or any
+  extra key such as free text, fails the schema like every other malformed
+  routing reply. It gets the general reply and is logged as
+  `interpret_invalid`, as before. I chose rejecting over defaulting so a
+  malformed reply stays visible in the log and nothing the model writes is
+  repaired. A missing reason is the general one.
+- **The reply:** written entirely in code (`declineMessage`): one or two
+  short sentences for the reason, then "See What it can do, under the
+  Instruction box on the Conversation tab."
+- **Nothing else changes:** a declined instruction still loads nothing,
+  writes no answer and writes no audit row, because no command reaches the
+  gate. A normal decline still writes no log line. The reason code is not
+  logged, because no existing log line carries it and the log's `reason`
+  field holds failure codes.
+- **`UNSUPPORTED_MESSAGE` was removed:** the page's own "What it can do"
+  list (`EXAMPLES` plus its paragraph) already covers the filters, the
+  counts and the findings filters, and nothing else used it.
+- **"What it can do" is now always reachable:** it used to show only for
+  an empty new conversation, so after a declined request it was gone. It
+  now stays under the Instruction box as a closed section once there are
+  turns, and opens as before for an empty conversation.
+
+**Verification:**
+- **Typecheck:** clean.
+- **Lint:** 0 errors and 297 warnings before and after, the same list line
+  for line.
+- **Tests:** full suite over all 76 test files, 1,443 passed, 0 failed,
+  with 12 new in `assistant.test.ts`.
+- **Covered:**
+  - the observed answer is refused, with or without blank lines
+  - rows plus a Suggestion passes, and rows only passes
+  - a sentence between two rows is refused
+  - continuation lines pass
+  - a prospect with no recorded score passes
+  - a second paragraph after the Suggestion is refused
+  - the end-to-end retry
+  - each decline reason gives its exact reply with one model call, no load,
+    no audit row and no log line
+  - a missing reason gives the general reply
+  - out-of-enum and free-text reasons are rejected and answered with the
+    general reply
+  - every reply is two or three sentences with no em-dash
+  - the routing prompt asks for a code only
+
+**Not verified:** against the live model, and in a browser. That includes
+the new closed "What it can do" section.
+
+### J9: the prospect list is written in code; the model writes only its Suggestion (same branch)
+
+Same branch, not committed by this session, not deployed. No migration.
+
+**Why:** observed on localhost, "Show my unreviewed law firms sorted by
+opportunity" was refused twice under the text-outside-the-rows check, so
+the owner got nothing. Earlier versions of the same answer did four other
+things wrong:
+- pulled a row out of the list
+- shortened a row to "scores above"
+- opened with a false description of the set
+- appended a sentence restating the total
+
+Every one was the model transcribing a table it should never have been
+asked to transcribe.
+
+**What changed:**
+- **Rows in code:** `prospectRowsText` (`context.ts`) writes the rows from
+  the same rows the data is built from, in the order loaded, with a blank
+  line between rows. It uses `displayedPriority`, the research confidence
+  label and `laTime`. For example: "1. Smith & Shapiro (smithshapiro.com),
+  Henderson, law firms. Fit score 85, opportunity score 85, priority score
+  85. Research confidence: High. Last researched Nov 20, 2026, 10:33 PM
+  PST."
+  - A missing market or industry is left out.
+  - A missing score reads "not recorded", and so does the priority score
+    when it cannot be computed.
+- **The reply:** the opening line, the rows, then the Suggestion when there
+  is one. The owner, the saved turn and the follow-up history carry this
+  joined text. Links are unchanged.
+- **The model writes only the Suggestion:** it receives the same data,
+  history, clock and memory block. Its task is one short paragraph that
+  begins "Suggestion:", or `{"answer": ""}` for no suggestion.
+  - **Schema change:** for this command only, the answer string may be
+    empty, the smallest change that allows an explicit "no suggestion".
+  - **New check (`notASuggestion`, problem `not_suggestion`):** the text
+    must be one paragraph beginning "Suggestion:", with no list item and no
+    second paragraph.
+  - **Checks that still run against "data":** links, raw field names, the
+    greeting and length.
+  - **Length cap:** the Suggestion's own cap is target 50 and max 100
+    words.
+- **The list is never refused because of wording:** one retry. If the
+  Suggestion is still refused, or the call fails or runs out of time, the
+  reply is still the opening line and the rows, followed by "No suggestion
+  could be written for this list." The original reason is logged with the
+  existing log line.
+- **`MEMORY_RULES`:** adds that when the task asks only for a Suggestion
+  (a prospect list), a note may show only in that Suggestion and never
+  changes which prospects are listed or their order. The prose rules are
+  unchanged.
+- **summarize_findings:** unchanged.
+
+**What was removed:**
+- the row checks: `incompleteRows`, `numberedRows`, `POINTS_BACK`,
+  `everyListedScored`, `textOutsideList`, `NUMBERED_ROW` and
+  `CONTINUED_ROW`
+- the problem codes `incomplete_row` and `list_intro`
+- the failure reasons `answer_incomplete_row` and `answer_list_intro`
+- their `ANSWER_REFUSED_BECAUSE` sentences, retry instructions and tests
+- the earlier row-length test, now replaced by a Suggestion-length test
+
+No other command used any of them.
+
+**Verification:**
+- **Typecheck:** clean.
+- **Lint:** 0 errors and 297 warnings before and after, the same list line
+  for line.
+- **Tests:** full suite over all 76 test files, 1,441 passed, 0 failed.
+  The total is lower than before because the row-check tests were removed.
+- **Covered:**
+  - rows: a full row, a missing market, a missing industry, both missing,
+    missing scores with priority not recorded, ten rows, and each sort
+    order kept exactly as loaded
+  - the joined reply with a Suggestion, with an explicit no suggestion,
+    with a Suggestion refused twice, with a model error, and out of time
+    (the last three show the list plus the line written in code, with the
+    reason logged)
+  - a list, an introduction or a second paragraph is refused as a
+    Suggestion and retried
+  - the saved turn and the follow-up history carry the joined text
+  - memory on and off changes only the Suggestion
+  - every other command's answer is unchanged
+
+**Not verified:** against the live model, and in a browser.
+
+### J9: comparisons in a prospect list are computed in code and checked (same branch)
+
+Same branch, not committed by this session, not deployed. No migration.
+
+**Why:** observed on localhost for "Show my unreviewed law firms sorted by
+opportunity" (5 of 19 listed). The list written in code was correct, but
+the Suggestion said Smith & Shapiro had "the highest opportunity score
+(85), fit score (85), and priority score (85) among the 19 unreviewed law
+firms".
+- **Fit was false within the list:** row 4 had fit 88.
+- **Priority was unknown beyond the five listed.**
+- **Only opportunity held for all 19,** because of the sort.
+
+**1. Comparisons computed in code (`listComparisons`, `context.ts`).**
+- **What the data gets:** a `comparisons` block computed from the listed
+  rows, with a `meaning` on each part.
+  - **Scores:** for fit, opportunity and priority (via
+    `displayedPriority`), the highest and lowest value with every listed
+    prospect that has it, ties included. A prospect with no value is left
+    out and named under `notRecorded`.
+  - **Research dates:** the most and least recently researched.
+  - **Scope:** "These comparisons cover only the 5 listed prospects, not
+    the other 14 that match. Nothing else is known about the prospects that
+    are not listed." Then, only when true, what also holds for every match.
+    - **All listed:** "Every matching prospect is listed, so these
+      comparisons hold for all N of them."
+    - **Otherwise:** only the sort's guarantee for the first listed
+      prospect, e.g. "Smith & Shapiro has the highest opportunity score of
+      all 19 matching prospects, because the list is sorted that way."
+      There is none when that prospect has no value for the sorted score.
+- **The check's facts:** the same function returns them, so the data and
+  the check cannot disagree.
+
+**2. Rules.** The top_prospects task now says a highest, lowest, most or
+least statement may only repeat a comparison under `comparisons`, with its
+scope. It never says anything about prospects that are not listed, never
+uses the total as the scope unless `comparisons.scope.alsoTrueForEveryMatch`
+says so, and states a tie as a tie.
+
+**3. The check (`checkListSuperlatives`, `comparison.ts`, problem
+`unsupported_superlative`).** It runs on the Suggestion only, with one retry
+naming the claims.
+
+What it catches:
+- **The claim:** a superlative word (highest, lowest, best, worst,
+  strongest, weakest, greatest, largest, smallest) claims every score named
+  after it in the same clause.
+  - "Fit score" and "opportunity score" need the word "score".
+  - "Priority" alone counts right after the superlative ("highest
+    priority").
+- **The clause ends at:** the next superlative, a contrast or comparison
+  word (while, whereas, but, although, though, than, however), ";" or ":",
+  or another listed prospect named after the word.
+- **The subject:** the listed prospect named nearest before the word, else
+  nearest after. A name matches by full name or by its first two words.
+- **Refused when the subject:**
+  - does not hold that extreme among the listed rows
+  - has no recorded value for that score
+  - holds it in a tie while the sentence says "the only", "alone",
+    "solely", "uniquely", "outright", "no other" or "sole"
+- **The tie rule:** a tie counts as holding the extreme unless the wording
+  excludes the others.
+- **Refused for scope:** a claim read as covering every matching prospect,
+  when the data does not grant it for that score and direction. The scope
+  is read from the claim's own stretch of the sentence. Read as every
+  matching prospect:
+  - the total number, when more match than are listed ("among the 19", "of
+    all nineteen")
+  - "of all", "among all" or "across all", unless followed by the listed
+    count or by listed, shown, these or here
+  - "of your" or "among your"
+  - "overall"
+- **What is granted:** a full-set scope only when every match is listed,
+  or for the "highest" the sort guarantees.
+- **Denied claims** ("does not have the highest") are skipped.
+
+What it does not catch (the rule covers these):
+- **Unnamed subjects:** "the highest fit score is 85" is checked for scope
+  but not for who holds it.
+- **Shortened names:** names shortened to one word, or otherwise
+  paraphrased.
+- **Research dates:** most or least recently researched claims.
+- **Other wording:** "top", "leads", "first in", ordinal claims ("second
+  highest"), and "best fit" without "score".
+- **Unstated scope:** a claim about unlisted prospects that names no scope
+  ("nobody else comes close").
+- **Values:** a wrong figure in parentheses next to a correct superlative.
+- **Distant subjects:** a subject named in an earlier sentence ("It has
+  the highest fit score").
+
+**Unchanged:**
+- **compare_prospects and explain_score:** `checkAbsoluteClaims` and
+  `ClaimFacts` are unchanged, and their existing tests pass as they were.
+  They verify "all/every factor" claims, which do not fit this, so I reused
+  the sentence splitter and the negation pattern instead.
+- **Never owner-facing:** `answer_unsupported_superlative` is log-only. It
+  is excluded from `AnswerRefusal`, so it has no owner sentence, because a
+  refused Suggestion falls back to the list with "No suggestion could be
+  written for this list."
+
+**Verification:**
+- **Typecheck:** clean.
+- **Lint:** 0 errors and 297 warnings before and after, the same list line
+  for line.
+- **Tests:** full suite over all 76 test files, 1,453 passed, 0 failed,
+  with 12 new tests.
+- **Covered:**
+  - the observed Suggestion is refused for the false fit claim and for
+    using 19 as the scope for fit and priority
+  - "the highest opportunity score of all 19" passes under the opportunity
+    sort and is refused under the priority sort
+  - a correct claim scoped to the listed five passes, a tie stated as a tie
+    passes, and a tie claimed as "alone" is refused
+  - a full-set scope passes when every match is listed
+  - a prospect with no recorded score is never named highest or lowest
+  - scope is read per claim
+  - denied claims, comparatives and "best fit" are not checked
+  - the comparisons block for ties, missing scores, one row, ten rows and
+    each sort
+  - a plain-words Suggestion using the comparisons passes every check,
+    including raw field names
+  - the observed Suggestion end to end: retried, and when refused twice the
+    list still comes back with the line written in code and the reason
+    logged
+  - compare_prospects and explain_score are untouched
+
+**Not verified:** against the live model, and in a browser.
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a
@@ -2144,9 +2582,10 @@ needed. After deploy, check on `/intel/ai`:
 
 1. Owner exercises the research requests switch, cancel-on-off with a real
    waiting run, and a research request confirmed from a conversation.
-2. Owner reviews J8 (questions across saved records) on
-   `jarvis/j8-records`, commits and deploys it, then runs the live checks
-   in the J8 section. No migration.
+2. Owner reviews J9 (the list opening line written in code, and routing
+   that declines conditions it cannot express) on `jarvis/j9-list-header`,
+   commits and deploys it, then runs the live checks in the J9 section. No
+   migration.
 3. Latest against earlier evidence after a research rerun, since it affects
    score explanations.
 

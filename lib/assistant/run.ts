@@ -48,7 +48,7 @@ import {
   FINDINGS_LIMIT_DEFAULT,
   TOP_PROSPECTS_DEFAULT,
   INSTRUCTION_MAX,
-  UNSUPPORTED_MESSAGE,
+  declineMessage,
   commandSchema,
   prospectFilterFrom,
   understoodAs,
@@ -148,7 +148,8 @@ export const FAILURE_REASONS = [
   'answer_unsupported_ranking',
   'answer_raw_field_name',
   'answer_relative_period',
-  'answer_incomplete_row',
+  'answer_not_suggestion',
+  'answer_unsupported_superlative',
   'clients_unavailable',
   'prospects_too_many',
   'client_not_found',
@@ -344,7 +345,11 @@ export const RATE_LIMITED = `You have reached the limit of ${ASSISTANT_MAX_PER_H
 export const NOT_SET_UP = 'The assistant is not set up on this server.'
 export const MODEL_FAILED = 'The assistant could not answer just now, so nothing was answered. Try again shortly.'
 /** Every answer refused by its own checks, after the retry. */
-export type AnswerRefusal = Extract<FailureReason, `answer_${string}`>
+/**
+ * answer_unsupported_superlative is left out: only a prospect list's Suggestion is checked for it, and a refused
+ * Suggestion never reaches the owner (the list comes back with NO_SUGGESTION), so it only goes to the log line.
+ */
+export type AnswerRefusal = Exclude<Extract<FailureReason, `answer_${string}`>, 'answer_unsupported_superlative'>
 
 /**
  * Which kind of rule a refused answer broke, one plain sentence per reason,
@@ -361,7 +366,7 @@ export const ANSWER_REFUSED_BECAUSE: Record<AnswerRefusal, string> = {
   answer_unsupported_ranking: 'It ranked items by urgency or importance outside its Suggestion paragraph.',
   answer_raw_field_name: 'It wrote a raw data field name instead of plain words.',
   answer_relative_period: 'It named a period loosely, such as "last month", instead of by its dates.',
-  answer_incomplete_row: 'It left a row of the ranked list without its own figures, or pointed back to figures given elsewhere, instead of keeping every row in order and in full.',
+  answer_not_suggestion: 'It was not a single paragraph beginning "Suggestion:".',
 }
 
 export const BRIEFING_FIGURES_INTRO = 'The written summary could not be produced, so these are the recorded figures from the briefing and the live check.'
@@ -385,6 +390,8 @@ export const TOO_LARGE = 'The data for this is too large to answer from in one g
 export const PROSPECT_GONE = 'That prospect could not be found. It may have been removed.'
 export const NO_BRIEFING = 'There is no stored briefing yet. One is written each morning, or from the Briefing page.'
 export const NO_TOP_PROSPECTS = 'No saved prospects have that review status yet.'
+/** Under a prospect list whose Suggestion could not be written: the list itself is never refused because of wording. */
+export const NO_SUGGESTION = 'No suggestion could be written for this list.'
 /** More prospects match than can be ordered in one go: fail closed, never a partial ranking presented as complete. */
 export const PROSPECTS_TOO_MANY =
   'More saved prospects match than this page can read in one go, so nothing was listed. Add a filter, such as an industry, a market or a minimum score, or open Prospect Research.'
@@ -457,8 +464,11 @@ export function messageFor(reason: FailureReason): string {
     case 'answer_unsupported_ranking':
     case 'answer_raw_field_name':
     case 'answer_relative_period':
-    case 'answer_incomplete_row':
+    case 'answer_not_suggestion':
       return answerRefused(reason)
+    case 'answer_unsupported_superlative':
+      // Never shown: a prospect list's refused Suggestion falls back to the list (NO_SUGGESTION). Kept plain in case.
+      return MODEL_FAILED
     case 'clients_unavailable':
       return CLIENTS_UNAVAILABLE
     case 'prospects_too_many':
@@ -582,7 +592,9 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
       if (interpreted.interpretation.command === 'unsupported') {
         // A malformed reply is still answered as unsupported, but logged so it can be told apart.
         if (interpreted.malformed) deps.log({ reason: 'interpret_invalid', command: 'unsupported', stage: 'interpret' })
-        return { ok: true, kind: 'reply', command: 'unsupported', understoodAs: null, message: UNSUPPORTED_MESSAGE, links: [] }
+        // Written in code from the reason code alone; the code is never an instruction and changes nothing else. As before,
+        // a declined instruction loads nothing, makes no answer and writes no audit row (no command reached the gate).
+        return { ok: true, kind: 'reply', command: 'unsupported', understoodAs: null, message: declineMessage(interpreted.interpretation.reason), links: [] }
       }
       command = interpreted.interpretation
     } else {
@@ -862,15 +874,33 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     }
 
     const memory = await answerMemory(deps, user.id, bounded)
-    const answer = await writeAnswer(callModel, command.command, request.data.instruction, loaded.data, loaded.claims, history, deps.now(), memory.block)
-    if (!answer.ok && answer.reason !== 'model_error' && command.command === 'summarize_briefing' && loaded.fallback !== undefined) {
+    const answer = await writeAnswer(callModel, command.command, request.data.instruction, loaded.data, loaded.claims, history, deps.now(), memory.block, loaded.listFacts)
+    if (!answer.ok && answer.reason !== 'model_error' && answer.reason !== 'answer_unsupported_superlative' && command.command === 'summarize_briefing' && loaded.fallback !== undefined) {
       // The briefing summary is the most asked question: a refused summary shows the recorded figures, written in code
       // from the live check, instead of nothing. Logged with the original reason, so the refusal stays visible.
       deps.log({ reason: answer.reason, command: command.command, stage: 'answer', attempts: answer.attempts })
       return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: briefingFiguresMessage(answer.reason, loaded.fallback), links: loaded.links }
     }
+    if (loaded.list !== undefined) {
+      // top_prospects: the opening line and the rows are written in code; the model wrote only the Suggestion (or chose
+      // none). A refused Suggestion, a failed call or running out of time still returns the list, with one line written in
+      // code instead, and the original reason is logged so the refusal stays visible. The owner, the saved turn and the
+      // follow-up history all carry this same joined text. Links are unchanged.
+      let tail: string
+      if (answer.ok) tail = answer.answer
+      else {
+        const reason: FailureReason = answer.reason === 'model_error' ? (outOfTime || remaining() < MIN_MODEL_CALL_MS ? 'out_of_time' : 'model_error') : answer.reason
+        deps.log({ reason, command: command.command, stage: 'answer', attempts: answer.attempts })
+        tail = NO_SUGGESTION
+      }
+      const shownList = [loaded.header, loaded.list, tail].filter((part): part is string => part !== undefined && part.length > 0).join('\n\n')
+      return { ok: true, kind: 'answer', command: command.command, understoodAs: label, answer: shownList, links: loaded.links, ...memory.note }
+    }
     if (!answer.ok) return answer.reason === 'model_error' ? modelFailure('answer', answer.attempts) : fail(answer.reason, { stage: 'answer', attempts: answer.attempts })
-    return { ok: true, kind: 'answer', command: command.command, understoodAs: label, answer: answer.answer, links: loaded.links, ...memory.note }
+    // A filtered findings summary: the opening line written in code goes above the model's text; the saved turn and the
+    // follow-up history carry this same joined text (both read reply.answer). Links are unchanged.
+    const shown = loaded.header === undefined ? answer.answer : `${loaded.header}\n\n${answer.answer}`
+    return { ok: true, kind: 'answer', command: command.command, understoodAs: label, answer: shown, links: loaded.links, ...memory.note }
   } catch {
     return fail('unexpected_error')
   }
