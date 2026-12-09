@@ -14,7 +14,7 @@ import type { CallModel } from '@/lib/briefing/narrative'
 import { wordCount } from '@/lib/briefing/narrative'
 
 import type { CommandName } from '@/lib/assistant/catalog'
-import { checkAbsoluteClaims, checkListSuperlatives, checkPointFigures, type AbsoluteClaim, type ClaimFacts, type FigureProblem, type ListFacts } from '@/lib/assistant/comparison'
+import { checkAbsoluteClaims, checkPointFigures, type AbsoluteClaim, type ClaimFacts, type FigureProblem } from '@/lib/assistant/comparison'
 import { nowBlock, wrongGreeting } from '@/lib/assistant/clock'
 import { answerHistory, type HistoryTurn } from '@/lib/assistant/history'
 import { MEMORY_RULES, type MemoryBlock } from '@/lib/assistant/memory'
@@ -257,6 +257,53 @@ export function notASuggestion(answer: string): string | null {
   return listed === undefined ? null : listed.trim()
 }
 
+/**
+ * Comparison words a prospect list's Suggestion may not use, as whole words,
+ * in any case. Left out of the starting list, because each refuses ordinary
+ * correct sentences here: "leads" (the dashboard calls prospects leads),
+ * "least" ("at least 85", restating a minimum fit filter) and "minimum" (the
+ * filter is a minimum fit or opportunity score). No context parsing rescues
+ * any word: a listed word is refused wherever it appears.
+ */
+export const COMPARISON_WORDS = [
+  'highest',
+  'lowest',
+  'best',
+  'worst',
+  'strongest',
+  'weakest',
+  'greatest',
+  'largest',
+  'smallest',
+  'biggest',
+  'top',
+  'leading',
+  'tops',
+  'most',
+  'maximum',
+  'unmatched',
+  'unrivalled',
+  'unrivaled',
+] as const
+
+const COMPARISON_WORD = new RegExp(`\\b(${COMPARISON_WORDS.join('|')})\\b`, 'gi')
+
+/** The comparison words in a Suggestion, lower case, each once, in the order found. */
+export function comparisonWords(answer: string): string[] {
+  return [...new Set([...answer.matchAll(COMPARISON_WORD)].map((match) => match[1]!.toLowerCase()))]
+}
+
+/**
+ * Numbers written in a Suggestion that appear nowhere in the listed rows (a
+ * score, a priority score, a date or time part as shown), the listed count or
+ * the total. It does not bind a number to a prospect: a figure shown for one
+ * prospect passes when written for another.
+ */
+export function unlistedNumbers(answer: string, allowed: readonly number[]): string[] {
+  const ok = new Set(allowed)
+  return [...new Set([...answer.matchAll(/\d+(?:\.\d+)?/g)].map((match) => match[0]).filter((text) => !ok.has(Number(text))))]
+}
+
 export function answerSystemPrompt(length: AnswerLength, extraRules = ''): string {
   return `You answer the owner of a small web design studio inside their private business dashboard.
 
@@ -298,7 +345,7 @@ const TASKS: Partial<Record<CommandName, string>> = {
   client_summary:
     'Summarize this client\'s measured numbers as recorded: for each source, its numbers for the current period by its dates, and any increase or decrease exactly as the supplied changes give it; for a source that was not read, its state as its statement gives it. Optionally end with one "Suggestion:" paragraph as the rules describe.',
   top_prospects:
-    'The list of these prospects, how many there are, the filters and the order are written in code above your text, so do not list the prospects or restate any of that. Write only one short paragraph that begins exactly "Suggestion:" with your own view of which listed prospect the owner could look at first and why, citing only facts in "data" and the filters given there (filtersApplied), never a condition taken from the instruction. A statement that a prospect has the highest, lowest, most or least of anything may only repeat a comparison given under comparisons, with the scope given there: never state or imply anything about prospects that are not listed, never use the total as the scope of a comparison unless comparisons.scope.alsoTrueForEveryMatch says it holds for every matching prospect, and state a tie as a tie. Write nothing else: no introduction, no list, no second paragraph. When there is nothing worth suggesting, return {"answer": ""}.',
+    'The list of these prospects, how many there are, the filters and the order are written in code above your text, so do not list the prospects or restate any of that. Write only one short paragraph that begins exactly "Suggestion:" with your own view of which listed prospect the owner could look at first and why, citing only facts in "data" and the filters given there (filtersApplied), never a condition taken from the instruction. The comparisons are already written in code above your text: do not state or imply any highest, lowest, most, least, best, worst or top claim, and do not say anything about prospects that are not listed. Say which listed prospect the owner could open first and why, citing the recorded figures of that one prospect and, where a saved note applies, that it fits the note. Write no number that is not shown in the rows, other than how many are listed or the total. Write nothing else: no introduction, no list, no second paragraph. When there is nothing worth suggesting, return {"answer": ""}.',
 }
 
 /**
@@ -341,9 +388,9 @@ const outputSchema = z.strictObject({ answer: z.string().trim().min(1) })
 const suggestionOutputSchema = z.strictObject({ answer: z.string().trim() })
 
 /** Why an answer was refused by its own checks. */
-export type AnswerProblem = 'invalid_shape' | 'too_long' | 'invalid_url' | 'unsupported_absolute' | 'wrong_time_of_day' | 'unsupported_figure' | 'unsupported_ranking' | 'raw_field_name' | 'relative_period' | 'not_suggestion' | 'unsupported_superlative'
+export type AnswerProblem = 'invalid_shape' | 'too_long' | 'invalid_url' | 'unsupported_absolute' | 'wrong_time_of_day' | 'unsupported_figure' | 'unsupported_ranking' | 'raw_field_name' | 'relative_period' | 'not_suggestion' | 'comparison_word' | 'unlisted_number'
 
-export type AnswerCheck = { ok: true; answer: string } | { ok: false; problem: AnswerProblem; words: number | null; claims?: AbsoluteClaim[]; greeting?: string; figures?: FigureProblem[]; rankings?: string[]; fieldNames?: string[]; periods?: string[]; offending?: string; superlatives?: AbsoluteClaim[] }
+export type AnswerCheck = { ok: true; answer: string } | { ok: false; problem: AnswerProblem; words: number | null; claims?: AbsoluteClaim[]; greeting?: string; figures?: FigureProblem[]; rankings?: string[]; fieldNames?: string[]; periods?: string[]; offending?: string; found?: string[] }
 
 /** The absolute-claim check, for explain_score and compare_prospects. */
 export type ClaimCheck = { facts: ClaimFacts; compare: boolean }
@@ -417,7 +464,7 @@ export function validateAnswer(
   factsOnly = false,
   datedPeriods = false,
   suggestionOnly = false,
-  listFacts?: ListFacts,
+  listNumbers?: readonly number[],
 ): AnswerCheck {
   let json: unknown
   try {
@@ -435,6 +482,13 @@ export function validateAnswer(
   if (suggestionOnly) {
     const offending = notASuggestion(answer)
     if (offending !== null) return { ok: false, problem: 'not_suggestion', words, offending }
+    // The comparisons are written in code above the Suggestion, so it makes none of its own.
+    const comparisons = comparisonWords(answer)
+    if (comparisons.length > 0) return { ok: false, problem: 'comparison_word', words, found: comparisons }
+    if (listNumbers !== undefined) {
+      const unlisted = unlistedNumbers(answer, listNumbers)
+      if (unlisted.length > 0) return { ok: false, problem: 'unlisted_number', words, found: unlisted }
+    }
   }
   if (writesLink(answer, context)) return { ok: false, problem: 'invalid_url', words }
   // Every model-written answer: a data key written as an identifier is refused, with the token named.
@@ -462,11 +516,6 @@ export function validateAnswer(
     const figures = checkPointFigures(answer, claimCheck.facts)
     if (figures.length > 0) return { ok: false, problem: 'unsupported_figure', words, figures }
   }
-  if (suggestionOnly && listFacts !== undefined) {
-    // top_prospects: a highest or lowest claim must hold among the listed rows, and keep to the scope the data grants.
-    const superlatives = checkListSuperlatives(answer, listFacts)
-    if (superlatives.length > 0) return { ok: false, problem: 'unsupported_superlative', words, superlatives }
-  }
   return { ok: true, answer }
 }
 
@@ -483,8 +532,10 @@ export function answerRetryInstruction(check: Extract<AnswerCheck, { ok: false }
           ? `Your previous answer ranked items outside the Suggestion paragraph: ${(check.rankings ?? []).map((phrase) => `"${phrase}"`).join(', ')}. The data does not rank items. State only what it records, and put any view of what to look at first in one final paragraph, on its own line, that begins exactly "Suggestion:" and cites only facts in the data.`
         : check.problem === 'relative_period'
           ? `Your previous answer named a period with relative words: ${(check.periods ?? []).map((phrase) => `"${phrase}"`).join(', ')}. Every period in the data is 28 days. Name each one by the dates given under periods.`
-        : check.problem === 'unsupported_superlative'
-          ? `Your previous Suggestion made comparisons the listed prospects do not support: ${(check.superlatives ?? []).map((claim) => `"${claim.phrase}" (${claim.reason})`).join('; ')}. A highest, lowest, most or least claim may only repeat a comparison given under comparisons, with the scope given under comparisons.scope. Never state or imply anything about prospects that are not listed, never use the total as the scope unless comparisons.scope.alsoTrueForEveryMatch says so, and state a tie as a tie.`
+        : check.problem === 'comparison_word'
+          ? `Your previous Suggestion used comparison words: ${(check.found ?? []).map((word) => `"${word}"`).join(', ')}. The comparisons are already written in code above your text. Do not state or imply any highest, lowest, most, least, best, worst or top claim, and say nothing about prospects that are not listed. Say which listed prospect the owner could open first and why, citing that prospect's own recorded figures.`
+        : check.problem === 'unlisted_number'
+          ? `Your previous Suggestion wrote numbers that are not in the listed rows: ${(check.found ?? []).map((number) => `"${number}"`).join(', ')}. Write only numbers shown in the rows (scores, priority scores, dates and times), the number listed or the total.`
         : check.problem === 'not_suggestion'
           ? `Your previous answer was not a single Suggestion paragraph; it had: "${check.offending ?? ''}". The list, its count, filters and order are written in code. Return only one short paragraph that begins exactly "Suggestion:", with no list, no introduction and no second paragraph, or {"answer": ""} when there is nothing worth suggesting.`
         : check.problem === 'raw_field_name'
@@ -514,7 +565,7 @@ export async function writeAnswer(
   history: readonly HistoryTurn[] = [],
   now?: Date,
   memory: MemoryBlock | null = null,
-  listFacts?: ListFacts,
+  listNumbers?: readonly number[],
 ): Promise<AnswerResult> {
   const user = buildAnswerMessage(command, instruction, data, history, now, memory)
   // The checks run against the data alone, never the memory block.
@@ -534,12 +585,12 @@ export async function writeAnswer(
   const claimCheck: ClaimCheck | undefined = scored && claims !== undefined ? { facts: claims, compare: command === 'compare_prospects' } : undefined
   const first = await callModel({ system, user })
   if (!first.ok) return { ok: false, reason: 'model_error', attempts: 1 }
-  const firstCheck = validateAnswer(first.text, context, length.max, claimCheck, now, factsOnly, datedPeriods, suggestionOnly, listFacts)
+  const firstCheck = validateAnswer(first.text, context, length.max, claimCheck, now, factsOnly, datedPeriods, suggestionOnly, listNumbers)
   if (firstCheck.ok) return { ok: true, answer: firstCheck.answer, attempts: 1 }
 
   const second = await callModel({ system: system + answerRetryInstruction(firstCheck, length), user })
   if (!second.ok) return { ok: false, reason: 'model_error', attempts: 2 }
-  const secondCheck = validateAnswer(second.text, context, length.max, claimCheck, now, factsOnly, datedPeriods, suggestionOnly, listFacts)
+  const secondCheck = validateAnswer(second.text, context, length.max, claimCheck, now, factsOnly, datedPeriods, suggestionOnly, listNumbers)
   if (secondCheck.ok) return { ok: true, answer: secondCheck.answer, attempts: 2 }
   return { ok: false, reason: `answer_${secondCheck.problem}`, attempts: 2 }
 }

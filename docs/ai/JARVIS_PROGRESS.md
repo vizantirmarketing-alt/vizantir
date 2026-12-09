@@ -2561,6 +2561,123 @@ What it does not catch (the rule covers these):
 
 **Not verified:** against the live model, and in a browser.
 
+### J9: the comparisons are written in code; the Suggestion makes none (same branch)
+
+Same branch, not committed by this session, not deployed. No migration.
+
+**The finding:** `checkListSuperlatives` was run against eleven Suggestions
+for the live list. That list was 5 of 19 law firms, sorted by opportunity:
+- fits 85, 78, 85, 88, 80
+- opportunities 85, 75, 68, 58, 48
+- priorities 85, 77, 78, 76, 67
+
+It correctly refused three wrong Suggestions, and wrongly refused six of
+the eight correct ones, including:
+- "It has the highest opportunity score of all 19 matching prospects (85)
+  and, among the five listed, the highest priority score (85)." The first
+  claim's "all 19" was read into the second claim's scope.
+- "Of your five listed law firms, Smith & Shapiro has the highest priority
+  score (85)." "of your" was read as full-set scope.
+- "Among the 5 listed it has the highest priority score, and Clear Counsel
+  Law Group has the highest fit score." The first claim's subject was
+  taken to be the later name.
+
+On the live model the Suggestion was refused twice, so the owner got "No
+suggestion could be written for this list." Working out scope and subject
+in free prose is not reliable, so the check is gone.
+
+**What changed:**
+- **The comparisons line, written in code (`prospectComparisonsLine`,
+  `context.ts`):** built from `listComparisons`, it sits after the rows and
+  before the Suggestion.
+  - **More match than are listed:** "Among the 5 listed: highest fit
+    score, Clear Counsel Law Group (88); highest opportunity score, Smith &
+    Shapiro (85); highest priority score, Smith & Shapiro (85)."
+  - **When the sort guarantees it:** "Of all 19 that match, Smith & Shapiro
+    has the highest opportunity score." This is for the fit, opportunity or
+    priority sort only. It is not shown for the last-researched sort, or
+    when the first listed prospect has no value for the sorted score.
+  - **Every match listed:** "Among all 5 that match: ..." with no second
+    sentence.
+  - **Ties** name every holder joined with "and". A score no listed
+    prospect has recorded is left out. One listed prospect, or no recorded
+    score at all, gives no line.
+- **The joined reply:** the line is part of what the owner sees, the saved
+  turn and the follow-up history. The comparisons block stays in "data",
+  now marked "already written for the owner above your text: do not state
+  them".
+- **The Suggestion makes no comparison claims:** the task now says the
+  comparisons are already written above. It gives no highest, lowest, most,
+  least, best, worst or top claim, and says nothing about unlisted
+  prospects. It says which listed prospect to open first and why, citing
+  that prospect's own figures and, where it applies, that it fits a saved
+  note.
+- **Banned words (`COMPARISON_WORDS`):** refused as whole words in any
+  case: highest, lowest, best, worst, strongest, weakest, greatest,
+  largest, smallest, biggest, top, leading, tops, most, maximum, unmatched,
+  unrivalled and unrivaled. The retry names the words found.
+  - **Left out of the starting list:** each would refuse ordinary correct
+    sentences here.
+    - "leads": the dashboard calls prospects leads.
+    - "least": "at least 85" restates a minimum fit filter.
+    - "minimum": the filter is a minimum fit or opportunity score.
+  - **No rescue:** no context parsing rescues any word.
+- **Numbers (`unlistedNumbers`):** every number in the Suggestion must
+  appear in the listed rows as shown (a score, a priority score, a date or
+  time part), or be the listed count or the total. Anything else is
+  refused.
+- **The fallback stays:** one retry. A twice-refused Suggestion returns
+  the list and the comparisons line, followed by "No suggestion could be
+  written for this list." The reason (`answer_comparison_word` or
+  `answer_unlisted_number`) is logged. Both reasons are log-only, with no
+  owner sentence.
+
+**What was removed:**
+- `checkListSuperlatives` and its helpers and constants: `namedRows`,
+  `fullSetScope`, `SUPERLATIVE`, `LOW_WORDS`, `METRIC`, `CLAUSE_END`,
+  `EXCLUSIVE`, `COUNT_WORDS` and `escapeForRegExp`
+- the `ListFacts` and `ListMetric` exports (`ListMetric` is now a local
+  type in `context.ts`)
+- `listFacts` on `Loaded`
+- the `unsupported_superlative` problem, the
+  `answer_unsupported_superlative` reason, its retry instruction and its
+  tests
+
+`comparison.ts` is back to what it was before the superlative check.
+`checkAbsoluteClaims`, `ClaimFacts`, `sentences` and `NEGATED_BEFORE` are
+unchanged.
+
+**What is not covered:**
+- **Numbers are not bound to prospects:** the number check passes a
+  figure shown for one prospect even when it is written for another.
+- **Number words:** numbers written as words ("eighty-five") are not
+  checked.
+- **Paraphrased comparisons:** a comparison that uses none of the banned
+  words ("nobody else comes close", "ahead of the rest", "the clear pick")
+  is covered only by the rule.
+- **The three left-out words:** "leads", "least" and "minimum" are covered
+  only by the rule.
+
+**Verification:**
+- **Typecheck:** clean.
+- **Lint:** 0 errors and 297 warnings before and after, with the same hash
+  of the sorted warning lines.
+- **Tests:** full suite over all 76 test files, 1,458 passed, 0 failed.
+- **Covered:**
+  - the comparisons line for the live list under each sort, every match
+    listed, ties (including a rounded priority tie), a missing score on the
+    first listed prospect, a score nobody recorded, one row and ten rows
+  - a plain Suggestion with listed numbers passes, while the old correct
+    sentences that used "highest" are now refused as comparison words
+  - each banned word is refused and named in the retry
+  - an unlisted number is refused, and listed numbers, the count and the
+    total pass
+  - the twice-refused fallback for both reasons
+  - the saved turn and history carry the comparisons line
+  - compare_prospects, explain_score and the other commands are unchanged
+
+**Not verified:** against the live model, and in a browser.
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a

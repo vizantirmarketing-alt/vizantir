@@ -213,10 +213,13 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
   them. They are server actions only; the model has no path to them.
 - A prospect list is written in code: an opening line (`records.ts`
   `prospectOpeningLine`: how many are listed of the true total, the filters
-  applied and the order) and the numbered rows (`context.ts`
-  `prospectRowsText`). The model writes only its Suggestion, one paragraph
-  checked in `answer.ts`, or none; if the Suggestion is refused or cannot
-  be written, the list still comes back with a line saying so. A filtered
+  applied and the order), the numbered rows (`context.ts`
+  `prospectRowsText`) and a comparisons line (`prospectComparisonsLine`:
+  the highest of each score among the listed, and what the sort guarantees
+  for all matches). The model writes only its Suggestion, or none: one
+  paragraph with no comparison word (`COMPARISON_WORDS` in `answer.ts`) and
+  no number that is not shown in the rows. If the Suggestion is refused or
+  cannot be written, the list still comes back with a line saying so. A filtered
   findings summary opens with the same kind of line. A list or count limited by a condition no
   parameter expresses is routed as unsupported. A declined instruction gets
   a short reply written in code from a reason code (`catalog.ts`

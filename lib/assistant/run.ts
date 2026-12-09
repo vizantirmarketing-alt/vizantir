@@ -149,7 +149,8 @@ export const FAILURE_REASONS = [
   'answer_raw_field_name',
   'answer_relative_period',
   'answer_not_suggestion',
-  'answer_unsupported_superlative',
+  'answer_comparison_word',
+  'answer_unlisted_number',
   'clients_unavailable',
   'prospects_too_many',
   'client_not_found',
@@ -345,11 +346,12 @@ export const RATE_LIMITED = `You have reached the limit of ${ASSISTANT_MAX_PER_H
 export const NOT_SET_UP = 'The assistant is not set up on this server.'
 export const MODEL_FAILED = 'The assistant could not answer just now, so nothing was answered. Try again shortly.'
 /** Every answer refused by its own checks, after the retry. */
-/**
- * answer_unsupported_superlative is left out: only a prospect list's Suggestion is checked for it, and a refused
- * Suggestion never reaches the owner (the list comes back with NO_SUGGESTION), so it only goes to the log line.
- */
-export type AnswerRefusal = Exclude<Extract<FailureReason, `answer_${string}`>, 'answer_unsupported_superlative'>
+/** Refusals only a prospect list's Suggestion can get. A refused Suggestion never reaches the owner (the list comes back with NO_SUGGESTION), so they only go to the log line. */
+export const SUGGESTION_ONLY_REFUSALS = ['answer_comparison_word', 'answer_unlisted_number'] as const
+type SuggestionOnlyRefusal = (typeof SUGGESTION_ONLY_REFUSALS)[number]
+
+/** Every refusal the owner can be told about, one plain sentence each. The Suggestion-only refusals are left out: they are log-only. */
+export type AnswerRefusal = Exclude<Extract<FailureReason, `answer_${string}`>, SuggestionOnlyRefusal>
 
 /**
  * Which kind of rule a refused answer broke, one plain sentence per reason,
@@ -466,7 +468,8 @@ export function messageFor(reason: FailureReason): string {
     case 'answer_relative_period':
     case 'answer_not_suggestion':
       return answerRefused(reason)
-    case 'answer_unsupported_superlative':
+    case 'answer_comparison_word':
+    case 'answer_unlisted_number':
       // Never shown: a prospect list's refused Suggestion falls back to the list (NO_SUGGESTION). Kept plain in case.
       return MODEL_FAILED
     case 'clients_unavailable':
@@ -874,8 +877,8 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     }
 
     const memory = await answerMemory(deps, user.id, bounded)
-    const answer = await writeAnswer(callModel, command.command, request.data.instruction, loaded.data, loaded.claims, history, deps.now(), memory.block, loaded.listFacts)
-    if (!answer.ok && answer.reason !== 'model_error' && answer.reason !== 'answer_unsupported_superlative' && command.command === 'summarize_briefing' && loaded.fallback !== undefined) {
+    const answer = await writeAnswer(callModel, command.command, request.data.instruction, loaded.data, loaded.claims, history, deps.now(), memory.block, loaded.listNumbers)
+    if (!answer.ok && answer.reason !== 'model_error' && answer.reason !== 'answer_comparison_word' && answer.reason !== 'answer_unlisted_number' && command.command === 'summarize_briefing' && loaded.fallback !== undefined) {
       // The briefing summary is the most asked question: a refused summary shows the recorded figures, written in code
       // from the live check, instead of nothing. Logged with the original reason, so the refusal stays visible.
       deps.log({ reason: answer.reason, command: command.command, stage: 'answer', attempts: answer.attempts })
@@ -893,7 +896,8 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
         deps.log({ reason, command: command.command, stage: 'answer', attempts: answer.attempts })
         tail = NO_SUGGESTION
       }
-      const shownList = [loaded.header, loaded.list, tail].filter((part): part is string => part !== undefined && part.length > 0).join('\n\n')
+      // The opening line, the rows, the comparisons line (two or more listed), then the Suggestion or the fallback line.
+      const shownList = [loaded.header, loaded.list, loaded.comparisons, tail].filter((part): part is string => part !== undefined && part.length > 0).join('\n\n')
       return { ok: true, kind: 'answer', command: command.command, understoodAs: label, answer: shownList, links: loaded.links, ...memory.note }
     }
     if (!answer.ok) return answer.reason === 'model_error' ? modelFailure('answer', answer.attempts) : fail(answer.reason, { stage: 'answer', attempts: answer.attempts })

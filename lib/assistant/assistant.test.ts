@@ -14,14 +14,14 @@ import type { LeadListRow } from '@/lib/intel/lead-params'
 import type { ProspectDetail, ProspectEvidenceRow } from '@/lib/prospects/load'
 import { scoreProspect, type FactorRatings } from '@/lib/prospects/rubric'
 
-import { ANSWER_CONVERSATION_RULES, ANSWER_LENGTHS, ANSWER_MAX_WORDS, ANSWER_SYSTEM_PROMPT, FACTS_COMMANDS, escapeRawControls, notASuggestion, rankingPhrases, rawFieldNames, validateAnswer, writesLink } from './answer'
+import { ANSWER_CONVERSATION_RULES, ANSWER_LENGTHS, ANSWER_MAX_WORDS, ANSWER_SYSTEM_PROMPT, FACTS_COMMANDS, COMPARISON_WORDS, comparisonWords, escapeRawControls, notASuggestion, rankingPhrases, unlistedNumbers, rawFieldNames, validateAnswer, writesLink } from './answer'
 import { ASSISTANT_MAX_PER_HOUR, ASSISTANT_RATE_LIMIT_KEY, COMMANDS, EXAMPLES, INSTRUCTION_MAX, TOP_PROSPECTS_MAX, WORKING_NOTE, DECLINE_REASONS, WHAT_IT_CAN_DO_POINTER, commandSchema, declineMessage, interpretationSchema } from './catalog'
 /** The reply to a declined instruction with no reason, or a malformed routing reply. */
 const DECLINED = declineMessage(undefined)
 import { FACTOR_GUIDE } from './interpret'
 import { PROSPECT_COUNTS_TOO_MANY, noSuchValueMessage, severalValuesMessage, type ProspectFilter } from './records'
 import { FACTOR_DEFINITIONS, PROSPECT_FACTORS } from '@/lib/prospects/rubric'
-import { BRIEFING_LIST_MEANINGS, BRIEFING_OUTREACH_COUNTS_NOTE, LIVE_OUTREACH_COUNTS_NOTE, CONTEXT_MAX_CHARS, FINDINGS_NOTE, OUTREACH_LINK, OUTSIDE_TEXT_NOTE, laTime, listComparisons, localizeInstants, prospectRowsText, type AssistantSources, type InquiryRow, type InquiryStatusRead, type StoredBriefingRead } from './context'
+import { BRIEFING_LIST_MEANINGS, BRIEFING_OUTREACH_COUNTS_NOTE, LIVE_OUTREACH_COUNTS_NOTE, CONTEXT_MAX_CHARS, FINDINGS_NOTE, OUTREACH_LINK, OUTSIDE_TEXT_NOTE, laTime, listComparisons, localizeInstants, numbersIn, prospectComparisonsLine, prospectRowsText, type AssistantSources, type InquiryRow, type InquiryStatusRead, type StoredBriefingRead } from './context'
 import { ANSWER_HISTORY_REPLY_CHARS, HISTORY_ASKED_MAX, HISTORY_MAX_TURNS, HISTORY_REPLY_MAX, HISTORY_UNDERSTOOD_MAX, historyFrom, historySchema, type HistoryTurn } from './history'
 import { INTERPRET_CONVERSATION_RULES, INTERPRET_SYSTEM_PROMPT, parseInterpretation } from './interpret'
 import { TOOL_REGISTRY, combineSwitches, decide, formatAuditEntry, readSwitches, type AuditEntry, type StoredSwitches, type Switches } from './policy'
@@ -50,6 +50,7 @@ import {
   NO_TOP_PROSPECTS,
   NO_SUGGESTION,
   PROSPECTS_TOO_MANY,
+  SUGGESTION_ONLY_REFUSALS,
   AUDIT_UNAVAILABLE,
   SETTINGS_UNREADABLE,
   CONFIRMATION_INVALID,
@@ -78,7 +79,7 @@ import {
 import { formatLocalTimestamp } from '@/lib/briefing/dates'
 import { createHmac } from 'node:crypto'
 import { abandonedReasonLine } from '@/lib/prospects/claim'
-import { buildComparison, checkAbsoluteClaims, checkListSuperlatives, checkPointFigures, claimFactsFor, displayedPriority, leader, ratingCounts, ratingCountsLine, type ComparedProspect } from './comparison'
+import { buildComparison, checkAbsoluteClaims, checkPointFigures, claimFactsFor, displayedPriority, leader, ratingCounts, ratingCountsLine, type ComparedProspect } from './comparison'
 import {
   CANCELLED_BY_SWITCH_DETAIL,
   NO_RESEARCH_REQUESTS,
@@ -663,7 +664,7 @@ function deps(replies: (object | string | null)[], overrides: Partial<AssistantD
 
 const ANSWER = { answer: 'A plain answer from the loaded data.' }
 /** top_prospects: the list is written in code and the model writes only the Suggestion, so its stub is one. */
-const TOP_ANSWER = { answer: 'Suggestion: look at Halcyon Dental first, since it has the highest priority score here.' }
+const TOP_ANSWER = { answer: 'Suggestion: Halcyon Dental is worth opening first, with priority score 86 and fit score 90.' }
 const answerFor = (interpretation: object) => (Reflect.get(interpretation, 'command') === 'top_prospects' ? TOP_ANSWER : ANSWER)
 const ask = (instruction: string) => ({ kind: 'instruction', instruction })
 const data = (call: Call) => JSON.parse(call.user).data as Record<string, unknown>
@@ -3104,15 +3105,14 @@ describe('facts in the body, a judgment only in a marked Suggestion, for every c
     assert.deepEqual(rankingPhrases('Three findings are in Needs attention.'), [])
   })
 
-  it('top_prospects may say "highest priority" in its Suggestion; text that is not a Suggestion is refused and retried', async () => {
-    const ok = 'Suggestion: Halcyon Dental is the highest priority prospect listed, priority score 86, so it could be looked at first.'
-    const t = deps([TOP, { answer: ok }])
+  it('top_prospects: "highest priority" is a comparison the Suggestion may not make; text that is not a Suggestion is refused too', async () => {
+    const ok = 'Suggestion: Halcyon Dental could be opened first, with priority score 86 and fit score 90.'
+    const t = deps([TOP, { answer: 'Suggestion: Halcyon Dental is the highest priority prospect listed, priority score 86.' }, { answer: ok }])
     assert.ok(answered(await handleAssistantRequest(t.deps, ask('Show my strongest prospects'))).answer.endsWith(`\n\n${ok}`))
-    assert.equal(t.calls.length, 2)
-    assert.match(t.calls[1]!.system, /"highest priority" may be used for the prospect with the highest priorityScore/)
-    const u = deps([TOP, { answer: 'Halcyon Dental is your top priority.' }, { answer: ok }])
+    assert.match(t.calls[2]!.system, /Your previous Suggestion used comparison words: "highest"/)
+    const u = deps([TOP, { answer: 'Halcyon Dental is worth a look.' }, { answer: ok }])
     assert.ok(answered(await handleAssistantRequest(u.deps, ask('Show my strongest prospects'))).answer.endsWith(`\n\n${ok}`))
-    assert.match(u.calls[2]!.system, /was not a single Suggestion paragraph; it had: "Halcyon Dental is your top priority\."/)
+    assert.match(u.calls[2]!.system, /was not a single Suggestion paragraph; it had: "Halcyon Dental is worth a look\."/)
   })
 
   it('review_inquiries gives which-first advice only in a Suggestion paragraph', async () => {
@@ -3254,11 +3254,11 @@ describe('data key names are written as plain words, checked in code for every m
   })
 
   it('a refused Suggestion is retried once, told the token and its plain words; refused again, the list still comes back', async () => {
-    const t = deps([{ command: 'top_prospects', params: {} }, { answer: 'Suggestion: Fictional Halcyon Dental leads with priorityScore 85.' }, TOP_ANSWER])
+    const t = deps([{ command: 'top_prospects', params: {} }, { answer: 'Suggestion: Fictional Halcyon Dental leads with priorityScore 86.' }, TOP_ANSWER])
     assert.ok(answered(await handleAssistantRequest(t.deps, ask('Top prospects?'))).answer.endsWith(`\n\n${TOP_ANSWER.answer}`))
     assert.equal(t.calls.length, 3)
     assert.match(t.calls[2]!.system, /wrote data key names as identifiers: "priorityScore" \(write "priority score"\)/)
-    const twice = deps([{ command: 'top_prospects', params: {} }, { answer: 'Suggestion: priorityScore 85.' }, { answer: 'Suggestion: priorityScore 85.' }])
+    const twice = deps([{ command: 'top_prospects', params: {} }, { answer: 'Suggestion: priorityScore 86.' }, { answer: 'Suggestion: priorityScore 86.' }])
     const reply = answered(await handleAssistantRequest(twice.deps, ask('Top prospects?')))
     assert.ok(reply.answer.endsWith(`\n\n${NO_SUGGESTION}`), 'the refused wording is not shown; the list is')
     assert.equal(reply.answer.includes('priorityScore'), false)
@@ -4402,12 +4402,15 @@ describe('saved conversations: failures, switches, deletes and retention', () =>
 })
 
 describe('a refused answer says which kind of rule it broke', () => {
-  // answer_unsupported_superlative is log-only: it is checked only on a prospect list's Suggestion, which never reaches the owner refused.
-  const REFUSALS = FAILURE_REASONS.filter((reason): reason is AnswerRefusal => reason.startsWith('answer_') && reason !== 'answer_unsupported_superlative')
+  // The Suggestion-only refusals are log-only: they are checked only on a prospect list's Suggestion, which never reaches the owner refused.
+  const REFUSALS = FAILURE_REASONS.filter((reason): reason is AnswerRefusal => reason.startsWith('answer_') && !(SUGGESTION_ONLY_REFUSALS as readonly string[]).includes(reason))
 
-  it('the superlative reason has no owner-facing sentence, since a refused Suggestion falls back to the list', () => {
-    assert.ok((FAILURE_REASONS as readonly string[]).includes('answer_unsupported_superlative'))
-    assert.equal(Object.hasOwn(ANSWER_REFUSED_BECAUSE, 'answer_unsupported_superlative'), false)
+  it('the Suggestion-only reasons have no owner-facing sentence, since a refused Suggestion falls back to the list', () => {
+    for (const reason of SUGGESTION_ONLY_REFUSALS) {
+      assert.ok((FAILURE_REASONS as readonly string[]).includes(reason), reason)
+      assert.equal(Object.hasOwn(ANSWER_REFUSED_BECAUSE, reason), false, reason)
+    }
+    assert.equal((FAILURE_REASONS as readonly string[]).includes('answer_unsupported_superlative'), false, 'removed')
   })
 
   it('each refusal reason has its own plain sentence, written in code, in the message', () => {
@@ -5558,13 +5561,15 @@ describe('a list answer opens with a line written in code, and the model starts 
     '2. Desert Bloom Law (desertbloomlaw.example), Las Vegas, Law. Fit score 80, opportunity score 70, priority score 76. Research confidence: Medium. Last researched Nov 9, 2026, 10:00 AM PST.',
     '3. Desert Bloom Tacos (desertbloomtacos.example), Las Vegas, Law. Fit score 60, opportunity score 50, priority score 56. Research confidence: Medium. Last researched Nov 9, 2026, 10:00 AM PST.',
   ].join('\n\n')
-  const SUGGESTION = 'Suggestion: look at Halcyon Dental first, since it has the highest priority score here.'
+  const SUGGESTION = 'Suggestion: Halcyon Dental is worth opening first, with priority score 86 and fit score 90.'
+  const COMPARISONS =
+    'Among the 3 listed: highest fit score, Halcyon Dental (90); highest opportunity score, Halcyon Dental (80); highest priority score, Halcyon Dental (86). Of all 12 that match, Halcyon Dental has the highest priority score.'
 
   it('the joined reply is what is saved to the conversation and sent back as history', async () => {
     const { t, conv, turn } = conversationRun([TOP, { answer: SUGGESTION }, TOP, { answer: SUGGESTION }])
     const first = await turn(ask('Show my strongest prospects'))
     const shown = answered(first.reply).answer
-    assert.equal(shown, `${HEADER}\n\n${ROWS_TEXT}\n\n${SUGGESTION}`)
+    assert.equal(shown, `${HEADER}\n\n${ROWS_TEXT}\n\n${COMPARISONS}\n\n${SUGGESTION}`)
     const write = conv.writes[0] as { turn: { replyText: string } }
     assert.equal(write.turn.replyText, shown, 'saved exactly as the owner saw it')
     // The page sends the turn back as history (from reply.answer, or from the saved replyText when reopened).
@@ -5753,7 +5758,7 @@ describe('the rows of a prospect list, written in code', () => {
 describe('the joined reply of a prospect list', () => {
   const TOP = { command: 'top_prospects', params: {} }
   const HEADER = 'Listed: 3 of 12 saved prospects. Filters: unreviewed. Order: highest priority first.'
-  const SUGGESTION = 'Suggestion: look at Halcyon Dental first, since it has the highest priority score here.'
+  const SUGGESTION = 'Suggestion: Halcyon Dental is worth opening first, with priority score 86 and fit score 90.'
   const rowsOf = (answer: string) => answer.split('\n\n').filter((part) => /^\d+\. /.test(part))
 
   it('with a Suggestion: the opening line, the rows, the Suggestion', async () => {
@@ -5769,7 +5774,8 @@ describe('the joined reply of a prospect list', () => {
   it('an explicit no suggestion ({"answer": ""}): the opening line and the rows only, no extra line, no retry', async () => {
     const t = deps([TOP, { answer: '' }])
     const reply = answered(await handleAssistantRequest(t.deps, ask('x')))
-    assert.equal(reply.answer.split('\n\n').length, 4, 'header and three rows')
+    assert.equal(reply.answer.split('\n\n').length, 5, 'header, three rows and the comparisons line')
+    assert.ok(reply.answer.endsWith('Of all 12 that match, Halcyon Dental has the highest priority score.'))
     assert.equal(reply.answer.includes(NO_SUGGESTION), false)
     assert.equal(t.calls.length, 2)
     assert.deepEqual(t.logs, [])
@@ -5860,150 +5866,177 @@ describe('the joined reply of a prospect list', () => {
   })
 })
 
-/* ---------- J9: comparisons among the listed prospects, computed in code and checked ---------- */
+/* ---------- J9: the comparisons are written in code; the Suggestion makes none ---------- */
 
-describe('comparisons in a prospect list: computed in code, scoped, and checked in the Suggestion', () => {
-  const row = (name: string, fit: number | null, opportunity: number | null, researched = '2026-11-20T18:00:00.000Z') => ({
+describe('the comparisons line of a prospect list, written in code', () => {
+  type Sort = 'priority' | 'fit' | 'opportunity' | 'researched'
+  const row = (name: string, fit: number | null, opportunity: number | null, over: Partial<ReturnType<typeof prospect>> = {}) => ({
     ...prospect(`id-${name}`, name, `${name.toLowerCase().replace(/\W+/g, '')}.example`),
     fitScore: fit,
     opportunityScore: opportunity,
-    lastResearchedAt: researched,
+    lastResearchedAt: '2026-11-20T18:00:00.000Z',
+    ...over,
   })
-  // The observed list: 5 of 19 unreviewed law firms, sorted by opportunity. Row 4 has the higher fit score.
-  const OBSERVED = [
-    row('Smith & Shapiro', 85, 85, '2026-11-21T06:33:00.000Z'),
-    row('Desert Counsel', 70, 80),
-    row('Henderson Legal', 60, 78),
-    row('Clear Counsel Law Group', 88, 70, '2026-11-10T18:00:00.000Z'),
-    row('Mesa Law', 50, 65),
+  // The live list: 5 of 19 law firms. Fits 85, 78, 85, 88, 80; opportunities 85, 75, 68, 58, 48; priorities 85, 77, 78, 76, 67.
+  const LIVE = [
+    row('Smith & Shapiro', 85, 85, { market: 'Henderson', industry: 'law firms', confidence: 'high', lastResearchedAt: '2026-11-21T06:33:00.000Z' }),
+    row('Desert Counsel', 78, 75),
+    row('Henderson Legal', 85, 68),
+    row('Clear Counsel Law Group', 88, 58),
+    row('Mesa Law', 80, 48),
   ]
-  const factsFor = (rows: typeof OBSERVED, sort: 'priority' | 'fit' | 'opportunity' | 'researched', total: number) => listComparisons(rows, sort, total).facts
-  const claims = (answer: string, rows: typeof OBSERVED, sort: 'priority' | 'fit' | 'opportunity' | 'researched', total: number) => checkListSuperlatives(answer, factsFor(rows, sort, total))
+  const AMONG_FIVE = 'Among the 5 listed: highest fit score, Clear Counsel Law Group (88); highest opportunity score, Smith & Shapiro (85); highest priority score, Smith & Shapiro (85).'
+  const line = (rows: typeof LIVE, sort: Sort, total: number) => prospectComparisonsLine(rows, sort, total)
 
-  it('the observed Suggestion is refused: the fit claim is false among the listed, and 19 is used as the scope for fit and priority', () => {
-    const observed = 'Suggestion: Smith & Shapiro leads this list with the highest opportunity score (85), fit score (85), and priority score (85) among the 19 unreviewed law firms.'
-    const found = claims(observed, OBSERVED, 'opportunity', 19)
-    assert.deepEqual(found.map((c) => c.reason), [
-      'among the listed prospects the highest fit score is 88, held by Clear Counsel Law Group, not Smith & Shapiro',
-      'claims the highest fit score across all 19 matching prospects, but only the 5 listed are known for that',
-      'claims the highest priority score across all 19 matching prospects, but only the 5 listed are known for that',
-    ])
+  it('the live list under the opportunity, priority, fit and last-researched sorts', () => {
+    assert.equal(line(LIVE, 'opportunity', 19), `${AMONG_FIVE} Of all 19 that match, Smith & Shapiro has the highest opportunity score.`)
+    assert.deepEqual(LIVE.map((r) => displayedPriority(r.fitScore, r.opportunityScore)), [85, 77, 78, 76, 67])
+    assert.equal(line(LIVE, 'priority', 19), `${AMONG_FIVE} Of all 19 that match, Smith & Shapiro has the highest priority score.`)
+    // Under the fit sort the list loads with the highest fit first.
+    const byFit = [LIVE[3]!, LIVE[0]!, LIVE[2]!, LIVE[4]!, LIVE[1]!]
+    assert.equal(line(byFit, 'fit', 19), `${AMONG_FIVE} Of all 19 that match, Clear Counsel Law Group has the highest fit score.`)
+    assert.equal(line(LIVE, 'researched', 19), AMONG_FIVE, 'nothing beyond the listed for the last-researched sort')
   })
 
-  it('"the highest opportunity score of all 19" passes under the opportunity sort and is refused under the priority sort', () => {
-    const answer = 'Suggestion: Smith & Shapiro has the highest opportunity score of all 19, so it could be looked at first.'
-    assert.deepEqual(claims(answer, OBSERVED, 'opportunity', 19), [])
-    assert.deepEqual(claims(answer, OBSERVED, 'priority', 19).map((c) => c.reason), ['claims the highest opportunity score across all 19 matching prospects, but only the 5 listed are known for that'])
-    // The priority sort grants the highest priority score instead.
-    assert.deepEqual(claims('Suggestion: Smith & Shapiro has the highest priority score of all 19.', OBSERVED, 'priority', 19), [])
-  })
-
-  it('a correct claim scoped to the listed five passes; a tie stated as a tie passes; a tie claimed as alone does not', () => {
-    assert.deepEqual(claims('Suggestion: Clear Counsel Law Group has the highest fit score of the five listed, 88.', OBSERVED, 'opportunity', 19), [])
-    assert.deepEqual(claims('Suggestion: among these, Mesa Law has the lowest opportunity score, 65.', OBSERVED, 'opportunity', 19), [])
-    const tied = [row('Alpha Law', 88, 60), row('Bravo Law', 88, 70), row('Charlie Law', 70, 80)]
-    assert.deepEqual(claims('Suggestion: Alpha Law and Bravo Law are tied for the highest fit score here, 88.', tied, 'opportunity', 9), [])
-    assert.deepEqual(claims('Suggestion: Bravo Law shares the highest fit score, 88, with Alpha Law.', tied, 'opportunity', 9), [])
-    assert.deepEqual(claims('Suggestion: Bravo Law alone has the highest fit score, 88.', tied, 'opportunity', 9).map((c) => c.reason), ['Bravo Law shares the highest fit score with Alpha Law'])
-    assert.deepEqual(claims('Suggestion: Bravo Law is the only one with the highest fit score.', tied, 'opportunity', 9).length, 1)
-  })
-
-  it('when every match is listed, a full-set scope passes for any comparison true among the rows, and a false one is still refused', () => {
-    assert.deepEqual(claims('Suggestion: Clear Counsel Law Group has the highest fit score of all your unreviewed law firms.', OBSERVED, 'opportunity', 5), [])
-    assert.deepEqual(claims('Suggestion: Smith & Shapiro has the highest priority score of all your unreviewed law firms.', OBSERVED, 'opportunity', 5), [])
-    assert.equal(claims('Suggestion: Smith & Shapiro has the highest fit score of all your unreviewed law firms.', OBSERVED, 'opportunity', 5).length, 1)
-  })
-
-  it('a prospect with no recorded score is never named as highest or lowest for that score', () => {
-    const rows = [row('Alpha Law', 90, 60), row('Bravo Law', null, 70), row('Charlie Law', 40, null)]
-    assert.deepEqual(claims('Suggestion: Bravo Law has the lowest fit score here.', rows, 'opportunity', 3).map((c) => c.reason), ['Bravo Law has no recorded fit score'])
-    assert.deepEqual(claims('Suggestion: Charlie Law has the highest priority score.', rows, 'opportunity', 3).map((c) => c.reason), ['Charlie Law has no recorded priority score'])
-    assert.deepEqual(claims('Suggestion: Charlie Law has the lowest fit score here.', rows, 'opportunity', 3), [])
-    const data = listComparisons(rows, 'opportunity', 3).data
-    assert.deepEqual(data.fitScore.lowest, { value: 40, prospects: ['Charlie Law'] })
-    assert.deepEqual(data.fitScore.notRecorded, ['Bravo Law'])
-    assert.deepEqual(data.priorityScore.notRecorded, ['Bravo Law', 'Charlie Law'])
-  })
-
-  it('a scope is read for its own claim: before the superlative counts, a scope given for another claim does not', () => {
-    assert.equal(claims('Suggestion: Among all 19, Smith & Shapiro has the highest fit score.', OBSERVED, 'opportunity', 19).length, 2, 'false among the listed, and an ungranted scope')
-    assert.deepEqual(
-      claims('Suggestion: Clear Counsel Law Group has the highest fit score of the listed prospects, and Smith & Shapiro the highest opportunity score of all 19.', OBSERVED, 'opportunity', 19),
-      [],
+  it('every match listed: "Among all 5 that match:" with no second sentence', () => {
+    assert.equal(
+      line(LIVE, 'opportunity', 5),
+      'Among all 5 that match: highest fit score, Clear Counsel Law Group (88); highest opportunity score, Smith & Shapiro (85); highest priority score, Smith & Shapiro (85).',
     )
   })
 
-  it('denied claims, comparatives and unrelated superlatives are not checked', () => {
-    assert.deepEqual(claims('Suggestion: Smith & Shapiro does not have the highest fit score of all 19, but its opportunity score is high.', OBSERVED, 'opportunity', 19), [])
-    assert.deepEqual(claims('Suggestion: Clear Counsel Law Group has a higher fit score than Smith & Shapiro.', OBSERVED, 'opportunity', 19), [])
-    assert.deepEqual(claims('Suggestion: Smith & Shapiro looks like the best fit for the studio among the 19.', OBSERVED, 'opportunity', 19), [], '"best fit" without "score" is not a score claim')
-    assert.deepEqual(claims('Suggestion: Smith & Shapiro has the highest priority here.', OBSERVED, 'opportunity', 19), [], '"highest priority" is checked and true among the listed')
-    assert.equal(claims('Suggestion: Mesa Law has the highest priority here.', OBSERVED, 'opportunity', 19).length, 1)
+  it('a tie names every holder, joined with "and"', () => {
+    assert.equal(line([row('Alpha Law', 88, 60), row('Bravo Law', 88, 70)], 'priority', 9), 'Among the 2 listed: highest fit score, Alpha Law and Bravo Law (88); highest opportunity score, Bravo Law (70); highest priority score, Bravo Law (81). Of all 9 that match, Alpha Law has the highest priority score.')
+    assert.match(line([row('Alpha Law', 88, 60), row('Bravo Law', 88, 60), row('Charlie Law', 88, 60)], 'researched', 3)!, /^Among all 3 that match: highest fit score, Alpha Law, Bravo Law and Charlie Law \(88\);/)
   })
 
-  it('the comparisons block: ties, missing scores, one row, ten rows, and the scope for each sort', () => {
-    const tied = listComparisons([row('Alpha Law', 88, 60), row('Bravo Law', 88, 70)], 'priority', 2).data
-    assert.deepEqual(tied.fitScore.highest, { value: 88, prospects: ['Alpha Law', 'Bravo Law'] })
-    assert.deepEqual(tied.fitScore.lowest, { value: 88, prospects: ['Alpha Law', 'Bravo Law'] })
-    assert.equal(tied.scope.alsoTrueForEveryMatch, 'Every matching prospect is listed, so these comparisons hold for all 2 of them.')
-
-    const none = listComparisons([row('Alpha Law', null, null)], 'priority', 1).data
-    assert.deepEqual([none.fitScore.highest, none.fitScore.lowest, none.fitScore.notRecorded], [null, null, ['Alpha Law']])
-    assert.equal(none.scope.listedOnly, 'These comparisons cover the 1 listed prospect.')
-    assert.equal(none.scope.alsoTrueForEveryMatch, 'The only matching prospect is listed, so these comparisons hold for every matching prospect.')
-
-    const ten = Array.from({ length: 10 }, (_, i) => row(`Firm ${i + 1}`, 50 + i, 90 - i, `2026-11-${String(10 + i).padStart(2, '0')}T18:00:00.000Z`))
-    const tenData = listComparisons(ten, 'fit', 40).data
-    assert.deepEqual(tenData.fitScore.highest, { value: 59, prospects: ['Firm 10'] })
-    assert.deepEqual(tenData.opportunityScore.highest, { value: 90, prospects: ['Firm 1'] })
-    assert.deepEqual(tenData.lastResearched.mostRecent?.prospects, ['Firm 10'])
-    assert.deepEqual(tenData.lastResearched.leastRecent?.prospects, ['Firm 1'])
-    assert.equal(tenData.scope.listedOnly, 'These comparisons cover only the 10 listed prospects, not the other 30 that match. Nothing else is known about the prospects that are not listed.')
-
-    const scopeFor = (sort: 'priority' | 'fit' | 'opportunity' | 'researched') => listComparisons(OBSERVED, sort, 19)
-    assert.equal(scopeFor('opportunity').data.scope.alsoTrueForEveryMatch, 'Smith & Shapiro has the highest opportunity score of all 19 matching prospects, because the list is sorted that way. Nothing else here holds beyond the listed prospects.')
-    assert.equal(scopeFor('priority').data.scope.alsoTrueForEveryMatch, 'Smith & Shapiro has the highest priority score of all 19 matching prospects, because the list is sorted that way. Nothing else here holds beyond the listed prospects.')
-    assert.equal(scopeFor('fit').data.scope.alsoTrueForEveryMatch, 'Smith & Shapiro has the highest fit score of all 19 matching prospects, because the list is sorted that way. Nothing else here holds beyond the listed prospects.')
-    assert.equal(scopeFor('researched').data.scope.alsoTrueForEveryMatch, 'Smith & Shapiro has the most recent research of all 19 matching prospects, because the list is sorted that way. Nothing else here holds beyond the listed prospects.')
-    assert.deepEqual(
-      (['priority', 'fit', 'opportunity', 'researched'] as const).map((sort) => scopeFor(sort).facts.fullSetHighest),
-      [['priority'], ['fit'], ['opportunity'], []],
-    )
-    // The first listed has no value for the sorted score: nothing is granted beyond the listed.
-    assert.equal(listComparisons([row('Alpha Law', null, 50), row('Bravo Law', 60, 40)], 'fit', 9).data.scope.alsoTrueForEveryMatch, null)
+  it('a missing score on the first listed prospect under its sort: no second sentence', () => {
+    assert.equal(line([row('Alpha Law', null, 70), row('Bravo Law', 60, 40)], 'fit', 9), 'Among the 2 listed: highest fit score, Bravo Law (60); highest opportunity score, Alpha Law (70); highest priority score, Bravo Law (52).')
   })
 
-  it('the data carries the comparisons, and a Suggestion that uses them in plain words passes every check', async () => {
-    const t = deps([{ command: 'top_prospects', params: { sort: 'opportunity', minFit: 1 } }, { answer: 'Suggestion: Clear Counsel Law Group has the highest fit score of the listed prospects, 88, and Smith & Shapiro the highest opportunity score of all 19 matching prospects, 85.' }], {}, {
-      filteredProspects: async () => ({ total: 19, rows: OBSERVED }),
-    })
-    const reply = answered(await handleAssistantRequest(t.deps, ask('Show my unreviewed law firms sorted by opportunity')))
-    assert.ok(reply.answer.endsWith('opportunity score of all 19 matching prospects, 85.'))
-    assert.equal(t.calls.length, 2, 'passed first time')
-    const sent = data(t.calls[1]!) as { comparisons: { meaning: string; scope: { meaning: string }; fitScore: { meaning: string; highest: unknown }; lastResearched: { meaning: string } } }
-    assert.deepEqual(sent.comparisons.fitScore.highest, { value: 88, prospects: ['Clear Counsel Law Group'] })
-    for (const part of [sent.comparisons, sent.comparisons.scope, sent.comparisons.fitScore, sent.comparisons.lastResearched]) assert.ok(part.meaning.length > 0)
-    assert.match(JSON.parse(t.calls[1]!.user).task, /never use the total as the scope of a comparison unless comparisons\.scope\.alsoTrueForEveryMatch says it holds for every matching prospect, and state a tie as a tie/)
+  it('a score no listed prospect has recorded is left out of the line', () => {
+    assert.equal(line([row('Alpha Law', 90, null), row('Bravo Law', 70, null), row('Charlie Law', 40, null)], 'fit', 3), 'Among all 3 that match: highest fit score, Alpha Law (90).')
+    assert.equal(line([row('Alpha Law', null, null), row('Bravo Law', null, null)], 'priority', 4), null, 'no recorded score at all: no line')
   })
 
-  it('end to end: the observed Suggestion is refused and retried with the claims named; refused twice, the list still comes back', async () => {
-    const observed = { answer: 'Suggestion: Smith & Shapiro leads this list with the highest opportunity score (85), fit score (85), and priority score (85) among the 19 unreviewed law firms.' }
-    const fixed = { answer: 'Suggestion: Smith & Shapiro has the highest opportunity score of all 19 matching prospects, 85.' }
-    const sources = { filteredProspects: async () => ({ total: 19, rows: OBSERVED }) }
+  it('one listed prospect: no comparisons line at all', () => {
+    assert.equal(line([LIVE[0]!], 'opportunity', 19), null)
+    assert.equal(line([LIVE[0]!], 'opportunity', 1), null)
+  })
+
+  it('ten rows (priorities round to a tie between Firm 9 and Firm 10)', () => {
+    const ten = Array.from({ length: 10 }, (_, i) => row(`Firm ${i + 1}`, 50 + i, 90 - i))
+    assert.equal(line(ten, 'opportunity', 40), 'Among the 10 listed: highest fit score, Firm 10 (59); highest opportunity score, Firm 1 (90); highest priority score, Firm 9 and Firm 10 (68). Of all 40 that match, Firm 1 has the highest opportunity score.')
+  })
+
+  it('the comparisons block stays in the data, telling the model not to restate it', () => {
+    const data = listComparisons(LIVE, 'opportunity', 19).data
+    assert.deepEqual(data.fitScore.highest, { value: 88, prospects: ['Clear Counsel Law Group'] })
+    assert.match(data.meaning, /They are already written for the owner above your text: do not state them, and make no comparison of your own\./)
+  })
+
+  it('the joined reply: opening line, rows, comparisons line, Suggestion; and the saved turn and history carry it', async () => {
+    const suggestion = 'Suggestion: Smith & Shapiro is worth opening first: opportunity score 85 and priority score 85, with High research confidence, and it is a Henderson law firm, which fits a saved note.'
     const command = { command: 'top_prospects', params: { sort: 'opportunity', minFit: 1 } }
-    const once = deps([command, observed, fixed], {}, sources)
-    assert.ok(answered(await handleAssistantRequest(once.deps, ask('x'))).answer.endsWith(fixed.answer))
-    assert.match(once.calls[2]!.system, /made comparisons the listed prospects do not support: "highest fit score" \(among the listed prospects the highest fit score is 88, held by Clear Counsel Law Group, not Smith & Shapiro\)/)
-    const twice = deps([command, observed, observed], {}, sources)
-    const reply = answered(await handleAssistantRequest(twice.deps, ask('x')))
-    assert.ok(reply.answer.endsWith(`\n\n${NO_SUGGESTION}`))
-    assert.ok(reply.answer.includes('4. Clear Counsel Law Group (clearcounsellawgroup.example)'))
-    assert.deepEqual(twice.logs.at(-1), { reason: 'answer_unsupported_superlative', command: 'top_prospects', stage: 'answer', attempts: 2 })
+    const sources = { filteredProspects: async () => ({ total: 19, rows: LIVE }) }
+    const { t, conv, turn } = conversationRun([command, { answer: suggestion }, command, { answer: suggestion }], { sources })
+    const first = await turn(ask('Show my unreviewed law firms sorted by opportunity'))
+    const shown = answered(first.reply).answer
+    const parts = shown.split('\n\n')
+    assert.equal(parts[0], 'Listed: 5 of 19 saved prospects. Filters: unreviewed, fit 1 or more. Order: highest opportunity score first.')
+    assert.equal(parts.slice(1, 6).every((part, i) => part.startsWith(`${i + 1}. `)), true)
+    assert.equal(parts[6], `${AMONG_FIVE} Of all 19 that match, Smith & Shapiro has the highest opportunity score.`)
+    assert.equal(parts[7], suggestion)
+    assert.equal(t.calls.length, 2, 'passed first time: no comparison word, only listed numbers')
+    const write = conv.writes[0] as { turn: { replyText: string } }
+    assert.equal(write.turn.replyText, shown)
+    const history: HistoryTurn[] = [{ asked: 'x', understoodAs: answered(first.reply).understoodAs, reply: write.turn.replyText, records: [] }]
+    answered((await turn({ kind: 'instruction', instruction: 'and again?', history }, first.saved.conversationId)).reply)
+    const sent = JSON.parse(t.calls[3]!.user) as { conversation: { assistantReplied: string }[] }
+    assert.ok(sent.conversation[0]!.assistantReplied.includes('Among the 5 listed: highest fit score, Clear Counsel Law Group (88)'))
   })
 
-  it('compare_prospects and explain_score are untouched: the list check never runs for them', async () => {
-    const claim = { answer: 'Halcyon Dental has the highest fit score of all 19.' }
-    for (const command of [{ command: 'compare_prospects', params: { prospects: ['Halcyon Dental', 'Desert Bloom Law'] } }, { command: 'explain_score', params: { prospect: 'Halcyon Dental' } }]) {
+  it('the sentences the old check wrongly refused are no longer the model\'s job; a plain Suggestion with listed numbers passes', () => {
+    const allowed = [...new Set([...numbersIn(prospectRowsText(LIVE)), 5, 19])]
+    const check = (answer: string) => validateAnswer(JSON.stringify({ answer }), '{}', 100, undefined, undefined, true, false, true, allowed)
+    assert.equal(check('Suggestion: Smith & Shapiro is worth opening first: opportunity score 85 and priority score 85, with High research confidence, and it is a Henderson law firm, which fits a saved note.').ok, true)
+    for (const old of [
+      'Suggestion: It has the highest opportunity score of all 19 matching prospects (85) and, among the five listed, the highest priority score (85).',
+      'Suggestion: Of your five listed law firms, Smith & Shapiro has the highest priority score (85).',
+      'Suggestion: Among the 5 listed it has the highest priority score, and Clear Counsel Law Group has the highest fit score.',
+    ]) {
+      const result = check(old)
+      assert.ok(!result.ok && result.problem === 'comparison_word', old)
+    }
+  })
+})
+
+describe('the Suggestion makes no comparison and writes only listed numbers', () => {
+  const TOP = { command: 'top_prospects', params: {} }
+  const OK = 'Suggestion: Halcyon Dental is worth opening first, with priority score 86 and fit score 90.'
+
+  it('the banned words, and the three left out with reasons', () => {
+    assert.deepEqual([...COMPARISON_WORDS], ['highest', 'lowest', 'best', 'worst', 'strongest', 'weakest', 'greatest', 'largest', 'smallest', 'biggest', 'top', 'leading', 'tops', 'most', 'maximum', 'unmatched', 'unrivalled', 'unrivaled'])
+    for (const word of ['leads', 'least', 'minimum']) assert.equal((COMPARISON_WORDS as readonly string[]).includes(word), false, word)
+    assert.deepEqual(comparisonWords('Suggestion: these leads include one with a fit score of at least 85, above the minimum fit score.'), [])
+    assert.deepEqual(comparisonWords('Suggestion: the Most promising, and the TOP one.'), ['most', 'top'])
+    assert.deepEqual(comparisonWords('Suggestion: stopped, topical, mostly, bestow.'), [], 'whole words only')
+  })
+
+  it('a Suggestion containing each banned word is refused, and the retry names the word', async () => {
+    for (const word of COMPARISON_WORDS) {
+      const t = deps([TOP, { answer: `Suggestion: Halcyon Dental has the ${word} figures here, priority score 86.` }, { answer: OK }])
+      const reply = answered(await handleAssistantRequest(t.deps, ask('x')))
+      assert.ok(reply.answer.endsWith(`\n\n${OK}`), word)
+      assert.equal(t.calls.length, 3, word)
+      assert.ok(t.calls[2]!.system.includes(`Your previous Suggestion used comparison words: "${word}".`), word)
+      assert.match(t.calls[2]!.system, /Do not state or imply any highest, lowest, most, least, best, worst or top claim, and say nothing about prospects that are not listed\./)
+    }
+  })
+
+  it('a number that is not in the rows is refused; listed numbers, the listed count and the total pass', async () => {
+    const allowed = [...new Set([...numbersIn('1. A (a.example). Fit score 85, opportunity score 85, priority score 85. Research confidence: High. Last researched Nov 20, 2026, 10:33 PM PST.'), 5, 19])]
+    assert.deepEqual(unlistedNumbers('Suggestion: A has an opportunity score of 90 and fit 85.', allowed), ['90'])
+    assert.deepEqual(unlistedNumbers('Suggestion: Of the 5 listed and 19 that match, A, researched Nov 20, 2026 at 10:33 PM, has fit score 85.', allowed), [])
+    assert.deepEqual(unlistedNumbers('Suggestion: A is up 60% this month.', allowed), ['60'])
+    const t = deps([TOP, { answer: 'Suggestion: Halcyon Dental is worth opening first, with priority score 92.' }, { answer: OK }])
+    assert.ok(answered(await handleAssistantRequest(t.deps, ask('x'))).answer.endsWith(`\n\n${OK}`))
+    assert.match(t.calls[2]!.system, /Your previous Suggestion wrote numbers that are not in the listed rows: "92"\./)
+    const passes = deps([TOP, { answer: 'Suggestion: Halcyon Dental, one of the 3 listed of 12 that match, has priority score 86, researched Nov 9, 2026.' }])
+    answered(await handleAssistantRequest(passes.deps, ask('x')))
+    assert.equal(passes.calls.length, 2)
+  })
+
+  it('a twice-refused Suggestion returns the list and the comparisons line, then the line written in code, with the reason logged', async () => {
+    const bad = { answer: 'Suggestion: Halcyon Dental has the highest priority score, 86.' }
+    const t = deps([TOP, bad, bad])
+    const reply = answered(await handleAssistantRequest(t.deps, ask('x')))
+    const parts = reply.answer.split('\n\n')
+    assert.equal(parts.at(-2), 'Among the 3 listed: highest fit score, Halcyon Dental (90); highest opportunity score, Halcyon Dental (80); highest priority score, Halcyon Dental (86). Of all 12 that match, Halcyon Dental has the highest priority score.')
+    assert.equal(parts.at(-1), NO_SUGGESTION)
+    assert.deepEqual(t.logs.at(-1), { reason: 'answer_comparison_word', command: 'top_prospects', stage: 'answer', attempts: 2 })
+    const numbers = deps([TOP, { answer: 'Suggestion: 99.' }, { answer: 'Suggestion: 99.' }])
+    assert.ok(answered(await handleAssistantRequest(numbers.deps, ask('x'))).answer.endsWith(NO_SUGGESTION))
+    assert.deepEqual(numbers.logs.at(-1), { reason: 'answer_unlisted_number', command: 'top_prospects', stage: 'answer', attempts: 2 })
+  })
+
+  it('the task says the comparisons are written above, forbids comparison claims and unlisted prospects, and asks why one listed prospect', async () => {
+    const t = deps([TOP, { answer: OK }])
+    answered(await handleAssistantRequest(t.deps, ask('x')))
+    const task = JSON.parse(t.calls[1]!.user).task as string
+    assert.match(task, /The comparisons are already written in code above your text: do not state or imply any highest, lowest, most, least, best, worst or top claim, and do not say anything about prospects that are not listed\./)
+    assert.match(task, /Say which listed prospect the owner could open first and why, citing the recorded figures of that one prospect and, where a saved note applies, that it fits the note\./)
+  })
+
+  it('compare_prospects, explain_score and the other commands are unchanged: no banned-word or number check', async () => {
+    const claim = { answer: 'Halcyon Dental has the highest fit score, 99, of all.' }
+    for (const command of [
+      { command: 'compare_prospects', params: { prospects: ['Halcyon Dental', 'Desert Bloom Law'] } },
+      { command: 'explain_score', params: { prospect: 'Halcyon Dental' } },
+      { command: 'outreach_status', params: {} },
+      { command: 'review_inquiries', params: {} },
+      { command: 'summarize_findings', params: {} },
+    ]) {
       const t = deps([command, claim])
       assert.equal(answered(await handleAssistantRequest(t.deps, ask('x'))).answer, claim.answer, command.command)
     }
