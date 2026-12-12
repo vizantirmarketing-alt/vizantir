@@ -7,6 +7,22 @@ this file and the code disagree, the code is right and this file gets fixed.
 Keep business records (prospect names, drafts, inquiry details) out of this
 file. The repository is public.
 
+**The name.** From Dec 8, 2026 the assistant is named OLDIN, the private
+executive assistant for Vizantir. This file keeps its name
+(`JARVIS_PROGRESS.md`), and so do the files, routes, functions, tables, log
+prefixes, audit tool codes and environment variables. Only what the owner
+reads says OLDIN.
+
+## Deployed (J9, the list written in code)
+
+`1ec372f` is deployed to production: J9 and its follow-ups (the list's
+opening line, rows and comparisons line written in code, the Suggestion with
+no comparison claim, and declines that say why). 16 commands, 1,458 tests.
+
+**Verified live on Dec 8, 2026:** a filtered prospect list with every match
+listed. It showed the opening line written in code, five rows, a
+comparisons line stating a tie, and a Suggestion with no comparison word.
+
 ## Deployed (J8, questions across records)
 
 `8cf83e6` is deployed to production. It adds J8 and its fixes:
@@ -2146,10 +2162,10 @@ needed. After deploy, check on `/intel/ai`:
 - one industry that is not stored, and one market that matches two stored
   values
 
-## J9, implemented, not committed: the opening line of a list is written in code
+## J9, deployed (`1ec372f`, see the top of this file): the opening line of a list is written in code
 
-Branch `jarvis/j9-list-header`. Not committed by this session, not merged,
-not deployed. No migration, no new dependency.
+Branch `jarvis/j9-list-header`, now deployed. No migration, no new
+dependency.
 
 **The problem:**
 - **What happened:** on the previous version, "Show my unreviewed
@@ -2678,6 +2694,281 @@ unchanged.
 
 **Not verified:** against the live model, and in a browser.
 
+## O1, implemented, not committed: usage tracking and budgets
+
+Branch `oldin/o1-usage-budgets`. Not committed by this session, not merged,
+not deployed. Migration `0040` is written and has not been applied to any
+real or remote database. No new dependency.
+
+**Goal:** reliable usage accounting and spending limits, enforced by code
+outside the model, before any multi-command work is built on top. OLDIN
+proposes; independent application code decides. The model has no path to a
+limit, a price or a cap.
+
+### What was built
+
+- **Usage captured** (`lib/assistant/model.ts`): every call returns its
+  attempts. An answered attempt reports the provider's input, output, cache
+  read and cache creation tokens and the model name it reported. An attempt
+  that may have reached the provider without usage coming back (a timeout,
+  an abort, a connection error, any error status, a response with no usage)
+  is unaccounted and counted at its worst case, never zero. Only an attempt
+  known not to have been sent (no API key, refused by a cap or by the
+  budget) counts nothing. `lib/briefing/model.ts` and every other client are
+  unchanged.
+- **Hard caps in code** (`ASSISTANT_CAPS` in `run.ts`, from `usage.ts`),
+  one budget object per request, passed to every model call:
+  - model calls: 3 (one routing call, an answer and its one retry: what the
+    pipeline needs today). A call past it is refused, not sent, with "OLDIN
+    reached its limit of 3 model calls..." and the log reason
+    `model_call_cap`.
+  - attempts per call: 2 (the first and one retry of a temporary failure).
+  - operations per request: 1, enforced (`operation_cap`), so the
+    orchestration work has a counter to raise deliberately.
+  - execution time: the existing 165 second `REQUEST_DEADLINE_MS`, the
+    single source.
+  - input per attempt: the bound below. A prompt longer than it is refused
+    before sending (`model_input_cap`), so the reservation's estimate is
+    one that is enforced, not assumed.
+  - no retry beyond the one each check already allows.
+- **Money** (`lib/budget/money.ts`): integer micro-dollars. Products are
+  formed in BigInt and rounded up to a whole micro-dollar per category;
+  sums are of whole numbers, so there is no drift. Prices are per model
+  name, in micro-dollars per million tokens, each with when and by whom it
+  was set. None are shipped, and none are hard-coded. A cache category with
+  no price of its own is priced at that model's input price (the
+  conservative choice, in the code and here).
+- **Limits:** per request, per day and per month (Los Angeles day and
+  month), each optional, none shipped.
+- **Reservation before execution** (`reserve_assistant_usage`): after
+  authorize, the switches and the rate limit, before the routing call. Under
+  one advisory lock it abandons stale reservations, reads the limits and
+  the price, computes the worst case, adds the day's and month's settled
+  spending and outstanding reservations, and inserts a reserved row or
+  returns which limit would be passed. With no limit set it still inserts
+  the row. A row with no estimate (no price when it ran) still counts
+  against a limit set later, at the current price.
+- **Settlement on every exit** (`settle_assistant_usage`, from a `finally`
+  in `handleAssistantRequest`): refusals, model errors and timeouts
+  included. Provider-reported tokens and their estimated cost, and the
+  unaccounted attempts and their conservative estimate, are stored apart;
+  enforcement uses their sum. Settled once: a second settle changes
+  nothing. A failed settle is logged (`usage_settle_failed`) and the reply
+  is unchanged; the reservation is then abandoned and keeps counting.
+- **Abandon bound:** 600 seconds (10 minutes), well past the page's 180
+  second maximum, so a running request is never abandoned. An abandoned
+  reservation counts at its reserved estimate and is shown as estimated.
+- **Day and month:** a request belongs to the Los Angeles day and month of
+  its reservation time for reserving, settling, abandoning and
+  summarising. Settling after midnight does not move it.
+- **Confirm clicks** (research, remember) make no model call. They are
+  recorded with zero calls and are never refused for money.
+- **Fail closed, each with its own message, nothing run:** usage tracking
+  not set up (0040 missing), usage not recordable, the limits and prices
+  unreadable, and a dollar limit set with no price for the model in use. A
+  request over a limit says which limit and that it can be changed on the
+  Usage tab. These refusals are not saved as conversation turns.
+- **Usage tab** (sixth tab, `?view=usage`): today and this month as plain
+  figures (requests, model calls, provider-reported tokens, estimated cost
+  or "not estimated"), outstanding and abandoned reservations, each limit
+  with how much is used, the prices per model (the one in use and any the
+  provider reported), what each request reserves, and the scope line. The
+  owner sets or clears each price and limit there through the page's own
+  server action behind `requireIntelUser`, validated with bounds ($0 to
+  $1,000 per million tokens; more than $0 to $10,000 for a limit) in code
+  and again in the database. Each change and its audit row are written in
+  one transaction (`set_assistant_budget`). Activity labels them ("Daily
+  spending limit (Usage tab): Set"). No amount is written into the audit
+  row.
+- **Name:** the page heading, its title and the Intel navigation label
+  read OLDIN; the page intro names it.
+
+### Scope of the limits
+
+The limits cover the estimated spending of OLDIN's own model calls. They
+are not a limit on the Anthropic account, and they do not cover the daily
+briefing, outreach drafting, report analysis, the public site chat or any
+other service, which use their own clients and are not counted. The Usage
+tab says this in one line.
+
+### The retry approach
+
+The installed SDK (`@anthropic-ai/sdk` 0.104.2) does not report how many
+attempts it made for a call: the retry count is only in a request header
+and its logger. So OLDIN's client sets the SDK's retries to 0 and makes the
+one retry in its own code, where each attempt is observed. Same rule as the
+SDK (a connection error or timeout, 408, 409, 429, 5xx, or what
+`x-should-retry` says), the wait a `retry-after` header asks for or about
+half a second, inside the same per-call time limit and abort signal; no
+retry is started with under 2 seconds left. The owner sees the same
+behaviour. The worst case counts two attempts per call.
+
+### The worst case and the token ratio
+
+- One stated ratio, `TOKENS_PER_CHAR = 1`. Basis: Anthropic's
+  documentation puts a token at about 3.5 characters of English; these
+  prompts are English prose and JSON, so this is a margin of more than
+  three times. Text in some other scripts, or emoji, can take more than one
+  token per character, so a prompt made mostly of such text could exceed
+  the estimate. The settled amount is always what the provider reports.
+- The bound is built from the real constants, not copied numbers: the
+  longest system prompt (routing with its conversation rules, or an answer
+  with every rule set added together), a retry allowance (its template and
+  up to the model's own previous reply), and the longest user message
+  (`CONTEXT_MAX_CHARS`, `INSTRUCTION_MAX`, the history bounds, the memory
+  bounds, the longest task and the time). Text that may be JSON-escaped is
+  counted at twice its length.
+- Today: 82,168 characters, so 82,268 input tokens per attempt with 100 for
+  framing, and 1,024 output (`max_tokens`). A request reserves 3 calls x 2
+  attempts: 493,608 input and 6,144 output tokens. At $3 and $15 per
+  million that is $1.572984, so a per request limit below that refuses
+  every request; the Usage tab shows the amount.
+- A test builds the largest real prompts the pipeline can make (routing
+  with the most turns, and every answering command with the largest data,
+  turns, memory and a retry) and checks each fits.
+
+### Schema (0040)
+
+- `assistant_usage`: one row per request (owner, command code, state,
+  Los Angeles day and month, model and reported model, calls, attempts,
+  reserved tokens and estimate, reported tokens in four categories and
+  their estimate, unaccounted attempts, tokens and estimate, settled
+  estimate, the prices used, created and settled). No instruction, answer
+  or record text.
+- `assistant_model_prices`: prices per model name.
+- `assistant_settings`: three limit columns.
+- Functions: `assistant_usage_day`, `assistant_price_cost`,
+  `reserve_assistant_usage`, `settle_assistant_usage`,
+  `set_assistant_budget`, `assistant_usage_totals`. RLS on, one
+  service_role policy each, explicit grants, anon revoked, every function
+  executable by service_role only, re-runnable, and a final proof SELECT
+  over every table, column, check, index, function and privilege.
+
+### Go-live order
+
+Review `0040`, apply it in the Supabase SQL editor, check every column of
+the proof row, then deploy. 0040 must be applied before this code is
+deployed: without it OLDIN refuses every request with "Usage tracking is
+not set up on this server yet". Then set the model's prices on the Usage
+tab before any limit.
+
+### Verified
+
+**Against a simulated store, in the unit tests** (not database
+verification): `lib/budget/budget.test.ts`, `lib/assistant/usage.test.ts`,
+and the "usage" block of `lib/assistant/assistant.test.ts`, using the
+in-memory store `lib/budget/memory-store.ts`:
+- the call, operation and input caps refuse in code with their messages
+  and logged reasons
+- requests over the per request, daily and monthly limits are refused
+  before any model call
+- two reservations at once over a limit: exactly one succeeds, and without
+  the lock both would (the race is real)
+- settle is idempotent; an abandoned reservation still counts
+- usage not set up, usage unreadable, settings unreadable, a limit with no
+  price: each refuses with its own message and runs nothing
+- no price and no limit: requests run and are recorded
+- nothing the model returns, no memory note and no request field changes a
+  limit, a price or a cap; the pipeline is given reserve and settle only
+- micro-dollar arithmetic over a million rows, with no drift
+- unknown usage is never zero; retries are counted; every token category
+  is priced, cache at the input price when unset
+- the day and month boundaries (23:59:59, month end, both daylight saving
+  days, a leap day, settling after midnight)
+- the largest real prompts fit under the per-attempt estimate
+- the budget core's import boundary
+- all existing tests, run with the usage store wired in
+
+**Against a real local PostgreSQL 16.10** (`scripts/dev/usage-budget-pg-check.sh`,
+114 checks, all passed): a throwaway cluster created with `initdb` in a
+temporary directory, listening on a Unix socket only, with the
+scaffolding in `scripts/dev/usage-budget-pg-scaffold.sql` (the anon,
+authenticated and service_role roles, `auth.role()`, a stub
+`prospect_runs`), then 0037 to 0040 applied in order, and the cluster
+deleted at the end. Never Supabase, never `.env.local`.
+- the proof SELECT on a first apply returns the expected row, every column
+- 0040 applies a second time without error
+- two connections reserving at the same moment against a day limit only
+  one fits under: exactly one succeeded in 40 of 40 trials; with the lock
+  removed (a copy of the function) both succeeded in 5 of 5
+- the advisory lock is held inside the transaction and gone after commit;
+  a second reservation waits on it until the first commits
+- a reservation that fails inside the function leaves no row, and its
+  abandon step rolls back too; a failure after it in the same transaction
+  rolls the row back
+- settle is idempotent: the second returns false and the row is unchanged;
+  reported and unaccounted are stored apart and summed
+- an abandoned reservation counts at its estimate (the next is refused),
+  is never settled, and shows as abandoned in the totals
+- a setting change and its audit row commit together: an audit row that
+  cannot be written leaves the setting unchanged; out-of-range values are
+  refused
+- anon and authenticated cannot execute any of the functions or write
+  either table (authenticated may select, and RLS shows it nothing);
+  service_role can reserve, change a setting with its audit row, and read
+  the totals
+- the database rounds money as the code does (the same figures)
+- the Los Angeles day of the same boundary instants, and a reservation at
+  23:59:59 on Dec 31 settled after midnight keeps its day and month
+- a dollar limit with no price refuses; a confirm click is not blocked
+
+**Also:** typecheck clean, lint 0 errors and 297 warnings before and
+after (same lines), 1,518 tests passed and 0 failed across 77 files,
+`pnpm build` succeeded.
+
+### Not verified
+
+- Against the live provider: the token counts, the cache categories and
+  the model name are read from the SDK's types and a stubbed response, not
+  a live call.
+- In a browser: the Usage tab, its forms and the Activity labels.
+- On Supabase itself: the RPC error codes the store maps to "not set up"
+  and "settings unreadable" (PostgREST's PGRST202 and the function's
+  `settings_row_missing`) are from the existing pattern, not observed.
+- The real tokenizer: the ratio is a stated estimate, not measured.
+
+### Limitations
+
+- Only OLDIN's own calls are tracked. The daily briefing, outreach
+  drafting, report analysis and the public site chat use their own clients
+  and are not counted.
+- The limits cover estimated OLDIN spending only; they are not a limit on
+  the Anthropic account.
+- The estimate is only as good as the prices the owner sets.
+- Text that tokenizes at more than one token per character (some scripts,
+  emoji) could make a reservation smaller than the real use; the settled
+  amount is still exact from the provider.
+- The limits are global to OLDIN, not per owner; each row records its
+  owner.
+
+### Reusable core
+
+`lib/budget/` is self-contained: `money.ts` (micro-dollar arithmetic),
+`period.ts` (day and month in a given time zone), `usage.ts` (caps, the
+worst case, the reservation rule, settle pricing, usage types, the store
+interface and the bounded change schema) and `memory-store.ts` (an
+in-memory store with the same rules). It imports only its own files and
+zod; the time zone, the model name and every bound are passed in.
+`lib/budget/budget.test.ts` fails if it imports any business directory.
+The Vizantir wiring stays outside it: `lib/assistant/usage.ts` (bounds
+from the assistant's constants, Los Angeles, messages, the Usage tab),
+`usage-store.ts` (Supabase), `model.ts`, the page and its server action.
+
+Pieces already close to generic, described only (nothing was refactored):
+- **The policy gate** (`lib/assistant/policy.ts`): deny by default, action
+  classes and the switch combination are generic. Tied to Vizantir by the
+  registry keyed on this catalog's command names, and by the environment
+  variable names.
+- **The audit entry format** (`formatAuditEntry` and the
+  `assistant_audit` checks): codes only, append-only. Tied to Vizantir by
+  the table name, the tool vocabulary (catalog commands, `switch:`,
+  `memory:`, `budget:`) and the Activity labels in `controls.ts`.
+- **Signed confirmations** (`research-store.ts` signer,
+  `confirmationPayload`, `memoryConfirmationPayload`): an HMAC over the
+  owner, the exact payload, a one-time id and the time. Tied to Vizantir by
+  the research request and memory payload shapes and the secret's
+  environment variable.
+
 ## Limits of slice 1, stated plainly
 
 - The switches are environment variables. On Vercel a change needs a
@@ -2691,19 +2982,25 @@ unchanged.
   retention limit yet; it grows by a few rows per instruction.)
 - No per-run cost tracking or budget beyond the existing caps (30
   instructions an hour, 3 research requests a day, bounded context and
-  answer length, one retry).
+  answer length, one retry). (O1 adds usage tracking and owner-set
+  spending limits for OLDIN's own model calls.)
 - Conversation context comes from the browser. That is safe (it grants
   nothing) but it is not saved history.
 
 ## Next, in order
 
-1. Owner exercises the research requests switch, cancel-on-off with a real
+1. O1 go-live, in this order: review `0040`, apply it in the Supabase SQL
+   editor, check every column of its proof row, then commit and deploy
+   `oldin/o1-usage-budgets`. Deploying first makes OLDIN refuse every
+   request ("usage tracking is not set up") until `0040` is applied. Then
+   set the prices for `claude-sonnet-4-6` on the Usage tab before setting
+   any limit, and check one request appears under Usage.
+2. Next milestone: multi-command orchestration, built on this budget. It
+   raises `ASSISTANT_MAX_OPERATIONS` and `ASSISTANT_MAX_MODEL_CALLS`
+   deliberately, and the reservation's worst case grows with them.
+3. Owner exercises the research requests switch, cancel-on-off with a real
    waiting run, and a research request confirmed from a conversation.
-2. Owner reviews J9 (the list opening line written in code, and routing
-   that declines conditions it cannot express) on `jarvis/j9-list-header`,
-   commits and deploys it, then runs the live checks in the J9 section. No
-   migration.
-3. Latest against earlier evidence after a research rerun, since it affects
+4. Latest against earlier evidence after a research rerun, since it affects
    score explanations.
 
 ## Owner decisions waiting

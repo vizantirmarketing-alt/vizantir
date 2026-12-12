@@ -153,10 +153,10 @@ const requestsOf = (...labels: ResearchRequestView['stateLabel'][]): ResearchReq
 })
 
 describe('the assistant page views', () => {
-  it('five views in tab order, Conversation first and the default, with plain labels', () => {
-    assert.deepEqual([...ASSISTANT_VIEWS], ['conversation', 'memory', 'research', 'controls', 'activity'])
+  it('six views in tab order, Conversation first and the default, with plain labels', () => {
+    assert.deepEqual([...ASSISTANT_VIEWS], ['conversation', 'memory', 'research', 'controls', 'usage', 'activity'])
     assert.equal(DEFAULT_ASSISTANT_VIEW, 'conversation')
-    assert.deepEqual(Object.values(ASSISTANT_VIEW_LABELS), ['Conversation', 'Memory', 'Research', 'Controls', 'Activity'])
+    assert.deepEqual(Object.values(ASSISTANT_VIEW_LABELS), ['Conversation', 'Memory', 'Research', 'Controls', 'Usage', 'Activity'])
   })
 
   it('reads the view from the URL; missing, repeated, unknown or oddly cased falls back to Conversation', () => {

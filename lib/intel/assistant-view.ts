@@ -78,7 +78,7 @@ export function railTime(iso: string, now: Date): string {
 /* ---------- The page's views (tabs) ---------- */
 
 /** The views, in tab order. Conversation is the default. */
-export const ASSISTANT_VIEWS = ['conversation', 'memory', 'research', 'controls', 'activity'] as const
+export const ASSISTANT_VIEWS = ['conversation', 'memory', 'research', 'controls', 'usage', 'activity'] as const
 export type AssistantView = (typeof ASSISTANT_VIEWS)[number]
 export const DEFAULT_ASSISTANT_VIEW: AssistantView = 'conversation'
 
@@ -87,6 +87,7 @@ export const ASSISTANT_VIEW_LABELS: Record<AssistantView, string> = {
   memory: 'Memory',
   research: 'Research',
   controls: 'Controls',
+  usage: 'Usage',
   activity: 'Activity',
 }
 

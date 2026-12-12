@@ -524,7 +524,7 @@ export function AssistantConsole({
   /** The owner's memory, for the count beside the Memory tab. */
   memory: MemoryView
   /** The views rendered on the server, each in its own tab. */
-  views: { memory: ReactNode; controls: ReactNode; activity: ReactNode }
+  views: { memory: ReactNode; controls: ReactNode; usage: ReactNode; activity: ReactNode }
 }) {
   const router = useRouter()
   const [view, showView] = useAssistantView(initialView)
@@ -889,6 +889,9 @@ export function AssistantConsole({
         </AssistantTabPanel>
         <AssistantTabPanel view="controls" active={view}>
           {views.controls}
+        </AssistantTabPanel>
+        <AssistantTabPanel view="usage" active={view}>
+          {views.usage}
         </AssistantTabPanel>
         <AssistantTabPanel view="activity" active={view}>
           {views.activity}

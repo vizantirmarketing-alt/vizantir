@@ -34,6 +34,8 @@ import {
 } from '@/lib/assistant/memory'
 import { createMemoryStore } from '@/lib/assistant/memory-store'
 import { ASSISTANT_OFF, INVALID_REQUEST, NOT_SET_UP, RATE_LIMITED, handleAssistantRequest } from '@/lib/assistant/run'
+import { USAGE_REFUSALS, changeBudget, type BudgetChangeResult } from '@/lib/assistant/usage'
+import { createUsageAdminStore } from '@/lib/assistant/usage-store'
 import { requireIntelUser } from '@/lib/auth/allowlist'
 
 function memoryDeps(): MemoryDeps {
@@ -48,15 +50,18 @@ function conversationsDeps(): ConversationsDeps {
  * The command center's action. requireIntelUser runs first (here and again in
  * handleAssistantRequest), so a signed-out caller is redirected to the login
  * page before anything is read, counted, sent to the model or queued. The
- * assistant's own writes are the rate limit row and, for a confirmed research
- * request, one queued run. After the reply, the finished turn is saved to the
- * owner's conversation (best effort): never for a request that was refused
- * before it was read as an instruction (switched off, invalid, over the
- * hourly cap, not set up).
+ * assistant's own writes are the rate limit row, the request's usage row
+ * (reserved before any model call, settled after) and, for a confirmed
+ * research request, one queued run. After the reply, the finished turn is
+ * saved to the owner's conversation (best effort): never for a request that
+ * was refused before it was read as an instruction (switched off, invalid,
+ * over the hourly cap, not set up, usage not recorded or over a spending
+ * limit).
  */
 export async function askAssistant(request: unknown, conversationId?: string | null): Promise<TurnResult> {
   return askInConversation(
-    { ...conversationsDeps(), unsaved: [ASSISTANT_OFF, INVALID_REQUEST, RATE_LIMITED, NOT_SET_UP] },
+    // Usage and budget refusals come before the instruction is read, so they are not saved either.
+    { ...conversationsDeps(), unsaved: [ASSISTANT_OFF, INVALID_REQUEST, RATE_LIMITED, NOT_SET_UP, ...USAGE_REFUSALS] },
     (forward) => handleAssistantRequest(createAssistantDeps(), forward),
     request,
     conversationId,
@@ -116,6 +121,20 @@ export async function setAssistantSwitch(change: unknown): Promise<ChangeResult>
     // Turning research requests off can cancel runs, as the Prospect Research cancel does; refresh that page the same way.
     revalidatePath('/intel/prospects')
   }
+  return result
+}
+
+/**
+ * The owner's spending limits and prices on the Usage tab. Not an assistant
+ * command: the catalog has nothing that reaches it and run.ts can only
+ * reserve and settle, so neither the model nor any note or loaded text can
+ * change a limit, a price or a cap. requireIntelUser runs first; the amount
+ * is validated with bounds here and in the database, and the change and its
+ * audit row are written in one transaction (set_assistant_budget).
+ */
+export async function setAssistantBudget(change: unknown): Promise<BudgetChangeResult> {
+  const result = await changeBudget({ authorize: requireIntelUser, store: createUsageAdminStore(), log: (line) => console.info(line) }, change)
+  if (result.ok) revalidatePath('/intel/ai')
   return result
 }
 

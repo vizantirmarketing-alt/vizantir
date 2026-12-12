@@ -179,10 +179,11 @@ maintenance link to `/services/website-care`. Cost and pricing link to
 to `/services/web-design`. Strategy and SEO link to
 `/services/website-strategy`. Anything else links to `/services`.
 
-## AI business assistant (/intel)
+## OLDIN, the AI business assistant (/intel)
 
-A private assistant inside the Vizantir dashboard at `/intel`, for internal
-use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
+OLDIN is the private executive assistant inside the Vizantir dashboard at
+`/intel` (the page is `/intel/ai`), for internal use only. Code, tables,
+log prefixes and environment variables keep their "assistant" names. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
 (`lib/auth/allowlist.ts`). It is separate from the public `/api/chat`.
 
 ### Phases
@@ -190,7 +191,7 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
 - Phase 1, Prospect Research: live. `/intel/prospects`, `lib/prospects/`.
 - Phase 2, scheduled research and daily briefing: live. `/intel/briefing`,
   `lib/briefing/`, run by the daily `/api/cron/briefing` (`vercel.json`).
-- Phase 3, command center at `/intel/ai`: live. `lib/assistant/`. Sixteen
+- Phase 3, OLDIN's command center at `/intel/ai`: live. `lib/assistant/`. Sixteen
   commands (`lib/assistant/catalog.ts`): seven read-only answers written by
   the model from data loaded in code (briefing summary, score explanation,
   prospect comparison, inquiry review, findings summary with optional
@@ -231,8 +232,9 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
   owner saves, by a confirmed "remember" (action class A1, a signed one-time
   confirmation over the exact text) or on the Memory tab, where they are
   also edited and deleted; "Use memory in answers" sits in Controls. A note
-  never reorders or shortens a ranked list (top_prospects rows are checked
-  in code). Notes
+  never reorders or shortens a ranked list: top_prospects rows are written
+  by deterministic application code, and a note can only appear in the
+  Suggestion. Notes
   go only to the answering call of model-written commands, in their own
   block beside the data, and may shape emphasis, never facts or what the
   assistant may do. Never sent to the routing call, never saved in a
@@ -244,6 +246,25 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
 - Each assistant request has one 165 second deadline in code, under the
   page's 180 second `maxDuration`; model calls, loads and client sources are
   capped at the time remaining (`lib/assistant/run.ts`).
+- Usage and budgets (migration `0040`, applied before the code that reads
+  it is deployed): every OLDIN request reserves its worst case before any
+  model call (3 model calls, 2 attempts each, a bounded input per attempt
+  from the real constants at 1 token per character, 1,024 output tokens)
+  and settles on every exit with the provider-reported tokens, counting any
+  attempt with no reported usage at its worst case, never zero. Caps in
+  code (`ASSISTANT_CAPS`): 3 model calls, 1 operation, the 165 second
+  deadline. The SDK's retries are off for OLDIN's client; its one retry is
+  made in `lib/assistant/model.ts` so each attempt is observed. Money is
+  integer micro-dollars. Prices per model and the per request, daily and
+  monthly limits (Los Angeles day and month) are set only by the owner on
+  the Usage tab, none shipped; a limit with no price refuses. A reservation
+  never settled is abandoned after 10 minutes and still counts. Only
+  OLDIN's own calls are tracked: not the briefing, outreach drafting,
+  report analysis or the site chat, and not the Anthropic account. The
+  reusable core is `lib/budget/` (imports only itself and zod); the
+  Vizantir wiring is `lib/assistant/usage.ts` and `usage-store.ts`. A
+  dev-only check on a throwaway local PostgreSQL is
+  `scripts/dev/usage-budget-pg-check.sh` (not in the test run).
 - Client summaries (`lib/assistant/clients.ts`) never send Search Console
   query text, page URLs or paths, contact emails or reporting notes to the
   model: totals, counts and states only.
@@ -251,7 +272,7 @@ use only. Every page under `app/intel/(app)/` sits behind `requireIntelUser()`
   next step are in `docs/ai/JARVIS_PROGRESS.md`. Every command passes the
   policy gate in `lib/assistant/policy.ts` (deny by default, two owner
   switches from the environment and the stored row, audited per decision).
-  The page is tabbed (Conversation, Memory, Research, Controls, Activity;
+  The page is tabbed (Conversation, Memory, Research, Controls, Usage, Activity;
   the view is in the URL as `?view=`, logic in `lib/intel/assistant-view.ts`).
   Controls turns the assistant, its research requests and memory use off
   or on, and Activity shows the audit record. Both use migration

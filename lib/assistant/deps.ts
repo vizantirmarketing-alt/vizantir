@@ -10,7 +10,10 @@ import 'server-only'
  * (policy.ts). Every policy decision is audited twice: the log line as
  * before, and an assistant_audit row (controls-store.ts). The owner's memory
  * is reachable only as AssistantMemory (memory.ts): read for an answer, list
- * for recall, save after a confirmed remember. Never edit or delete.
+ * for recall, save after a confirmed remember. Never edit or delete. Usage
+ * and budgets (usage-store.ts, migration 0040) are reachable only to reserve
+ * a request's worst case and settle it, with the model OLDIN calls and the
+ * Los Angeles time zone; the limits and prices are set only on the page.
  *
  * Built once per request (actions.ts), so the signed-in user captured by
  * authorize is the one every audit row of this request names.
@@ -21,7 +24,9 @@ import { storedSwitches } from '@/lib/assistant/controls'
 import { combineSwitches, formatAuditEntry, readSwitches } from '@/lib/assistant/policy'
 import { assistantRateLimit, formatAssistantLog, type AssistantDeps } from '@/lib/assistant/run'
 import { createConfirmationSigner, createResearchQueue } from '@/lib/assistant/research-store'
-import { createAssistantModel } from '@/lib/assistant/model'
+import { ASSISTANT_MODEL, createAssistantModel } from '@/lib/assistant/model'
+import { USAGE_TIME_ZONE } from '@/lib/assistant/usage'
+import { createUsageStore } from '@/lib/assistant/usage-store'
 import { assistantMemory } from '@/lib/assistant/memory'
 import { createMemoryStore } from '@/lib/assistant/memory-store'
 import { assistantSources } from '@/lib/assistant/sources'
@@ -51,5 +56,6 @@ export function createAssistantDeps(): AssistantDeps {
       return written
     },
     memory: assistantMemory(createMemoryStore()),
+    usage: { store: createUsageStore(), model: ASSISTANT_MODEL, timeZone: USAGE_TIME_ZONE },
   }
 }

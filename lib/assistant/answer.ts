@@ -331,7 +331,7 @@ Rules:
 export const ANSWER_SYSTEM_PROMPT = answerSystemPrompt({ target: ANSWER_TARGET_WORDS, max: ANSWER_MAX_WORDS })
 
 /** What the answer should do, per command. Added to the user message. */
-const TASKS: Partial<Record<CommandName, string>> = {
+export const TASKS: Partial<Record<CommandName, string>> = {
   summarize_briefing:
     'Summarize this stored daily briefing against the live state in sinceBriefing: what is waiting now, what changed since the briefing, and any section that could not be checked, stated as recorded, without ranking items. Say which day the briefing is from as briefingDay states it. Optionally end with one "Suggestion:" paragraph as the rules describe, citing only records still waiting.',
   explain_score: "Explain this prospect's recorded scores from its rubric factors and evidence. Cover the factors that move each score most; group or skip the rest. Give at most one short clause of evidence per factor.",

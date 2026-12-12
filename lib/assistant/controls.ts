@@ -225,6 +225,17 @@ const MEMORY_TOOLS: Record<string, string> = {
   'memory:delete_all': 'All memory notes',
 }
 
+/** The owner's limit and price changes on the Usage tab (0040). The amount is on the settings or price row, never in the audit row. */
+const BUDGET_TOOLS: Record<string, string> = {
+  'budget:limit_request': 'Per request spending limit',
+  'budget:limit_day': 'Daily spending limit',
+  'budget:limit_month': 'Monthly spending limit',
+  'budget:price_input': 'Input price for a model',
+  'budget:price_output': 'Output price for a model',
+  'budget:price_cache_read': 'Cache read price for a model',
+  'budget:price_cache_creation': 'Cache creation price for a model',
+}
+
 /** What a conversation row's count was a count of. */
 function countLabel(row: AuditRow): string | null {
   if (row.itemCount === null || row.itemCount === undefined) return null
@@ -239,6 +250,7 @@ function toolLabel(tool: string): string {
   if (tool === 'switch:actions') return 'Research requests switch'
   if (tool === 'switch:memory') return 'Use memory in answers switch'
   if (Object.hasOwn(MEMORY_TOOLS, tool)) return MEMORY_TOOLS[tool]!
+  if (Object.hasOwn(BUDGET_TOOLS, tool)) return BUDGET_TOOLS[tool]!
   if (tool === 'none') return 'Any instruction'
   if (Object.hasOwn(CONVERSATION_TOOLS, tool)) return CONVERSATION_TOOLS[tool]!
   return (COMMANDS as readonly string[]).includes(tool) ? COMMAND_LABELS[tool as CommandName] : 'Unrecognised tool'
@@ -249,6 +261,18 @@ export type ActivityLine = { key: string; when: string; who: string; what: strin
 /** Rows as the activity view shows them: every word chosen here, from codes. */
 export function activityLines(rows: readonly AuditRow[]): ActivityLine[] {
   return rows.map((row, index) => {
+    if (Object.hasOwn(BUDGET_TOOLS, row.tool)) {
+      return {
+        key: `${row.createdAt}-${index}`,
+        when: laStamp(row.createdAt) ?? row.createdAt,
+        who: row.actorEmail ?? 'Unknown user',
+        what: `${toolLabel(row.tool)} (Usage tab)`,
+        outcome: row.reason === 'value_cleared' ? 'Cleared' : row.reason === 'value_set' ? 'Set' : (OUTCOME_LABELS[row.outcome] ?? row.outcome),
+        runId: null,
+        conversationId: null,
+        memoryId: null,
+      }
+    }
     const reason = row.reason === null ? null : (REASON_LABELS[row.reason] ?? row.reason.replace(/_/g, ' '))
     const outcome = OUTCOME_LABELS[row.outcome] ?? row.outcome
     const conversation = Object.hasOwn(CONVERSATION_TOOLS, row.tool) || Object.hasOwn(MEMORY_TOOLS, row.tool)

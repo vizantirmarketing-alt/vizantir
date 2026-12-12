@@ -160,7 +160,7 @@ export function AssistantActivity({ lines }: { lines: ActivityLine[] | null }) {
       title="Activity"
       description={
         <p>
-          What the assistant was allowed or refused to do, research it queued, switch changes, the waiting requests a switch cancelled, saved conversations deleted or removed, and memory notes saved, changed or deleted, newest first. Instructions, answers and the text of notes are not recorded here.
+          What the assistant was allowed or refused to do, research it queued, switch changes, the waiting requests a switch cancelled, saved conversations deleted or removed, memory notes saved, changed or deleted, and spending limits and prices set or cleared on Usage, newest first. Instructions, answers, the text of notes and amounts are not recorded here.
         </p>
       }
     >

@@ -1,8 +1,10 @@
 /**
  * The command center's one entry point: an instruction in, a reply out.
  * Pure; every dependency is injected (deps.ts in production). The only writes
- * on this path are the rate limit helper's own row and, after the owner
- * confirms one, a queued prospect run or a note saved to the owner's memory.
+ * on this path are the rate limit helper's own row, the request's usage row
+ * (reserved after the rate limit and before any model call, settled on every
+ * exit; usage.ts) and, after the owner confirms one, a queued prospect run or
+ * a note saved to the owner's memory.
  *
  *   0. authorize (requireIntelUser in production; signed out never gets past it)
  *      then the owner's switches (policy.ts, from the environment and the
@@ -35,6 +37,7 @@
 
 import { z } from 'zod'
 
+import { createRequestBudget, requestWorstCase, type AttemptUsage, type BudgetCaps, type RequestBudget } from '@/lib/budget/usage'
 import type { CallModel } from '@/lib/briefing/narrative'
 import { normalizeDomain } from '@/lib/prospects/domain'
 import { isUuid } from '@/lib/prospects/params'
@@ -123,6 +126,20 @@ import {
   type ResearchQueue,
   type TargetRequest,
 } from '@/lib/assistant/research'
+import {
+  ABANDON_AFTER_SECONDS,
+  ASSISTANT_BOUNDS,
+  BUDGET_SETTINGS_UNAVAILABLE,
+  CALL_CAP_REACHED,
+  INPUT_CAP_REACHED,
+  LIMIT_MESSAGES,
+  OPERATION_CAP_REACHED,
+  PRICE_NEEDED,
+  USAGE_NOT_SET_UP,
+  USAGE_UNAVAILABLE,
+  promptTokens,
+  type AssistantUsage,
+} from '@/lib/assistant/usage'
 
 /**
  * Stable reason codes for every failure path, logged server-side only. The
@@ -173,6 +190,16 @@ export const FAILURE_REASONS = [
   'memory_error',
   'memory_confirmation_invalid',
   'memory_audit_unavailable',
+  'usage_not_set_up',
+  'usage_unavailable',
+  'budget_settings_unavailable',
+  'budget_price_missing',
+  'budget_request_limit',
+  'budget_day_limit',
+  'budget_month_limit',
+  'model_call_cap',
+  'model_input_cap',
+  'operation_cap',
 ] as const satisfies readonly (string | AnswerFailure)[]
 export type FailureReason = (typeof FAILURE_REASONS)[number]
 
@@ -184,7 +211,7 @@ export type FailureReason = (typeof FAILURE_REASONS)[number]
  * and the seconds waited, and never the client.
  */
 export type AssistantLog = {
-  reason: FailureReason | 'client_source_timeout'
+  reason: FailureReason | 'client_source_timeout' | 'usage_settle_failed'
   command: CommandName | 'unsupported' | 'none'
   stage?: 'interpret' | 'answer'
   attempts?: number
@@ -206,7 +233,14 @@ export function formatAssistantLog(entry: AssistantLog): string {
  * The assistant's model call: the briefing's CallModel shape plus a time limit
  * per call, which the request's deadline sets (model.ts passes it to the SDK).
  */
-export type AssistantCallModel = (input: { system: string; user: string }, options: { timeoutMs: number }) => ReturnType<CallModel>
+export type AssistantCallModel = (input: { system: string; user: string }, options: { timeoutMs: number }) => Promise<AssistantModelResult>
+
+/**
+ * A model call's result, with every attempt it made (model.ts). A result
+ * with no attempts listed is counted as one unaccounted attempt: unknown
+ * usage is never zero.
+ */
+export type AssistantModelResult = Awaited<ReturnType<CallModel>> & { attempts?: readonly AttemptUsage[] }
 
 /**
  * One deadline per request, safely under the page's 180 second maxDuration:
@@ -221,6 +255,14 @@ export type AssistantCallModel = (input: { system: string; user: string }, optio
 export const REQUEST_DEADLINE_MS = 165_000
 export const MODEL_CALL_MAX_MS = 45_000
 export const MIN_MODEL_CALL_MS = 15_000
+
+/**
+ * The hard caps of one request, enforced in code on every request
+ * (lib/budget/usage.ts createRequestBudget): model calls, attempts per call,
+ * operations, the bounded input and output of one attempt, and this
+ * request's single deadline. Nothing the model returns can change them.
+ */
+export const ASSISTANT_CAPS: BudgetCaps = { ...ASSISTANT_BOUNDS, deadlineMs: REQUEST_DEADLINE_MS }
 
 const OUT_OF_TIME = Symbol('out_of_time')
 
@@ -268,6 +310,14 @@ export type AssistantDeps = {
   memory?: AssistantMemory
   /** A new one-time id for a remember confirmation; crypto.randomUUID when not given. */
   newId?: () => string
+  /**
+   * Usage and budgets: reserve before any model call, settle on every exit
+   * (usage-store.ts in production). Reserve and settle only: nothing here can
+   * set a limit or a price.
+   */
+  usage: AssistantUsage
+  /** Tests only, to lower a cap; production never sets it and ASSISTANT_CAPS applies. Never from model output. */
+  caps?: BudgetCaps
 }
 
 /** A command waiting for the owner to pick a prospect: sent back with the pick, validated again. */
@@ -519,6 +569,26 @@ export function messageFor(reason: FailureReason): string {
       return MEMORY_CONFIRMATION_INVALID
     case 'memory_audit_unavailable':
       return MEMORY_AUDIT_UNAVAILABLE
+    case 'usage_not_set_up':
+      return USAGE_NOT_SET_UP
+    case 'usage_unavailable':
+      return USAGE_UNAVAILABLE
+    case 'budget_settings_unavailable':
+      return BUDGET_SETTINGS_UNAVAILABLE
+    case 'budget_price_missing':
+      return PRICE_NEEDED
+    case 'budget_request_limit':
+      return LIMIT_MESSAGES.request
+    case 'budget_day_limit':
+      return LIMIT_MESSAGES.day
+    case 'budget_month_limit':
+      return LIMIT_MESSAGES.month
+    case 'model_call_cap':
+      return CALL_CAP_REACHED
+    case 'model_input_cap':
+      return INPUT_CAP_REACHED
+    case 'operation_cap':
+      return OPERATION_CAP_REACHED
   }
 }
 
@@ -545,8 +615,9 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     return { ok: false, error: messageFor(reason), understoodAs: label }
   }
 
-  const request = requestSchema.safeParse(raw)
-  if (!request.success) return fail('invalid_request')
+  const parsedRequest = requestSchema.safeParse(raw)
+  if (!parsedRequest.success) return fail('invalid_request')
+  const request = { data: parsedRequest.data }
   // The owner's switches, before the rate limit row, any model call or any read.
   const switches = await deps.switches()
   if (!switches.assistant) {
@@ -554,360 +625,431 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     return fail('assistant_off')
   }
   if (!(await deps.allow(user.id))) return fail('rate_limited')
-  const gate = (tool: string, phase: PolicyPhase): Promise<AssistantReply | null> => gateCommand(deps, user.id, tool, phase, switches, fail)
-  if (request.data.kind === 'confirm') {
+  // Usage: the worst case is reserved before any model call, and settled on every exit below, whatever happens.
+  const caps = deps.caps ?? ASSISTANT_CAPS
+  const budget = createRequestBudget(caps)
+  const reservation = await reserveUsage(deps, user.id, request.data.kind === 'confirm' ? 0 : caps.maxModelCalls, caps)
+  if (!reservation.ok) return fail(reservation.reason)
+
+  const answerReserved = async (): Promise<AssistantReply> => {
+    const gate = (tool: string, phase: PolicyPhase): Promise<AssistantReply | null> => gateCommand(deps, user.id, tool, phase, switches, fail)
+    if (request.data.kind === 'confirm') {
+      // A confirm click is one operation and makes no model call.
+      if (!budget.beginOperation().ok) return fail('operation_cap')
+      try {
+        return await confirmResearch(deps, user, request.data, fail, gate, (name, value) => {
+          commandName = name
+          label = value
+        })
+      } catch {
+        return fail('unexpected_error')
+      }
+    }
+
+    const assistantModel = deps.callModel
+    if (assistantModel === null) return fail('not_configured')
+    // Every model call is capped at the time remaining, and none starts with too little left. Every call also passes
+    // the request's budget: the cap on model calls and the bounded input the reservation assumed. A call refused by a
+    // cap is not sent; the request stops with its own message and logged reason, never skipped silently.
+    let outOfTime = false
+    let capped: 'model_call_cap' | 'model_input_cap' | null = null
+    const callModel: CallModel = async (input) => {
+      const left = remaining()
+      if (left < MIN_MODEL_CALL_MS) {
+        outOfTime = true
+        return { ok: false, reason: 'out_of_time' }
+      }
+      if (!budget.inputFits(promptTokens(input.system.length + input.user.length))) {
+        capped = 'model_input_cap'
+        return { ok: false, reason: 'model_input_cap' }
+      }
+      if (!budget.beginCall().ok) {
+        capped = 'model_call_cap'
+        return { ok: false, reason: 'model_call_cap' }
+      }
+      const result = await assistantModel(input, { timeoutMs: Math.min(MODEL_CALL_MAX_MS, left) })
+      // No attempts listed: one attempt with unknown usage, never zero.
+      budget.record(result.attempts ?? [{ kind: 'unaccounted' }])
+      return result.ok ? { ok: true, text: result.text } : { ok: false, reason: result.reason }
+    }
+    /** Why a model step failed: a cap, the deadline (it stopped the step or left too little for the next), or a model error. */
+    const modelReason = (): FailureReason => capped ?? (outOfTime || remaining() < MIN_MODEL_CALL_MS ? 'out_of_time' : 'model_error')
+    const modelFailure = (stage: 'interpret' | 'answer', attempts?: number) => fail(modelReason(), attempts === undefined ? { stage } : { stage, attempts })
+    /** A load or lookup, capped at the time remaining. */
+    const bounded = <T>(read: Promise<T>) => inTime(read, remaining())
+
     try {
-      return await confirmResearch(deps, user, request.data, fail, gate, (name, value) => {
-        commandName = name
-        label = value
-      })
+      let command: Command
+      let selections: Record<string, string> = {}
+      // Earlier remember and recall turns carry no note text forward, whatever the page sent.
+      const history: readonly HistoryTurn[] = (request.data.history ?? []).map(withoutMemoryText)
+      if (request.data.kind === 'instruction') {
+        const interpreted = await interpretInstruction(callModel, request.data.instruction, history)
+        if (!interpreted.ok) return modelFailure('interpret')
+        if (interpreted.interpretation.command === 'unsupported') {
+          // A malformed reply is still answered as unsupported, but logged so it can be told apart.
+          if (interpreted.malformed) deps.log({ reason: 'interpret_invalid', command: 'unsupported', stage: 'interpret' })
+          // Written in code from the reason code alone; the code is never an instruction and changes nothing else. As before,
+          // a declined instruction loads nothing, makes no answer and writes no audit row (no command reached the gate).
+          return { ok: true, kind: 'reply', command: 'unsupported', understoodAs: null, message: declineMessage(interpreted.interpretation.reason), links: [] }
+        }
+        command = interpreted.interpretation
+      } else {
+        // A pick sent back from the page: the command is validated again, never trusted.
+        const parsed = commandSchema.safeParse(request.data.command)
+        if (!parsed.success) return fail('invalid_request')
+        command = parsed.data
+        selections = request.data.selections
+      }
+      commandName = command.command
+      label = understoodAs(command)
+      // One command per request (ASSISTANT_MAX_OPERATIONS); the orchestration work that follows raises it deliberately.
+      if (!budget.beginOperation().ok) return fail('operation_cap')
+
+      // The policy gate, before any lookup, load, proposal or model answer.
+      const denied = await gate(command.command, TOOL_REGISTRY[command.command].effect === null ? 'read' : 'propose')
+      if (denied !== null) return denied
+
+      if (command.command === 'current_time') {
+        // From the server clock, in code. No data is loaded and no answer is written by the model.
+        return { ok: true, kind: 'reply', command: 'current_time', understoodAs: label, message: currentTimeLine(deps.now()), links: [] }
+      }
+
+      if (command.command === 'recall_memory') {
+        // The owner's own notes, written out in code. No model sees them here.
+        if (deps.memory === undefined) return memoryReply(deps, 'recall_memory', label, 'memory_unavailable')
+        const memory = deps.memory
+        const listed = await bounded(guardedStore(() => memory.list(user.id)))
+        if (listed === OUT_OF_TIME) return fail('out_of_time')
+        if (!listed.ok) return listed.missing ? memoryReply(deps, 'recall_memory', label, 'memory_unavailable') : fail('memory_error')
+        const use = await bounded(memory.forAnswers(user.id).catch(() => ({ state: 'error' as const })))
+        const useInAnswers = use === OUT_OF_TIME || use.state === 'error' || use.state === 'missing' ? null : use.state !== 'off'
+        return { ok: true, kind: 'reply', command: 'recall_memory', understoodAs: label, message: recallReply(listed.value, useInAnswers), links: [] }
+      }
+
+      if (command.command === 'remember') {
+        // Nothing is saved here: the owner sees the exact note and confirms or cancels.
+        const checked = checkMemoryText(command.params.text)
+        if (!checked.ok) {
+          deps.log({ reason: 'memory_text_refused', command: 'remember' })
+          return { ok: true, kind: 'reply', command: 'remember', understoodAs: label, message: checked.message, links: [] }
+        }
+        if (deps.memory === undefined) return memoryReply(deps, 'remember', label, 'memory_unavailable')
+        if (deps.signer === null) return fail('not_configured')
+        const memory = deps.memory
+        const listed = await bounded(guardedStore(() => memory.list(user.id)))
+        if (listed === OUT_OF_TIME) return fail('out_of_time')
+        if (!listed.ok) return listed.missing ? memoryReply(deps, 'remember', label, 'memory_unavailable') : fail('memory_error')
+        if (listed.value.length >= MEMORY_MAX_ITEMS) return memoryReply(deps, 'remember', label, 'memory_full')
+        const issuedAt = deps.now().toISOString()
+        const nonce = (deps.newId ?? (() => globalThis.crypto.randomUUID()))()
+        return {
+          ok: true,
+          kind: 'confirm',
+          command: 'remember',
+          understoodAs: label,
+          message: rememberConfirmMessage(checked.text),
+          confirmation: {
+            command: { command: 'remember', params: { text: checked.text } },
+            nonce,
+            issuedAt,
+            token: deps.signer.sign(memoryConfirmationPayload(user.id, checked.text, nonce, issuedAt)),
+          },
+        }
+      }
+
+      if (command.command === 'research_status') {
+        // The Research requests panel's own rows, written out in code. No model answer.
+        const result = await bounded(listResearchRequests(deps.research))
+        if (result === OUT_OF_TIME) return fail('out_of_time')
+        if (!result.ok) return fail('load_error')
+        const reply = researchStatusReply(result.requests)
+        return { ok: true, kind: 'reply', command: 'research_status', understoodAs: label, message: reply.message, links: reply.links.slice(0, LINKS_MAX) }
+      }
+
+      if (command.command === 'list_clients') {
+        // The active clients by name, written out in code. No model answer.
+        const clients = await bounded(readActiveClients(deps.sources))
+        if (clients === OUT_OF_TIME) return fail('out_of_time')
+        if (clients === null) return fail('clients_unavailable')
+        const reply = listClientsReply(clients)
+        return { ok: true, kind: 'reply', command: 'list_clients', understoodAs: label, message: reply.message, links: reply.links }
+      }
+
+      if (command.command === 'prospect_counts') {
+        // One column of every matching prospect, counted and written out in code. No model answer.
+        const review = command.params.review ?? 'all'
+        const values = await bounded(readProspectGroups(deps.sources, command.params.by, review))
+        if (values === OUT_OF_TIME) return fail('out_of_time')
+        if (values === null) return fail('load_error')
+        if (values === TOO_MANY) {
+          deps.log({ reason: 'prospects_too_many', command: 'prospect_counts' })
+          return { ok: true, kind: 'reply', command: 'prospect_counts', understoodAs: label, message: PROSPECT_COUNTS_TOO_MANY, links: [PROSPECT_RESEARCH_LINK] }
+        }
+        return { ok: true, kind: 'reply', command: 'prospect_counts', understoodAs: label, message: prospectCountsMessage(command.params.by, review, values), links: [PROSPECT_RESEARCH_LINK] }
+      }
+
+      if (command.command === 'client_summary') {
+        // The client is resolved in code against the active clients, never by the model.
+        const ref = command.params.client
+        const clients = await bounded(readActiveClients(deps.sources))
+        if (clients === OUT_OF_TIME) return fail('out_of_time')
+        if (clients === null) return fail('clients_unavailable')
+        let client: IntelClient
+        const picked = selections[ref]
+        if (picked !== undefined) {
+          // A pick sent back from the page must be one of the active clients.
+          const found = clients.find((candidate) => candidate.id === picked)
+          if (found === undefined) return fail('client_not_found')
+          client = found
+        } else {
+          const resolution = resolveClient(clients, ref)
+          if (resolution.kind === 'none') return { ok: true, kind: 'reply', command: 'client_summary', understoodAs: label, message: noClientMessage(ref), links: [CLIENTS_LINK] }
+          if (resolution.kind === 'many') {
+            return {
+              ok: true,
+              kind: 'choose',
+              command: 'client_summary',
+              understoodAs: label,
+              message: chooseClientMessage(ref),
+              ref,
+              candidates: resolution.candidates.map(clientChoice),
+              pending: { instruction: request.data.instruction, command, selections },
+            }
+          }
+          client = resolution.client
+        }
+        // Each source is capped at its own limit or the time remaining, whichever is less.
+        const sourceMs = Math.min(CLIENT_SOURCE_TIMEOUT_MS, remaining())
+        const loadedClient = await loadClientSummary(deps.sources, client, deps.now(), sourceMs, (source, seconds) =>
+          deps.log({ reason: 'client_source_timeout', command: 'client_summary', source, seconds }),
+        )
+        if (!loadedClient.ok) return fail(loadedClient.reason === 'too_large' ? 'context_too_large' : 'load_error')
+        const memory = await answerMemory(deps, user.id, bounded)
+        const answer = await writeAnswer(callModel, 'client_summary', request.data.instruction, loadedClient.data, undefined, history, deps.now(), memory.block)
+        if (!answer.ok) return answer.reason === 'model_error' ? modelFailure('answer', answer.attempts) : fail(answer.reason, { stage: 'answer', attempts: answer.attempts })
+        return { ok: true, kind: 'answer', command: 'client_summary', understoodAs: label, answer: answer.answer, links: loadedClient.links, ...memory.note }
+      }
+
+      if (command.command === 'find_prospects') {
+        // Nothing is queued here: the owner sees exactly what would be, and confirms or cancels.
+        const findCommand: FindCommand = command
+        const research = findRequest(findCommand)
+        if (research === null) return fail('invalid_request')
+        const limits = await checkResearchLimits(deps.research, user.email, research, deps.now())
+        if (!limits.ok) return limitRefusal(deps, limits, label)
+        if (deps.signer === null) return fail('not_configured')
+        const issuedAt = deps.now().toISOString()
+        const confirmed: FindCommand = canonicalFind(research)
+        return {
+          ok: true,
+          kind: 'confirm',
+          command: 'find_prospects',
+          understoodAs: label,
+          message: confirmMessage(research),
+          confirmation: { command: confirmed, issuedAt, token: deps.signer.sign(confirmationPayload(user.id, research, issuedAt)) },
+        }
+      }
+
+      // Prospect references, in code. A pick from the page stands for its reference.
+      const ids: string[] = []
+      for (const ref of prospectRefs(command)) {
+        const picked = selections[ref]
+        if (picked !== undefined) {
+          ids.push(picked)
+          continue
+        }
+        const resolution = await bounded(resolveProspect(deps.sources.searchProspects, ref))
+        if (resolution === OUT_OF_TIME) return fail('out_of_time')
+        if (resolution.kind === 'failed') return fail('resolve_error')
+        if (resolution.kind === 'none') return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: noMatchMessage(ref), links: [PROSPECT_RESEARCH_LINK] }
+        if (resolution.kind === 'many') {
+          return {
+            ok: true,
+            kind: 'choose',
+            command: command.command,
+            understoodAs: label,
+            message: chooseMessage(ref),
+            ref,
+            candidates: resolution.candidates,
+            pending: { instruction: request.data.instruction, command, selections },
+          }
+        }
+        ids.push(resolution.prospect.id)
+      }
+
+      if (command.command === 'research_prospect') {
+        // The target domain comes from the stored record, never from typed text or model output.
+        const target = await bounded(loadTarget(deps.sources, ids[0]!))
+        if (target === OUT_OF_TIME) return fail('out_of_time')
+        if (!target.ok) return fail(target.reason)
+        const limits = await checkResearchLimits(deps.research, user.email, target.target, deps.now())
+        if (!limits.ok) return limitRefusal(deps, limits, label, 'research_prospect')
+        if (deps.signer === null) return fail('not_configured')
+        const issuedAt = deps.now().toISOString()
+        return {
+          ok: true,
+          kind: 'confirm',
+          command: 'research_prospect',
+          understoodAs: label,
+          message: targetConfirmMessage(target.target),
+          confirmation: {
+            command,
+            prospectId: target.target.prospectId,
+            issuedAt,
+            token: deps.signer.sign(confirmationPayload(user.id, target.target, issuedAt)),
+          },
+        }
+      }
+
+      // top_prospects: the owner's industry and market words are matched in code against the values saved prospects
+      // have, before any load. Only a stored value goes on; none or several are answered in code with no model call.
+      let prospectFilter: ProspectFilter | null = null
+      if (command.command === 'top_prospects') {
+        const { industry: industryWords, market: marketWords } = command.params
+        let resolved: { industry: StoredGroup | null; market: StoredGroup | null } = { industry: null, market: null }
+        if (industryWords !== undefined || marketWords !== undefined) {
+          const options = await bounded(readFilterOptions(deps.sources))
+          if (options === OUT_OF_TIME) return fail('out_of_time')
+          if (options === null) return fail('load_error')
+          const stored: Record<StoredKind, string[]> = { industry: options.industries, market: options.markets }
+          for (const [kind, words] of [['industry', industryWords], ['market', marketWords]] as const) {
+            if (words === undefined) continue
+            const match = matchStoredValue(words, stored[kind])
+            if (match.kind === 'none') return { ok: true, kind: 'reply', command: 'top_prospects', understoodAs: label, message: noSuchValueMessage(kind, words, stored[kind]), links: [PROSPECT_RESEARCH_LINK] }
+            if (match.kind === 'many') return { ok: true, kind: 'reply', command: 'top_prospects', understoodAs: label, message: severalValuesMessage(kind, words, match.groups), links: [PROSPECT_RESEARCH_LINK] }
+            // Every stored spelling of the same words, and one label for them.
+            resolved = { ...resolved, [kind]: match.group }
+          }
+        }
+        prospectFilter = prospectFilterFrom(command.params, resolved)
+        label = prospectListLabel(prospectFilter, command.params.count ?? TOP_PROSPECTS_DEFAULT)
+      }
+
+      let load: Promise<Loaded>
+      switch (command.command) {
+        case 'summarize_briefing':
+          load = loadBriefing(deps.sources, deps.now())
+          break
+        case 'explain_score':
+          load = loadExplain(deps.sources, ids[0]!)
+          break
+        case 'compare_prospects': {
+          const unique = [...new Set(ids)]
+          if (unique.length < 2) return fail('same_prospect')
+          load = loadCompare(deps.sources, unique)
+          break
+        }
+        case 'review_inquiries':
+          load = loadInquiries(deps.sources, deps.now())
+          break
+        case 'summarize_findings':
+          load = loadFindings(deps.sources, command.params.limit ?? FINDINGS_LIMIT_DEFAULT, findingsFilterOf(command.params))
+          break
+        case 'outreach_status':
+          load = loadOutreach(deps.sources, deps.now())
+          break
+        case 'top_prospects':
+          load = loadTopProspects(deps.sources, prospectFilter ?? prospectFilterFrom(command.params, { industry: null, market: null }), command.params.count ?? TOP_PROSPECTS_DEFAULT)
+          break
+      }
+      const loaded = await bounded(load)
+      if (loaded === OUT_OF_TIME) return fail('out_of_time')
+      if (!loaded.ok) {
+        if (loaded.reason === 'empty' && command.command === 'top_prospects') {
+          // Zero matches, said in code with the filters named. Only a review status alone keeps the earlier line.
+          const filter = prospectFilter ?? prospectFilterFrom(command.params, { industry: null, market: null })
+          const message = narrowsBeyondReview(filter) || filter.review === 'all' ? noMatchingProspectsMessage(filter) : NO_TOP_PROSPECTS
+          return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message, links: [PROSPECT_RESEARCH_LINK] }
+        }
+        if (loaded.reason === 'empty' && command.command === 'summarize_findings') {
+          return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: noMatchingFindingsMessage(findingsFilterOf(command.params)), links: [FINDINGS_LINK] }
+        }
+        if (loaded.reason === 'too_many') return fail('prospects_too_many')
+        if (loaded.reason === 'empty') {
+          return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: NO_BRIEFING, links: [{ label: 'Briefing', href: '/intel/briefing' }] }
+        }
+        return fail(loaded.reason === 'not_found' ? 'prospect_not_found' : loaded.reason === 'too_large' ? 'context_too_large' : 'load_error')
+      }
+
+      const memory = await answerMemory(deps, user.id, bounded)
+      const answer = await writeAnswer(callModel, command.command, request.data.instruction, loaded.data, loaded.claims, history, deps.now(), memory.block, loaded.listNumbers)
+      if (!answer.ok && answer.reason !== 'model_error' && answer.reason !== 'answer_comparison_word' && answer.reason !== 'answer_unlisted_number' && command.command === 'summarize_briefing' && loaded.fallback !== undefined) {
+        // The briefing summary is the most asked question: a refused summary shows the recorded figures, written in code
+        // from the live check, instead of nothing. Logged with the original reason, so the refusal stays visible.
+        deps.log({ reason: answer.reason, command: command.command, stage: 'answer', attempts: answer.attempts })
+        return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: briefingFiguresMessage(answer.reason, loaded.fallback), links: loaded.links }
+      }
+      if (loaded.list !== undefined) {
+        // top_prospects: the opening line and the rows are written in code; the model wrote only the Suggestion (or chose
+        // none). A refused Suggestion, a failed call or running out of time still returns the list, with one line written in
+        // code instead, and the original reason is logged so the refusal stays visible. The owner, the saved turn and the
+        // follow-up history all carry this same joined text. Links are unchanged.
+        let tail: string
+        if (answer.ok) tail = answer.answer
+        else {
+          const reason: FailureReason = answer.reason === 'model_error' ? modelReason() : answer.reason
+          deps.log({ reason, command: command.command, stage: 'answer', attempts: answer.attempts })
+          tail = NO_SUGGESTION
+        }
+        // The opening line, the rows, the comparisons line (two or more listed), then the Suggestion or the fallback line.
+        const shownList = [loaded.header, loaded.list, loaded.comparisons, tail].filter((part): part is string => part !== undefined && part.length > 0).join('\n\n')
+        return { ok: true, kind: 'answer', command: command.command, understoodAs: label, answer: shownList, links: loaded.links, ...memory.note }
+      }
+      if (!answer.ok) return answer.reason === 'model_error' ? modelFailure('answer', answer.attempts) : fail(answer.reason, { stage: 'answer', attempts: answer.attempts })
+      // A filtered findings summary: the opening line written in code goes above the model's text; the saved turn and the
+      // follow-up history carry this same joined text (both read reply.answer). Links are unchanged.
+      const shown = loaded.header === undefined ? answer.answer : `${loaded.header}\n\n${answer.answer}`
+      return { ok: true, kind: 'answer', command: command.command, understoodAs: label, answer: shown, links: loaded.links, ...memory.note }
     } catch {
       return fail('unexpected_error')
     }
   }
 
-  const assistantModel = deps.callModel
-  if (assistantModel === null) return fail('not_configured')
-  // Every model call is capped at the time remaining, and none starts with too little left.
-  let outOfTime = false
-  const callModel: CallModel = async (input) => {
-    const left = remaining()
-    if (left < MIN_MODEL_CALL_MS) {
-      outOfTime = true
-      return { ok: false, reason: 'out_of_time' }
-    }
-    return assistantModel(input, { timeoutMs: Math.min(MODEL_CALL_MAX_MS, left) })
-  }
-  /** A failed model step: out of time when the deadline stopped it or left too little for the next, otherwise a model error. */
-  const modelFailure = (stage: 'interpret' | 'answer', attempts?: number) =>
-    fail(outOfTime || remaining() < MIN_MODEL_CALL_MS ? 'out_of_time' : 'model_error', attempts === undefined ? { stage } : { stage, attempts })
-  /** A load or lookup, capped at the time remaining. */
-  const bounded = <T>(read: Promise<T>) => inTime(read, remaining())
-
   try {
-    let command: Command
-    let selections: Record<string, string> = {}
-    // Earlier remember and recall turns carry no note text forward, whatever the page sent.
-    const history: readonly HistoryTurn[] = (request.data.history ?? []).map(withoutMemoryText)
-    if (request.data.kind === 'instruction') {
-      const interpreted = await interpretInstruction(callModel, request.data.instruction, history)
-      if (!interpreted.ok) return modelFailure('interpret')
-      if (interpreted.interpretation.command === 'unsupported') {
-        // A malformed reply is still answered as unsupported, but logged so it can be told apart.
-        if (interpreted.malformed) deps.log({ reason: 'interpret_invalid', command: 'unsupported', stage: 'interpret' })
-        // Written in code from the reason code alone; the code is never an instruction and changes nothing else. As before,
-        // a declined instruction loads nothing, makes no answer and writes no audit row (no command reached the gate).
-        return { ok: true, kind: 'reply', command: 'unsupported', understoodAs: null, message: declineMessage(interpreted.interpretation.reason), links: [] }
-      }
-      command = interpreted.interpretation
-    } else {
-      // A pick sent back from the page: the command is validated again, never trusted.
-      const parsed = commandSchema.safeParse(request.data.command)
-      if (!parsed.success) return fail('invalid_request')
-      command = parsed.data
-      selections = request.data.selections
-    }
-    commandName = command.command
-    label = understoodAs(command)
-
-    // The policy gate, before any lookup, load, proposal or model answer.
-    const denied = await gate(command.command, TOOL_REGISTRY[command.command].effect === null ? 'read' : 'propose')
-    if (denied !== null) return denied
-
-    if (command.command === 'current_time') {
-      // From the server clock, in code. No data is loaded and no answer is written by the model.
-      return { ok: true, kind: 'reply', command: 'current_time', understoodAs: label, message: currentTimeLine(deps.now()), links: [] }
-    }
-
-    if (command.command === 'recall_memory') {
-      // The owner's own notes, written out in code. No model sees them here.
-      if (deps.memory === undefined) return memoryReply(deps, 'recall_memory', label, 'memory_unavailable')
-      const memory = deps.memory
-      const listed = await bounded(guardedStore(() => memory.list(user.id)))
-      if (listed === OUT_OF_TIME) return fail('out_of_time')
-      if (!listed.ok) return listed.missing ? memoryReply(deps, 'recall_memory', label, 'memory_unavailable') : fail('memory_error')
-      const use = await bounded(memory.forAnswers(user.id).catch(() => ({ state: 'error' as const })))
-      const useInAnswers = use === OUT_OF_TIME || use.state === 'error' || use.state === 'missing' ? null : use.state !== 'off'
-      return { ok: true, kind: 'reply', command: 'recall_memory', understoodAs: label, message: recallReply(listed.value, useInAnswers), links: [] }
-    }
-
-    if (command.command === 'remember') {
-      // Nothing is saved here: the owner sees the exact note and confirms or cancels.
-      const checked = checkMemoryText(command.params.text)
-      if (!checked.ok) {
-        deps.log({ reason: 'memory_text_refused', command: 'remember' })
-        return { ok: true, kind: 'reply', command: 'remember', understoodAs: label, message: checked.message, links: [] }
-      }
-      if (deps.memory === undefined) return memoryReply(deps, 'remember', label, 'memory_unavailable')
-      if (deps.signer === null) return fail('not_configured')
-      const memory = deps.memory
-      const listed = await bounded(guardedStore(() => memory.list(user.id)))
-      if (listed === OUT_OF_TIME) return fail('out_of_time')
-      if (!listed.ok) return listed.missing ? memoryReply(deps, 'remember', label, 'memory_unavailable') : fail('memory_error')
-      if (listed.value.length >= MEMORY_MAX_ITEMS) return memoryReply(deps, 'remember', label, 'memory_full')
-      const issuedAt = deps.now().toISOString()
-      const nonce = (deps.newId ?? (() => globalThis.crypto.randomUUID()))()
-      return {
-        ok: true,
-        kind: 'confirm',
-        command: 'remember',
-        understoodAs: label,
-        message: rememberConfirmMessage(checked.text),
-        confirmation: {
-          command: { command: 'remember', params: { text: checked.text } },
-          nonce,
-          issuedAt,
-          token: deps.signer.sign(memoryConfirmationPayload(user.id, checked.text, nonce, issuedAt)),
-        },
-      }
-    }
-
-    if (command.command === 'research_status') {
-      // The Research requests panel's own rows, written out in code. No model answer.
-      const result = await bounded(listResearchRequests(deps.research))
-      if (result === OUT_OF_TIME) return fail('out_of_time')
-      if (!result.ok) return fail('load_error')
-      const reply = researchStatusReply(result.requests)
-      return { ok: true, kind: 'reply', command: 'research_status', understoodAs: label, message: reply.message, links: reply.links.slice(0, LINKS_MAX) }
-    }
-
-    if (command.command === 'list_clients') {
-      // The active clients by name, written out in code. No model answer.
-      const clients = await bounded(readActiveClients(deps.sources))
-      if (clients === OUT_OF_TIME) return fail('out_of_time')
-      if (clients === null) return fail('clients_unavailable')
-      const reply = listClientsReply(clients)
-      return { ok: true, kind: 'reply', command: 'list_clients', understoodAs: label, message: reply.message, links: reply.links }
-    }
-
-    if (command.command === 'prospect_counts') {
-      // One column of every matching prospect, counted and written out in code. No model answer.
-      const review = command.params.review ?? 'all'
-      const values = await bounded(readProspectGroups(deps.sources, command.params.by, review))
-      if (values === OUT_OF_TIME) return fail('out_of_time')
-      if (values === null) return fail('load_error')
-      if (values === TOO_MANY) {
-        deps.log({ reason: 'prospects_too_many', command: 'prospect_counts' })
-        return { ok: true, kind: 'reply', command: 'prospect_counts', understoodAs: label, message: PROSPECT_COUNTS_TOO_MANY, links: [PROSPECT_RESEARCH_LINK] }
-      }
-      return { ok: true, kind: 'reply', command: 'prospect_counts', understoodAs: label, message: prospectCountsMessage(command.params.by, review, values), links: [PROSPECT_RESEARCH_LINK] }
-    }
-
-    if (command.command === 'client_summary') {
-      // The client is resolved in code against the active clients, never by the model.
-      const ref = command.params.client
-      const clients = await bounded(readActiveClients(deps.sources))
-      if (clients === OUT_OF_TIME) return fail('out_of_time')
-      if (clients === null) return fail('clients_unavailable')
-      let client: IntelClient
-      const picked = selections[ref]
-      if (picked !== undefined) {
-        // A pick sent back from the page must be one of the active clients.
-        const found = clients.find((candidate) => candidate.id === picked)
-        if (found === undefined) return fail('client_not_found')
-        client = found
-      } else {
-        const resolution = resolveClient(clients, ref)
-        if (resolution.kind === 'none') return { ok: true, kind: 'reply', command: 'client_summary', understoodAs: label, message: noClientMessage(ref), links: [CLIENTS_LINK] }
-        if (resolution.kind === 'many') {
-          return {
-            ok: true,
-            kind: 'choose',
-            command: 'client_summary',
-            understoodAs: label,
-            message: chooseClientMessage(ref),
-            ref,
-            candidates: resolution.candidates.map(clientChoice),
-            pending: { instruction: request.data.instruction, command, selections },
-          }
-        }
-        client = resolution.client
-      }
-      // Each source is capped at its own limit or the time remaining, whichever is less.
-      const sourceMs = Math.min(CLIENT_SOURCE_TIMEOUT_MS, remaining())
-      const loadedClient = await loadClientSummary(deps.sources, client, deps.now(), sourceMs, (source, seconds) =>
-        deps.log({ reason: 'client_source_timeout', command: 'client_summary', source, seconds }),
-      )
-      if (!loadedClient.ok) return fail(loadedClient.reason === 'too_large' ? 'context_too_large' : 'load_error')
-      const memory = await answerMemory(deps, user.id, bounded)
-      const answer = await writeAnswer(callModel, 'client_summary', request.data.instruction, loadedClient.data, undefined, history, deps.now(), memory.block)
-      if (!answer.ok) return answer.reason === 'model_error' ? modelFailure('answer', answer.attempts) : fail(answer.reason, { stage: 'answer', attempts: answer.attempts })
-      return { ok: true, kind: 'answer', command: 'client_summary', understoodAs: label, answer: answer.answer, links: loadedClient.links, ...memory.note }
-    }
-
-    if (command.command === 'find_prospects') {
-      // Nothing is queued here: the owner sees exactly what would be, and confirms or cancels.
-      const findCommand: FindCommand = command
-      const research = findRequest(findCommand)
-      if (research === null) return fail('invalid_request')
-      const limits = await checkResearchLimits(deps.research, user.email, research, deps.now())
-      if (!limits.ok) return limitRefusal(deps, limits, label)
-      if (deps.signer === null) return fail('not_configured')
-      const issuedAt = deps.now().toISOString()
-      const confirmed: FindCommand = canonicalFind(research)
-      return {
-        ok: true,
-        kind: 'confirm',
-        command: 'find_prospects',
-        understoodAs: label,
-        message: confirmMessage(research),
-        confirmation: { command: confirmed, issuedAt, token: deps.signer.sign(confirmationPayload(user.id, research, issuedAt)) },
-      }
-    }
-
-    // Prospect references, in code. A pick from the page stands for its reference.
-    const ids: string[] = []
-    for (const ref of prospectRefs(command)) {
-      const picked = selections[ref]
-      if (picked !== undefined) {
-        ids.push(picked)
-        continue
-      }
-      const resolution = await bounded(resolveProspect(deps.sources.searchProspects, ref))
-      if (resolution === OUT_OF_TIME) return fail('out_of_time')
-      if (resolution.kind === 'failed') return fail('resolve_error')
-      if (resolution.kind === 'none') return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: noMatchMessage(ref), links: [PROSPECT_RESEARCH_LINK] }
-      if (resolution.kind === 'many') {
-        return {
-          ok: true,
-          kind: 'choose',
-          command: command.command,
-          understoodAs: label,
-          message: chooseMessage(ref),
-          ref,
-          candidates: resolution.candidates,
-          pending: { instruction: request.data.instruction, command, selections },
-        }
-      }
-      ids.push(resolution.prospect.id)
-    }
-
-    if (command.command === 'research_prospect') {
-      // The target domain comes from the stored record, never from typed text or model output.
-      const target = await bounded(loadTarget(deps.sources, ids[0]!))
-      if (target === OUT_OF_TIME) return fail('out_of_time')
-      if (!target.ok) return fail(target.reason)
-      const limits = await checkResearchLimits(deps.research, user.email, target.target, deps.now())
-      if (!limits.ok) return limitRefusal(deps, limits, label, 'research_prospect')
-      if (deps.signer === null) return fail('not_configured')
-      const issuedAt = deps.now().toISOString()
-      return {
-        ok: true,
-        kind: 'confirm',
-        command: 'research_prospect',
-        understoodAs: label,
-        message: targetConfirmMessage(target.target),
-        confirmation: {
-          command,
-          prospectId: target.target.prospectId,
-          issuedAt,
-          token: deps.signer.sign(confirmationPayload(user.id, target.target, issuedAt)),
-        },
-      }
-    }
-
-    // top_prospects: the owner's industry and market words are matched in code against the values saved prospects
-    // have, before any load. Only a stored value goes on; none or several are answered in code with no model call.
-    let prospectFilter: ProspectFilter | null = null
-    if (command.command === 'top_prospects') {
-      const { industry: industryWords, market: marketWords } = command.params
-      let resolved: { industry: StoredGroup | null; market: StoredGroup | null } = { industry: null, market: null }
-      if (industryWords !== undefined || marketWords !== undefined) {
-        const options = await bounded(readFilterOptions(deps.sources))
-        if (options === OUT_OF_TIME) return fail('out_of_time')
-        if (options === null) return fail('load_error')
-        const stored: Record<StoredKind, string[]> = { industry: options.industries, market: options.markets }
-        for (const [kind, words] of [['industry', industryWords], ['market', marketWords]] as const) {
-          if (words === undefined) continue
-          const match = matchStoredValue(words, stored[kind])
-          if (match.kind === 'none') return { ok: true, kind: 'reply', command: 'top_prospects', understoodAs: label, message: noSuchValueMessage(kind, words, stored[kind]), links: [PROSPECT_RESEARCH_LINK] }
-          if (match.kind === 'many') return { ok: true, kind: 'reply', command: 'top_prospects', understoodAs: label, message: severalValuesMessage(kind, words, match.groups), links: [PROSPECT_RESEARCH_LINK] }
-          // Every stored spelling of the same words, and one label for them.
-          resolved = { ...resolved, [kind]: match.group }
-        }
-      }
-      prospectFilter = prospectFilterFrom(command.params, resolved)
-      label = prospectListLabel(prospectFilter, command.params.count ?? TOP_PROSPECTS_DEFAULT)
-    }
-
-    let load: Promise<Loaded>
-    switch (command.command) {
-      case 'summarize_briefing':
-        load = loadBriefing(deps.sources, deps.now())
-        break
-      case 'explain_score':
-        load = loadExplain(deps.sources, ids[0]!)
-        break
-      case 'compare_prospects': {
-        const unique = [...new Set(ids)]
-        if (unique.length < 2) return fail('same_prospect')
-        load = loadCompare(deps.sources, unique)
-        break
-      }
-      case 'review_inquiries':
-        load = loadInquiries(deps.sources, deps.now())
-        break
-      case 'summarize_findings':
-        load = loadFindings(deps.sources, command.params.limit ?? FINDINGS_LIMIT_DEFAULT, findingsFilterOf(command.params))
-        break
-      case 'outreach_status':
-        load = loadOutreach(deps.sources, deps.now())
-        break
-      case 'top_prospects':
-        load = loadTopProspects(deps.sources, prospectFilter ?? prospectFilterFrom(command.params, { industry: null, market: null }), command.params.count ?? TOP_PROSPECTS_DEFAULT)
-        break
-    }
-    const loaded = await bounded(load)
-    if (loaded === OUT_OF_TIME) return fail('out_of_time')
-    if (!loaded.ok) {
-      if (loaded.reason === 'empty' && command.command === 'top_prospects') {
-        // Zero matches, said in code with the filters named. Only a review status alone keeps the earlier line.
-        const filter = prospectFilter ?? prospectFilterFrom(command.params, { industry: null, market: null })
-        const message = narrowsBeyondReview(filter) || filter.review === 'all' ? noMatchingProspectsMessage(filter) : NO_TOP_PROSPECTS
-        return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message, links: [PROSPECT_RESEARCH_LINK] }
-      }
-      if (loaded.reason === 'empty' && command.command === 'summarize_findings') {
-        return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: noMatchingFindingsMessage(findingsFilterOf(command.params)), links: [FINDINGS_LINK] }
-      }
-      if (loaded.reason === 'too_many') return fail('prospects_too_many')
-      if (loaded.reason === 'empty') {
-        return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: NO_BRIEFING, links: [{ label: 'Briefing', href: '/intel/briefing' }] }
-      }
-      return fail(loaded.reason === 'not_found' ? 'prospect_not_found' : loaded.reason === 'too_large' ? 'context_too_large' : 'load_error')
-    }
-
-    const memory = await answerMemory(deps, user.id, bounded)
-    const answer = await writeAnswer(callModel, command.command, request.data.instruction, loaded.data, loaded.claims, history, deps.now(), memory.block, loaded.listNumbers)
-    if (!answer.ok && answer.reason !== 'model_error' && answer.reason !== 'answer_comparison_word' && answer.reason !== 'answer_unlisted_number' && command.command === 'summarize_briefing' && loaded.fallback !== undefined) {
-      // The briefing summary is the most asked question: a refused summary shows the recorded figures, written in code
-      // from the live check, instead of nothing. Logged with the original reason, so the refusal stays visible.
-      deps.log({ reason: answer.reason, command: command.command, stage: 'answer', attempts: answer.attempts })
-      return { ok: true, kind: 'reply', command: command.command, understoodAs: label, message: briefingFiguresMessage(answer.reason, loaded.fallback), links: loaded.links }
-    }
-    if (loaded.list !== undefined) {
-      // top_prospects: the opening line and the rows are written in code; the model wrote only the Suggestion (or chose
-      // none). A refused Suggestion, a failed call or running out of time still returns the list, with one line written in
-      // code instead, and the original reason is logged so the refusal stays visible. The owner, the saved turn and the
-      // follow-up history all carry this same joined text. Links are unchanged.
-      let tail: string
-      if (answer.ok) tail = answer.answer
-      else {
-        const reason: FailureReason = answer.reason === 'model_error' ? (outOfTime || remaining() < MIN_MODEL_CALL_MS ? 'out_of_time' : 'model_error') : answer.reason
-        deps.log({ reason, command: command.command, stage: 'answer', attempts: answer.attempts })
-        tail = NO_SUGGESTION
-      }
-      // The opening line, the rows, the comparisons line (two or more listed), then the Suggestion or the fallback line.
-      const shownList = [loaded.header, loaded.list, loaded.comparisons, tail].filter((part): part is string => part !== undefined && part.length > 0).join('\n\n')
-      return { ok: true, kind: 'answer', command: command.command, understoodAs: label, answer: shownList, links: loaded.links, ...memory.note }
-    }
-    if (!answer.ok) return answer.reason === 'model_error' ? modelFailure('answer', answer.attempts) : fail(answer.reason, { stage: 'answer', attempts: answer.attempts })
-    // A filtered findings summary: the opening line written in code goes above the model's text; the saved turn and the
-    // follow-up history carry this same joined text (both read reply.answer). Links are unchanged.
-    const shown = loaded.header === undefined ? answer.answer : `${loaded.header}\n\n${answer.answer}`
-    return { ok: true, kind: 'answer', command: command.command, understoodAs: label, answer: shown, links: loaded.links, ...memory.note }
-  } catch {
-    return fail('unexpected_error')
+    return await answerReserved()
+  } finally {
+    await settleUsage(deps, reservation.id, commandName, budget)
   }
+}
+
+/** Reserve this request's worst case, or the reason it is refused. Nothing has run yet either way. */
+async function reserveUsage(deps: AssistantDeps, owner: string, calls: number, caps: BudgetCaps): Promise<{ ok: true; id: string } | { ok: false; reason: FailureReason }> {
+  let result: Awaited<ReturnType<AssistantDeps['usage']['store']['reserve']>>
+  try {
+    result = await deps.usage.store.reserve({
+      owner,
+      calls,
+      worst: requestWorstCase(caps, calls),
+      model: deps.usage.model,
+      timeZone: deps.usage.timeZone,
+      abandonAfterSeconds: ABANDON_AFTER_SECONDS,
+    })
+  } catch {
+    result = { kind: 'error' }
+  }
+  if (result.kind === 'reserved') return { ok: true, id: result.id }
+  if (result.kind === 'missing') return { ok: false, reason: 'usage_not_set_up' }
+  if (result.kind === 'settings_unreadable') return { ok: false, reason: 'budget_settings_unavailable' }
+  if (result.kind === 'error') return { ok: false, reason: 'usage_unavailable' }
+  return { ok: false, reason: result.refusal === 'price_missing' ? 'budget_price_missing' : `budget_${result.refusal}` }
+}
+
+/**
+ * Settle the reservation with what was used: provider-reported tokens, and
+ * each attempt with no usage at its worst case. Once only (the database
+ * ignores a second settle). A settle that fails leaves the reservation to be
+ * abandoned and counted at its reserved estimate; it is logged, and the
+ * owner's reply is unchanged.
+ */
+async function settleUsage(deps: AssistantDeps, id: string, command: CommandName | 'none', budget: RequestBudget): Promise<void> {
+  let result: Awaited<ReturnType<AssistantDeps['usage']['store']['settle']>>
+  try {
+    result = await deps.usage.store.settle({ id, command, usage: budget.usage(), model: deps.usage.model })
+  } catch {
+    result = 'error'
+  }
+  if (result === 'error' || result === 'missing') deps.log({ reason: 'usage_settle_failed', command })
 }
 
 /** remember's refusals, which save rather than queue. */
