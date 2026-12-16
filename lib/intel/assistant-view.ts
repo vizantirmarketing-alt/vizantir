@@ -164,6 +164,67 @@ export function switchChip(environment: boolean, effective: boolean | null): Swi
   return effective === true ? { label: 'On', tone: 'positive' } : { label: 'Off', tone: 'neutral' }
 }
 
+/* ---------- The Usage view: which row is being changed, and where its result shows ---------- */
+
+/** A row on the Usage view that can be changed: one limit, or one model's prices. */
+export type UsageRowKey = { kind: 'limit'; limit: 'request' | 'day' | 'month' } | { kind: 'price'; model: string }
+
+/** At most one row open for editing, and the result of the last change, shown in the row it changed. */
+export type UsageEditState = { editing: UsageRowKey | null; notice: { row: UsageRowKey; text: string; error: boolean } | null }
+
+export type UsageEditEvent =
+  | { type: 'open'; row: UsageRowKey }
+  | { type: 'cancel' }
+  | { type: 'saved'; row: UsageRowKey; message: string }
+  | { type: 'failed'; row: UsageRowKey; error: string }
+
+export const USAGE_EDIT_IDLE: UsageEditState = { editing: null, notice: null }
+
+export function sameUsageRow(a: UsageRowKey | null, b: UsageRowKey | null): boolean {
+  if (a === null || b === null || a.kind !== b.kind) return false
+  return a.kind === 'limit' ? a.limit === (b as typeof a).limit : a.model === (b as typeof a).model
+}
+
+/**
+ * Opening a row closes any other (only one is editable at a time) and clears
+ * the last result. Cancel closes it. A save closes it and puts its message in
+ * that row; a failure keeps the row open when it was the one being edited,
+ * and puts the error in it. A Clear click on a row not being edited reports
+ * in that row too and leaves any open row alone.
+ */
+export function usageEditReducer(state: UsageEditState, event: UsageEditEvent): UsageEditState {
+  switch (event.type) {
+    case 'open':
+      return { editing: event.row, notice: null }
+    case 'cancel':
+      return { editing: null, notice: null }
+    case 'saved':
+      return { editing: sameUsageRow(state.editing, event.row) ? null : state.editing, notice: { row: event.row, text: event.message, error: false } }
+    case 'failed':
+      return { editing: state.editing, notice: { row: event.row, text: event.error, error: true } }
+  }
+}
+
+export function isEditingUsageRow(state: UsageEditState, row: UsageRowKey): boolean {
+  return sameUsageRow(state.editing, row)
+}
+
+/** The result shown in this row, if the last change was to it. Nothing is ever shown elsewhere on the page. */
+export function usageNoticeFor(state: UsageEditState, row: UsageRowKey): { text: string; error: boolean } | null {
+  return state.notice !== null && sameUsageRow(state.notice.row, row) ? { text: state.notice.text, error: state.notice.error } : null
+}
+
+/**
+ * The price fields that changed, in order, as the existing one-field change
+ * expects them: a field emptied is cleared (null), a field changed is sent as
+ * typed. A field left as it opened is not sent.
+ */
+export function changedPriceFields<F extends string>(opened: Record<F, string>, now: Record<F, string>, order: readonly F[]): { field: F; dollars: string | null }[] {
+  return order
+    .filter((field) => now[field].trim() !== opened[field].trim())
+    .map((field) => ({ field, dollars: now[field].trim().length === 0 ? null : now[field].trim() }))
+}
+
 /**
  * The sentences under a switch, without one that only repeats its chip: a bare
  * "On." or "Off." says nothing the chip does not. Every longer sentence stays.

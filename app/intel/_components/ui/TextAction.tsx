@@ -1,12 +1,14 @@
 'use client'
 
-import type { ButtonHTMLAttributes, ReactNode } from 'react'
+import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react'
 
 import { cn } from '@/lib/utils'
 
 type TextActionTone = 'default' | 'destructive'
 
 type TextActionProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
+  /** Passed to the button (React 19 passes ref as a prop), so focus can return to the action. */
+  ref?: Ref<HTMLButtonElement>
   tone?: TextActionTone
   /** While true the action is disabled and shows pendingLabel. */
   pending?: boolean

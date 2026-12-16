@@ -611,8 +611,9 @@ export function AssistantConsole({
       }
       setEntries((current) => [...current, { id: nextId.current++, saved: null, asked, reply, chosen: null, decision: null, notice }])
       if (reply.ok && reply.kind === 'queued') refresh()
-      // A note saved from the conversation: the Memory view is the server's render, so refresh it. The view does not switch.
-      if (reply.ok && reply.kind === 'reply' && reply.command === 'remember') router.refresh()
+      // Every request, answered or refused, has a usage row (and a refusal for money an audit row), and a note saved
+      // from the conversation changes Memory: those views are the server's render, so refresh it. The view does not switch.
+      router.refresh()
     })
   }
 

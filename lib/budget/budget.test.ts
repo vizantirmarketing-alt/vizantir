@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { describe, it } from 'node:test'
 
 import { createMemoryUsageStore, type UsageRow } from './memory-store'
-import { MICROS_PER_DOLLAR, costMicros, formatDollars, parseDollars, sumMicros } from './money'
+import { MICROS_PER_DOLLAR, costMicros, dollarsFieldText, formatDollars, formatMoney, parseDollars, sumMicros } from './money'
 import { periodOf } from './period'
 import {
   NO_LIMITS,
@@ -78,6 +78,39 @@ describe('micro-dollars: whole numbers, rounded up, no drift', () => {
     assert.equal(formatDollars(0), '$0.00')
     assert.throws(() => sumMicros([1.5]))
     assert.throws(() => costMicros(-1, 1))
+  })
+
+  it('the display formatter: "$0.00" for nothing, four decimals below ten cents, cents from ten cents up', () => {
+    // Zero.
+    assert.equal(formatMoney(0), '$0.00')
+    // Below ten cents: four decimals, rounded half up.
+    assert.equal(formatMoney(8_799), '$0.0088')
+    assert.equal(formatMoney(4_500), '$0.0045')
+    assert.equal(formatMoney(150), '$0.0002')
+    assert.equal(formatMoney(149), '$0.0001')
+    assert.equal(formatMoney(99_949), '$0.0999')
+    assert.equal(formatMoney(49), 'under $0.0001', 'more than nothing never reads as nothing')
+    assert.equal(formatMoney(1), 'under $0.0001')
+    // At ten cents and just above: two decimals.
+    assert.equal(formatMoney(100_000), '$0.10')
+    assert.equal(formatMoney(104_999), '$0.10')
+    assert.equal(formatMoney(105_000), '$0.11')
+    assert.equal(formatMoney(524_328), '$0.52')
+    // Above a dollar.
+    assert.equal(formatMoney(1_000_000), '$1.00')
+    assert.equal(formatMoney(5_000_000), '$5.00')
+    assert.equal(formatMoney(15_995_000), '$16.00')
+    // Large values, with thousands separators, up to the largest limit and beyond.
+    assert.equal(formatMoney(1_234_567_890), '$1,234.57')
+    assert.equal(formatMoney(10_000_000_000), '$10,000.00')
+    assert.equal(formatMoney(123_456_789_994_999), '$123,456,789.99')
+    assert.throws(() => formatMoney(-1))
+    assert.throws(() => formatMoney(0.5))
+    // The exact figure stays available for a title attribute, and a field opens with plain dollars that read back exactly.
+    assert.equal(formatDollars(8_799), '$0.008799')
+    assert.equal(dollarsFieldText(1_234_567_890), '1234.56789')
+    assert.equal(dollarsFieldText(2_500_000), '2.50')
+    for (const micros of [0, 1, 8_799, 2_500_000, 1_234_567_890]) assert.equal(parseDollars(dollarsFieldText(micros)), micros)
   })
 })
 

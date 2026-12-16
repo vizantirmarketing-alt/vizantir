@@ -35,8 +35,15 @@ import {
   USAGE_SCOPE,
   USAGE_UNREADABLE_VIEW,
   changeBudget,
+  displayEstimate,
+  localMidnightIso,
+  periodFigures,
   promptTokens,
+  recordedBeforePriceNote,
+  refusedText,
   usageView,
+  type StoredPrice,
+  type UnestimatedRow,
   type UsageAdminStore,
   type UsageSummaryRead,
 } from './usage'
@@ -143,55 +150,148 @@ function totals(over: Partial<UsageSummaryRead['today']> = {}): UsageSummaryRead
   }
 }
 function summary(over: Partial<UsageSummaryRead> = {}): UsageSummaryRead {
-  return { day: '2026-12-08', month: '2026-12-01', today: totals(), thisMonth: totals(), limits: { perRequest: null, perDay: null, perMonth: null }, prices: [], reportedModels: [], ...over }
+  return {
+    day: '2026-12-08',
+    month: '2026-12-01',
+    today: totals(),
+    thisMonth: totals(),
+    limits: { perRequest: null, perDay: null, perMonth: null },
+    prices: [],
+    reportedModels: [],
+    unestimated: [],
+    refused: { today: 0, thisMonth: 0 },
+    ...over,
+  }
 }
 const caps = ASSISTANT_CAPS
+const PRICE: StoredPrice = { model: 'test-model', input: 3_000_000, output: 15_000_000, cacheRead: null, cacheCreation: null, setAt: '2026-12-08T18:00:00Z' }
+const NO_TOKENS = { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 }
+const unestimatedRow = (over: Partial<UnestimatedRow> = {}): UnestimatedRow => ({
+  model: 'test-model',
+  day: '2026-12-08',
+  settled: true,
+  reported: { input: 2_000, output: 200, cacheRead: 0, cacheCreation: 0 },
+  unaccounted: NO_TOKENS,
+  reserved: NO_TOKENS,
+  ...over,
+})
 
 describe('the Usage tab', () => {
-  it('with no price, tokens and calls show and cost reads not estimated; every figure says what it is', () => {
+  it('with no price set at all, tokens and calls show and every cost cell reads "No price set"', () => {
     const view = usageView({ ok: true, summary: summary({ today: totals({ requests: 2, modelCalls: 4, reported: { input: 1200, output: 300, cacheRead: 0, cacheCreation: 0 }, notEstimated: 2 }) }) }, 'test-model', caps)
     assert.ok(view.ok)
-    const lines = Object.fromEntries(view.today.lines.map((line) => [line.label, line.value]))
-    assert.deepEqual(lines, {
-      Requests: '2',
-      'Model calls': '4',
-      'Input tokens (provider-reported)': '1,200',
-      'Output tokens (provider-reported)': '300',
-      'Estimated cost of reported usage': 'Not estimated: no price set',
-    })
-    assert.equal(view.today.heading, 'Today, December 8, 2026')
-    assert.equal(view.month.heading, 'This month, December 2026')
+    assert.deepEqual(view.summary[0], { period: 'Today, December 8, 2026', requests: '2', refused: null, modelCalls: '4', input: '1,200', output: '300', cost: { text: 'No price set', exact: null } })
+    assert.equal(view.summary[1]!.period, 'This month, December 2026')
+    assert.equal(view.summary[1]!.cost.text, 'No price set')
+    assert.equal(view.caption, 'Tokens are provider-reported. Costs are estimates from those tokens and your prices.')
     assert.equal(view.scope, USAGE_SCOPE)
-    assert.equal(view.limits[0]!.used, null, 'no line states a per request worst case')
-    assert.equal(view.largestCall, 'The largest single model call cannot be shown in dollars until test-model has input and output prices set.')
-    assert.deepEqual(view.limits.map((limit) => [limit.label, limit.value]), [['Per request limit', 'No limit set'], ['Daily limit', 'No limit set'], ['Monthly limit', 'No limit set']])
-    assert.deepEqual(view.prices.map((price) => [price.model, price.inUse, price.fields.map((field) => field.value)]), [['test-model', true, ['Not set', 'Not set', 'Not set: priced at the input price', 'Not set: priced at the input price']]])
+    assert.equal(view.inFlight, null, 'no in-flight line when nothing is running')
+    assert.equal(view.limits[0]!.used.text, 'Applies to each request', 'no line states a per request worst case')
+    assert.ok(view.howItWorks.includes('The largest single model call cannot be shown in dollars until test-model has input and output prices.'))
+    assert.deepEqual(view.limits.map((limit) => [limit.label, limit.value.text, limit.fieldText]), [['Per request limit', 'Not set', ''], ['Daily limit', 'Not set', ''], ['Monthly limit', 'Not set', '']])
+    assert.deepEqual(view.prices.map((price) => [price.model, price.inUse, price.text, price.isSet]), [['test-model', true, 'test-model: no price set.', false]])
+    assert.deepEqual(view.prices[0]!.fields.map((field) => [field.label, field.hint, field.fieldText]), [
+      ['Input, per million tokens', null, ''],
+      ['Output, per million tokens', null, ''],
+      ['Cache read, per million tokens', 'Leave empty to use the input price.', ''],
+      ['Cache creation, per million tokens', 'Leave empty to use the input price.', ''],
+    ])
+    for (const text of [...view.notes, ...view.howItWorks, view.caption]) assert.doesNotMatch(text, /not estimated|—|agency/i)
   })
 
-  it('with prices and limits: reported and unaccounted apart, running and abandoned requests at their committed amount, each limit with how much is used', () => {
+  it('with prices and limits: one cost per period, running and abandoned requests at their committed amount, each limit as "used of limit"', () => {
     const today = totals({ requests: 3, modelCalls: 5, attempts: 6, reported: { input: 1000, output: 100, cacheRead: 0, cacheCreation: 0 }, unaccountedAttempts: 1, unaccounted: { input: 9, output: 9, cacheRead: 0, cacheCreation: 0 }, reportedCost: 4_500, unaccountedCost: 1_000, outstanding: 1, outstandingCalls: 2, outstandingCost: 2_000, abandoned: 1, abandonedCost: 3_000 })
     const view = usageView(
-      { ok: true, summary: summary({ today, thisMonth: today, limits: { perRequest: 5_000_000, perDay: 1_000_000, perMonth: null }, prices: [{ model: 'test-model', input: 3_000_000, output: 15_000_000, cacheRead: null, cacheCreation: null, setAt: '2026-12-08T18:00:00Z' }], reportedModels: ['other-model'] }) },
+      { ok: true, summary: summary({ today, thisMonth: today, limits: { perRequest: 5_000_000, perDay: 1_000_000, perMonth: null }, prices: [PRICE], reportedModels: ['other-model'] }) },
       'test-model',
       caps,
     )
     assert.ok(view.ok)
-    const lines = Object.fromEntries(view.today.lines.map((line) => [line.label, line.value]))
-    assert.equal(lines['Estimated cost of reported usage'], '$0.0045')
-    assert.equal(lines['Attempts with no usage reported'], '1, estimated at the worst case of the prompt sent: $0.001')
-    assert.equal(lines['Abandoned requests (never settled)'], '1, still counted at their committed amount: $0.003')
-    assert.equal(view.outstanding, '1 request is still running, with 2 model calls reserved so far, committed at $0.002.')
-    assert.equal(view.limits[1]!.used, '$0.0105 of $1.00 estimated so far')
-    assert.equal(view.limits[0]!.used, null, 'no line states a per request worst case')
-    // The hard bound at $3 and $15 per million: 2 x 82,268 input and 2 x 1,024 output tokens.
+    assert.deepEqual(view.summary[0]!.cost, { text: '$0.0055', exact: '$0.0055' }, 'reported and unaccounted together: 4,500 + 1,000 micro-dollars')
+    assert.deepEqual(view.notes, [
+      'This month includes 1 attempt with no usage reported, counted at the most its prompt could use.',
+      '1 request this month never finished and still counts at what it had reserved, $0.0030.',
+    ])
+    assert.equal(view.inFlight, '1 request in flight, with 2 model calls reserved, committed at $0.0020.')
+    assert.deepEqual(view.limits[1]!.used, { text: '$0.0105 of $1.00', exact: '$0.0105 of $1.00' })
+    assert.deepEqual(view.limits[2]!.used, { text: '$0.0105 so far', exact: '$0.0105 so far' })
+    assert.deepEqual([view.limits[0]!.value, view.limits[0]!.fieldText], [{ text: '$5.00', exact: '$5.00' }, '5.00'])
+    // The hard bound at $3 and $15 per million: 2 x 82,268 input and 2 x 1,024 output tokens, $0.524328 exactly.
     assert.equal(MAX_INPUT_TOKENS_PER_ATTEMPT, 82_268)
-    assert.equal(
-      view.largestCall,
-      'The largest single model call OLDIN can make (2 attempts, each with a prompt at the bound of 82,268 input tokens and 1,024 output tokens) reserves $0.524328 at the current prices. A per request limit of at least that amount never refuses a request at its first call.',
+    assert.ok(
+      view.howItWorks.includes(
+        'The largest single model call reserves $0.52 at the current prices (2 attempts, each with a prompt of up to 82,268 input tokens and 1,024 output tokens), so a per request limit of at least $0.52 never refuses a first call.',
+      ),
     )
-    assert.match(view.reservation, /^Before each model call, OLDIN reserves what the request has used so far plus that call's worst case/)
-    assert.doesNotMatch(view.reservation, /\$|493,608|up to 3 model calls/, 'no per request worst case')
+    assert.match(view.howItWorks[0]!, /^Before each model call, OLDIN reserves what the request has used so far plus the most that call could cost/)
+    assert.ok(view.howItWorks.includes('A call that would go over a limit is not sent, and the request stops there.'))
+    assert.ok(view.howItWorks.includes('When a request finishes, it settles to the tokens the provider reported.'))
+    assert.ok(view.howItWorks.includes('A request that never finishes is abandoned after 10 minutes and still counts at what it had reserved.'))
+    assert.doesNotMatch(view.howItWorks.join(' '), /493,608|up to 3 model calls/, 'no per request worst case')
     assert.deepEqual(view.prices.map((price) => price.model), ['test-model', 'other-model'])
+    assert.equal(view.prices[0]!.text, 'test-model: $3.00 input and $15.00 output per million tokens. Set Dec 8, 2026.')
+    assert.deepEqual(view.prices[0]!.fields.map((field) => field.fieldText), ['3.00', '15.00', '', ''])
+    assert.equal(view.prices[1]!.text, 'other-model: no price set.')
+  })
+
+  it('a price line names cache prices only when set, and a price with only one side set says which is missing', () => {
+    const view = usageView({ ok: true, summary: summary({ prices: [{ ...PRICE, cacheRead: 300_000 }, { model: 'half', input: 1_000_000, output: null, cacheRead: null, cacheCreation: null, setAt: null }] }) }, 'test-model', caps)
+    assert.ok(view.ok)
+    assert.equal(view.prices[0]!.text, 'test-model: $3.00 input and $15.00 output per million tokens. Cache reads at $0.30 and cache creation at the input price. Set Dec 8, 2026.')
+    assert.equal(view.prices[1]!.text, 'half: $1.00 input and output not set per million tokens.')
+  })
+
+  it('a request recorded before a price was set is shown at the current price, with one note under the table', () => {
+    // 2,000 input and 200 output at $3 and $15 per million: 6,000 + 3,000 micro-dollars.
+    const row = unestimatedRow()
+    assert.equal(displayEstimate(row, [PRICE], 'test-model'), 9_000)
+    // While not settled, the call it reserved counts too, as the limits count it.
+    assert.equal(displayEstimate(unestimatedRow({ settled: false, reserved: { input: 1_000, output: 0, cacheRead: 0, cacheCreation: 0 } }), [PRICE], 'test-model'), 12_000)
+    // A model with no price of its own is shown at the price of the model OLDIN uses; no price at all, none.
+    assert.equal(displayEstimate(unestimatedRow({ model: 'old-model' }), [PRICE], 'test-model'), 9_000)
+    assert.equal(displayEstimate(row, [], 'test-model'), null)
+
+    const today = totals({ requests: 3, reportedCost: 4_500, notEstimated: 1 })
+    const view = usageView({ ok: true, summary: summary({ today, thisMonth: today, prices: [PRICE], limits: { perRequest: null, perDay: 1_000_000, perMonth: null }, unestimated: [row] }) }, 'test-model', caps)
+    assert.ok(view.ok)
+    assert.deepEqual(view.summary[0]!.cost, { text: '$0.0135', exact: '$0.0135' })
+    assert.equal(view.limits[1]!.used.text, '$0.0135 of $1.00')
+    assert.deepEqual(view.notes, ['Includes 1 request recorded before a price was set, shown at the current price.'])
+    assert.equal(recordedBeforePriceNote(0), null)
+    assert.equal(recordedBeforePriceNote(2), 'Includes 2 requests recorded before a price was set, shown at the current price.')
+
+    // A row from an earlier day this month counts in This month only.
+    const month = totals({ requests: 4, reportedCost: 4_500, notEstimated: 1 })
+    const earlier = usageView({ ok: true, summary: summary({ today: totals(), thisMonth: month, prices: [PRICE], unestimated: [unestimatedRow({ day: '2026-12-02' })] }) }, 'test-model', caps)
+    assert.ok(earlier.ok)
+    assert.deepEqual([earlier.summary[0]!.cost.text, earlier.summary[1]!.cost.text], ['$0.00', '$0.0135'])
+
+    // The rows could not be read: the figure says so rather than leaving them out.
+    const unread = usageView({ ok: true, summary: summary({ today, thisMonth: today, prices: [PRICE], unestimated: null }) }, 'test-model', caps)
+    assert.ok(unread.ok)
+    assert.equal(unread.summary[0]!.cost.text, 'Not available just now')
+    assert.deepEqual(periodFigures(totals({ reportedCost: 10 }), null, [PRICE], 'test-model'), { cost: 10, committed: 10, included: 0 }, 'nothing missing, nothing unavailable')
+  })
+
+  it('requests refused for a limit are their own figure, only when there are any', () => {
+    assert.equal(refusedText(0), null)
+    assert.equal(refusedText(null), null)
+    assert.equal(refusedText(1), '1 refused for a limit')
+    assert.equal(refusedText(1200), '1,200 refused for a limit')
+    const view = usageView({ ok: true, summary: summary({ today: totals({ requests: 3 }), thisMonth: totals({ requests: 5 }), refused: { today: 1, thisMonth: 2 } }) }, 'test-model', caps)
+    assert.ok(view.ok)
+    assert.deepEqual(view.summary.map((row) => [row.requests, row.refused]), [['3', '1 refused for a limit'], ['5', '2 refused for a limit']])
+    const unread = usageView({ ok: true, summary: summary({ refused: null }) }, 'test-model', caps)
+    assert.ok(unread.ok)
+    assert.equal(unread.summary[0]!.refused, null)
+  })
+
+  it('local midnight for the refusal counts, across daylight saving changes', () => {
+    assert.equal(localMidnightIso('2026-12-15', 'America/Los_Angeles'), '2026-12-15T08:00:00.000Z')
+    assert.equal(localMidnightIso('2026-07-01', 'America/Los_Angeles'), '2026-07-01T07:00:00.000Z')
+    // Daylight saving starts at 2 AM on March 8, 2026 and ends at 2 AM on November 1: midnight is still before the change.
+    assert.equal(localMidnightIso('2026-03-08', 'America/Los_Angeles'), '2026-03-08T08:00:00.000Z')
+    assert.equal(localMidnightIso('2026-11-01', 'America/Los_Angeles'), '2026-11-01T07:00:00.000Z')
   })
 
   it('not set up and unreadable say so', () => {

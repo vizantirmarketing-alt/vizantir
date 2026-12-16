@@ -6203,6 +6203,27 @@ describe('usage: every request is recorded, each model call is reserved from its
     })
   }
 
+  it('a request refused for a limit is counted: its row is opened and settled, the totals read it, and it has one audit row to count refusals by', async () => {
+    const [routing] = (await promptSizes(BRIEFING_REPLIES, BRIEFING_ASK)) as [number]
+    // The scripted replies for three requests in turn; the third is refused before its first call.
+    const t = deps([...BRIEFING_REPLIES, ...BRIEFING_REPLIES, ...BRIEFING_REPLIES])
+    t.usage.setPrice(USAGE_PRICE)
+    answered(await handleAssistantRequest(t.deps, ask(BRIEFING_ASK)))
+    answered(await handleAssistantRequest(t.deps, ask(BRIEFING_ASK)))
+    const day = t.usage.rows[0]!.day
+    assert.equal(t.usage.totals({ day }).requests, 2)
+    t.usage.setLimits({ perRequest: callWorst(routing) - 1, perDay: null, perMonth: null })
+    const refused = await handleAssistantRequest(t.deps, ask(BRIEFING_ASK))
+    assert.equal(refused.ok, false)
+    assert.equal(t.usage.totals({ day }).requests, 3, 'the refused request raises the count from 2 to 3')
+    assert.deepEqual([t.usage.rows[2]!.state, t.usage.rows[2]!.calls], ['settled', 0])
+    assert.deepEqual(
+      t.audits.filter((entry) => entry.outcome === 'denied' && ['request_limit', 'day_limit', 'month_limit', 'price_missing'].includes(entry.reason ?? '')),
+      [budgetAudit('budget:spending', 'request_limit')],
+      'exactly one refusal row, which the Usage tab counts',
+    )
+  })
+
   it('the per request refusal says how many model calls the request had made', () => {
     assert.match(requestLimitMessage(1), /after 1 model call,/)
     assert.match(requestLimitMessage(2), /after 2 model calls,/)

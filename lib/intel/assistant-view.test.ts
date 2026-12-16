@@ -26,6 +26,14 @@ import {
   listedConversations,
   railTime,
   showsCapabilities,
+  USAGE_EDIT_IDLE,
+  changedPriceFields,
+  isEditingUsageRow,
+  sameUsageRow,
+  usageEditReducer,
+  usageNoticeFor,
+  type UsageEditState,
+  type UsageRowKey,
 } from './assistant-view'
 
 const A = 'c6000000-0000-4000-8000-000000000001'
@@ -231,6 +239,76 @@ describe('the sentences under a switch', () => {
     ])
     assert.deepEqual(notesBesideChip(['On, following the server environment: the stored setting could not be read.']), [
       'On, following the server environment: the stored setting could not be read.',
+    ])
+  })
+})
+
+describe('the Usage view: one row open at a time, and each result in the row it changed', () => {
+  const day: UsageRowKey = { kind: 'limit', limit: 'day' }
+  const month: UsageRowKey = { kind: 'limit', limit: 'month' }
+  const request: UsageRowKey = { kind: 'limit', limit: 'request' }
+  const sonnet: UsageRowKey = { kind: 'price', model: 'claude-sonnet-4-6' }
+  const other: UsageRowKey = { kind: 'price', model: 'other-model' }
+  const rows = [request, day, month, sonnet, other]
+  const editing = (state: UsageEditState) => rows.filter((row) => isEditingUsageRow(state, row))
+  const showing = (state: UsageEditState) => rows.filter((row) => usageNoticeFor(state, row) !== null)
+
+  it('rows are told apart by kind and name', () => {
+    assert.ok(sameUsageRow(day, { kind: 'limit', limit: 'day' }))
+    assert.ok(!sameUsageRow(day, month))
+    assert.ok(!sameUsageRow(sonnet, other))
+    assert.ok(!sameUsageRow(day, null))
+    assert.ok(!sameUsageRow(null, null))
+  })
+
+  it('nothing is open at first; Change opens only that row, and opening another closes the first', () => {
+    assert.deepEqual(editing(USAGE_EDIT_IDLE), [])
+    const opened = usageEditReducer(USAGE_EDIT_IDLE, { type: 'open', row: day })
+    assert.deepEqual(editing(opened), [day])
+    const switched = usageEditReducer(opened, { type: 'open', row: sonnet })
+    assert.deepEqual(editing(switched), [sonnet], 'only one row is editable at a time')
+    assert.deepEqual(editing(usageEditReducer(switched, { type: 'cancel' })), [])
+  })
+
+  it('a saved change closes its row and shows its confirmation in that row only', () => {
+    const opened = usageEditReducer(USAGE_EDIT_IDLE, { type: 'open', row: request })
+    const saved = usageEditReducer(opened, { type: 'saved', row: request, message: 'The per request limit is set to $0.01.' })
+    assert.deepEqual(editing(saved), [])
+    assert.deepEqual(showing(saved), [request], 'the confirmation is in the row that was changed, nowhere else')
+    assert.deepEqual(usageNoticeFor(saved, request), { text: 'The per request limit is set to $0.01.', error: false })
+    assert.equal(usageNoticeFor(saved, day), null)
+  })
+
+  it('a refused change keeps its row open and shows the error in it', () => {
+    const opened = usageEditReducer(USAGE_EDIT_IDLE, { type: 'open', row: month })
+    const failed = usageEditReducer(opened, { type: 'failed', row: month, error: 'A limit is more than $0 and at most $10,000. Nothing changed.' })
+    assert.deepEqual(editing(failed), [month], 'the owner can correct the amount')
+    assert.deepEqual(showing(failed), [month])
+    assert.equal(usageNoticeFor(failed, month)?.error, true)
+  })
+
+  it('Clear on a row not being edited reports in that row and leaves an open row open', () => {
+    const opened = usageEditReducer(USAGE_EDIT_IDLE, { type: 'open', row: sonnet })
+    const cleared = usageEditReducer(opened, { type: 'saved', row: day, message: 'The daily limit is cleared.' })
+    assert.deepEqual(editing(cleared), [sonnet])
+    assert.deepEqual(showing(cleared), [day])
+  })
+
+  it('opening a row or cancelling clears the last result, so an old confirmation never sits beside a new edit', () => {
+    const saved = usageEditReducer(USAGE_EDIT_IDLE, { type: 'saved', row: day, message: 'The daily limit is set to $5.00.' })
+    assert.deepEqual(showing(usageEditReducer(saved, { type: 'open', row: month })), [])
+    assert.deepEqual(showing(usageEditReducer(saved, { type: 'cancel' })), [])
+  })
+
+  it('the price fields sent are only those changed: emptied is cleared, changed is sent as typed, in field order', () => {
+    const order = ['input', 'output', 'cacheRead', 'cacheCreation'] as const
+    const opened = { input: '3.00', output: '15.00', cacheRead: '', cacheCreation: '0.50' }
+    assert.deepEqual(changedPriceFields(opened, { ...opened }, order), [])
+    assert.deepEqual(changedPriceFields(opened, { ...opened, input: ' 3.00 ' }, order), [], 'spaces alone change nothing')
+    assert.deepEqual(changedPriceFields(opened, { input: '3.00', output: '16', cacheRead: '0.30', cacheCreation: '' }, order), [
+      { field: 'output', dollars: '16' },
+      { field: 'cacheRead', dollars: '0.30' },
+      { field: 'cacheCreation', dollars: null },
     ])
   })
 })

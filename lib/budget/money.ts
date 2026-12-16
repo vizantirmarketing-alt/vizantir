@@ -60,3 +60,31 @@ export function formatDollars(micros: number): string {
   const fraction = String(micros % MICROS_PER_DOLLAR).padStart(6, '0').replace(/0+$/, '').padEnd(2, '0')
   return `$${whole.toLocaleString('en-US')}.${fraction}`
 }
+
+/** Ten cents in micro-dollars: from here up, an amount is shown to the cent. */
+const TEN_CENTS = 100_000
+
+/**
+ * Micro-dollars for display, rounded half up: to the cent from ten cents up
+ * ("$0.52", "$5.00", "$1,234.57"), to four decimals below ten cents
+ * ("$0.0088"), and "$0.00" for nothing. An amount above zero that would
+ * round to nothing reads "under $0.0001", never "$0.0000". Stored values and
+ * arithmetic stay in whole micro-dollars; formatDollars gives the exact
+ * figure (for a title attribute, or a confirmation of what was typed).
+ */
+export function formatMoney(micros: number): string {
+  assertMicros(micros)
+  if (micros === 0) return '$0.00'
+  if (micros >= TEN_CENTS) {
+    const cents = Math.floor((micros + 5_000) / 10_000)
+    return `$${Math.floor(cents / 100).toLocaleString('en-US')}.${String(cents % 100).padStart(2, '0')}`
+  }
+  const tenThousandths = Math.floor((micros + 50) / 100)
+  if (tenThousandths === 0) return 'under $0.0001'
+  return `$0.${String(tenThousandths).padStart(4, '0')}`
+}
+
+/** Micro-dollars as the plain dollar text a field is filled with ("2.50", "0.012345"): exact, no sign, no commas. */
+export function dollarsFieldText(micros: number): string {
+  return formatDollars(micros).slice(1).split(',').join('')
+}

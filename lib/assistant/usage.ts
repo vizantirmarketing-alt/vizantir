@@ -18,7 +18,7 @@
 
 import { z } from 'zod'
 
-import { formatDollars, parseDollars } from '@/lib/budget/money'
+import { dollarsFieldText, formatDollars, formatMoney, parseDollars } from '@/lib/budget/money'
 import {
   PRICE_FIELDS,
   budgetChangeSchema,
@@ -32,6 +32,7 @@ import {
   type PeriodTotals,
   type PriceField,
   type ReserveRefusal,
+  type TokenCounts,
   type UsageStore,
 } from '@/lib/budget/usage'
 import {
@@ -58,7 +59,7 @@ import {
 } from '@/lib/assistant/history'
 import { INTERPRET_CONVERSATION_RULES, INTERPRET_SYSTEM_PROMPT } from '@/lib/assistant/interpret'
 import { MEMORY_BLOCK_MEANING, MEMORY_IN_ANSWER_MAX_CHARS, MEMORY_IN_ANSWER_MAX_ITEMS, MEMORY_RULES } from '@/lib/assistant/memory'
-import { BRIEFING_TIME_ZONE, formatLocalTimestamp } from '@/lib/briefing/dates'
+import { BRIEFING_TIME_ZONE } from '@/lib/briefing/dates'
 
 /* ---------- Caps and bounds ---------- */
 
@@ -224,6 +225,21 @@ export type UsageSummaryRead = {
   prices: StoredPrice[]
   /** Model names the provider reported this month, for prices still to set. */
   reportedModels: string[]
+  /** This month's rows with no stored estimate (recorded before a price was set), for the display estimate; null when they could not be read. */
+  unestimated: UnestimatedRow[] | null
+  /** Requests refused for money today and this month, counted from their audit rows; null when they could not be read. */
+  refused: { today: number; thisMonth: number } | null
+}
+
+/** A row with no stored estimate: its model, its day, whether it settled, and its tokens. */
+export type UnestimatedRow = {
+  model: string
+  day: string
+  settled: boolean
+  reported: TokenCounts
+  unaccounted: TokenCounts
+  /** The worst case of the call it reserved last (counted only while it is not settled). */
+  reserved: TokenCounts
 }
 
 /** The page's own reads and the owner's one write. Never reachable from run.ts. */
@@ -233,23 +249,56 @@ export interface UsageAdminStore {
   setBudget(change: BudgetChange, actor: { id: string; email: string }): Promise<{ ok: true } | { ok: false; missing: boolean }>
 }
 
-export type FigureLine = { label: string; value: string }
+/** An amount as shown, with the exact figure for a title attribute (null when no amount is shown). */
+export type MoneyText = { text: string; exact: string | null }
+
+/** One row of the summary table: Today or This month. */
+export type SummaryRowView = {
+  period: string
+  requests: string
+  /** "1 refused for a limit", only when there are any. */
+  refused: string | null
+  modelCalls: string
+  input: string
+  output: string
+  cost: MoneyText
+}
+
+/** One limit: its name, what it is set to, how much of it is used, and the text its field opens with. */
+export type LimitRowView = {
+  name: LimitName
+  label: string
+  value: MoneyText
+  micros: number | null
+  used: MoneyText
+  fieldText: string
+}
+
+/** One model's prices as one line, and the four fields its Change opens. */
+export type PriceLineView = {
+  model: string
+  inUse: boolean
+  text: string
+  isSet: boolean
+  fields: { field: PriceField; label: string; hint: string | null; micros: number | null; fieldText: string }[]
+}
 
 export type UsageView =
   | { ok: false; message: string }
   | {
       ok: true
-      today: { heading: string; lines: FigureLine[] }
-      month: { heading: string; lines: FigureLine[] }
-      outstanding: string
-      limits: { name: LimitName; label: string; value: string; micros: number | null; used: string | null }[]
-      model: string
-      prices: { model: string; inUse: boolean; setAt: string | null; fields: { field: PriceField; label: string; value: string; micros: number | null }[] }[]
-      /** How each call is reserved, settled and abandoned. */
-      reservation: string
-      /** The largest single call at the current prices: the smallest per request limit that could allow any request. */
-      largestCall: string
       scope: string
+      summary: SummaryRowView[]
+      /** What the token columns are, said once. */
+      caption: string
+      /** Short notes under the summary table, each only when it applies. */
+      notes: string[]
+      /** Requests in flight, only when there are any. */
+      inFlight: string | null
+      limits: LimitRowView[]
+      prices: PriceLineView[]
+      /** "How limits work": a few short sentences. */
+      howItWorks: string[]
     }
 
 export const USAGE_MISSING_VIEW = 'Usage tracking is not set up yet: its database step has to be applied before OLDIN answers again.'
@@ -264,39 +313,72 @@ const PRICE_LABELS: Record<PriceField, string> = {
 
 const tokens = (n: number) => n.toLocaleString('en-US')
 
-function costText(micros: number, notEstimated: number): string {
-  if (notEstimated === 0) return formatDollars(micros)
-  const skipped = notEstimated === 1 ? '1 request not estimated: no price was set' : `${notEstimated} requests not estimated: no price was set`
-  return micros === 0 ? 'Not estimated: no price set' : `${formatDollars(micros)} (${skipped})`
-}
+const plural = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${tokens(n)} ${many}`)
+
+const money = (micros: number): MoneyText => ({ text: formatMoney(micros), exact: formatDollars(micros) })
+
+export const NO_PRICE_SET = 'No price set'
+export const NOT_AVAILABLE = 'Not available just now'
 
 /** What a period has committed against a limit: estimated cost of settled requests, and the committed amounts of running and abandoned ones. */
 export function committedMicros(totals: PeriodTotals): number {
   return totals.reportedCost + totals.unaccountedCost + totals.outstandingCost + totals.abandonedCost
 }
 
-function periodLines(totals: PeriodTotals): FigureLine[] {
-  const lines: FigureLine[] = [
-    { label: 'Requests', value: tokens(totals.requests) },
-    { label: 'Model calls', value: tokens(totals.modelCalls) },
-    { label: 'Input tokens (provider-reported)', value: tokens(totals.reported.input) },
-    { label: 'Output tokens (provider-reported)', value: tokens(totals.reported.output) },
-  ]
-  if (totals.reported.cacheRead > 0 || totals.reported.cacheCreation > 0) {
-    lines.push({ label: 'Cache read tokens (provider-reported)', value: tokens(totals.reported.cacheRead) })
-    lines.push({ label: 'Cache creation tokens (provider-reported)', value: tokens(totals.reported.cacheCreation) })
+/**
+ * For display only: a row with no stored estimate at the current price for
+ * its model (else for the model OLDIN uses), by the rule the limits already
+ * apply to such rows (committedCost in lib/budget/memory-store.ts and
+ * reserve_assistant_call in 0040): its reported and unaccounted tokens at
+ * that price, and, while it is not settled, the call it reserved too. Null
+ * when no usable price applies. Nothing is stored.
+ */
+export function displayEstimate(row: UnestimatedRow, prices: readonly StoredPrice[], model: string): number | null {
+  const price = usablePrice(priceOf(prices, row.model)) ?? usablePrice(priceOf(prices, model))
+  if (price === null) return null
+  const used = tokensCost(row.reported, price) + tokensCost(row.unaccounted, price)
+  return row.settled ? used : used + tokensCost(row.reserved, price)
+}
+
+/**
+ * A period's estimated cost (settled requests) and committed amount (what
+ * counts against a limit), each including the display estimate of its rows
+ * with no stored estimate; included is how many settled ones that added.
+ * Each figure is a reason instead of an amount when it cannot be given: no
+ * usable price, or the rows could not be read.
+ */
+export function periodFigures(
+  totals: PeriodTotals,
+  rows: readonly UnestimatedRow[] | null,
+  prices: readonly StoredPrice[],
+  model: string,
+): { cost: number | typeof NO_PRICE_SET | typeof NOT_AVAILABLE; committed: number | typeof NO_PRICE_SET | typeof NOT_AVAILABLE; included: number } {
+  if (!prices.some((price) => usablePrice(price) !== null)) return { cost: NO_PRICE_SET, committed: NO_PRICE_SET, included: 0 }
+  if (rows === null) {
+    if (totals.notEstimated > 0) return { cost: NOT_AVAILABLE, committed: NOT_AVAILABLE, included: 0 }
+    rows = []
   }
-  lines.push({ label: 'Estimated cost of reported usage', value: costText(totals.reportedCost, totals.notEstimated) })
-  if (totals.unaccountedAttempts > 0) {
-    lines.push({
-      label: 'Attempts with no usage reported',
-      value: `${tokens(totals.unaccountedAttempts)}, estimated at the worst case of the prompt sent: ${costText(totals.unaccountedCost, totals.notEstimated)}`,
-    })
+  const estimates = rows.map((row) => ({ settled: row.settled, micros: displayEstimate(row, prices, model) }))
+  const settled = estimates.filter((estimate) => estimate.settled)
+  const sum = (list: { micros: number | null }[]) => (list.some((estimate) => estimate.micros === null) ? null : list.reduce((total, estimate) => total + estimate.micros!, 0))
+  const settledSum = sum(settled)
+  const allSum = sum(estimates)
+  return {
+    cost: settledSum === null ? NO_PRICE_SET : totals.reportedCost + totals.unaccountedCost + settledSum,
+    committed: allSum === null ? NO_PRICE_SET : committedMicros(totals) + allSum,
+    included: settledSum === null ? 0 : settled.length,
   }
-  if (totals.abandoned > 0) {
-    lines.push({ label: 'Abandoned requests (never settled)', value: `${tokens(totals.abandoned)}, still counted at their committed amount: ${formatDollars(totals.abandonedCost)}` })
-  }
-  return lines
+}
+
+/** The note under the summary table when a figure includes requests recorded before a price was set. */
+export function recordedBeforePriceNote(included: number): string | null {
+  if (included === 0) return null
+  return `Includes ${plural(included, 'request', 'requests')} recorded before a price was set, shown at the current price.`
+}
+
+/** "1 refused for a limit", only when there are any. */
+export function refusedText(refused: number | null): string | null {
+  return refused === null || refused === 0 ? null : `${tokens(refused)} refused for a limit`
 }
 
 function priceOf(prices: readonly StoredPrice[], model: string): StoredPrice | null {
@@ -317,49 +399,129 @@ export function usageView(
   if (!read.ok) return { ok: false, message: read.missing ? USAGE_MISSING_VIEW : USAGE_UNREADABLE_VIEW }
   const { summary } = read
   const inUse = usablePrice(priceOf(summary.prices, model))
-  const largest = largestCallWorstCase(caps)
-  const limitUsed = (name: LimitName, micros: number | null): string | null => {
-    if (name === 'request') return null
-    const totals = name === 'day' ? summary.today : summary.thisMonth
-    const used = committedMicros(totals)
-    const notEstimated = totals.notEstimated > 0 ? `, plus ${totals.notEstimated === 1 ? '1 request' : `${totals.notEstimated} requests`} not estimated` : ''
-    return micros === null ? `${formatDollars(used)} estimated so far${notEstimated}` : `${formatDollars(used)} of ${formatDollars(micros)} estimated so far${notEstimated}`
+  const todayRows = summary.unestimated === null ? null : summary.unestimated.filter((row) => row.day === summary.day)
+  const today = periodFigures(summary.today, todayRows, summary.prices, model)
+  const month = periodFigures(summary.thisMonth, summary.unestimated, summary.prices, model)
+  const moneyOr = (figure: number | string): MoneyText => (typeof figure === 'number' ? money(figure) : { text: figure, exact: null })
+  const row = (period: string, totals: PeriodTotals, figures: typeof today, refused: number | null): SummaryRowView => ({
+    period,
+    requests: tokens(totals.requests),
+    refused: refusedText(refused),
+    modelCalls: tokens(totals.modelCalls),
+    input: tokens(totals.reported.input),
+    output: tokens(totals.reported.output),
+    cost: moneyOr(figures.cost),
+  })
+
+  const m = summary.thisMonth
+  const notes = [
+    recordedBeforePriceNote(month.included),
+    m.unaccountedAttempts > 0 ? `This month includes ${plural(m.unaccountedAttempts, 'attempt', 'attempts')} with no usage reported, counted at the most its prompt could use.` : null,
+    m.abandoned > 0 ? `${plural(m.abandoned, 'request', 'requests')} this month never finished and still ${m.abandoned === 1 ? 'counts' : 'count'} at what ${m.abandoned === 1 ? 'it' : 'they'} had reserved, ${formatMoney(m.abandonedCost)}.` : null,
+    m.reported.cacheRead > 0 || m.reported.cacheCreation > 0 ? `Cache tokens this month: ${tokens(m.reported.cacheRead)} read and ${tokens(m.reported.cacheCreation)} created.` : null,
+  ].filter((note): note is string => note !== null)
+
+  const limitUsed = (name: LimitName, micros: number | null): MoneyText => {
+    if (name === 'request') return { text: 'Applies to each request', exact: null }
+    const committed = name === 'day' ? today.committed : month.committed
+    if (typeof committed === 'string') return { text: committed, exact: null }
+    if (micros === null) return { text: `${formatMoney(committed)} so far`, exact: `${formatDollars(committed)} so far` }
+    return { text: `${formatMoney(committed)} of ${formatMoney(micros)}`, exact: `${formatDollars(committed)} of ${formatDollars(micros)}` }
   }
+
   const models = [model, ...summary.prices.map((price) => price.model), ...summary.reportedModels].filter((name, index, all) => all.indexOf(name) === index)
-  const running = summary.today.outstanding
+  const largest = largestCallWorstCase(caps)
+  const largestMicros = inUse === null ? null : tokensCost(largest, inUse)
+
   return {
     ok: true,
-    today: { heading: `Today, ${dayLabel(summary.day)}`, lines: periodLines(summary.today) },
-    month: { heading: `This month, ${monthLabel(summary.month)}`, lines: periodLines(summary.thisMonth) },
-    outstanding:
-      running === 0
-        ? 'No requests are running.'
-        : `${running === 1 ? '1 request is' : `${tokens(running)} requests are`} still running, with ${summary.today.outstandingCalls === 1 ? '1 model call' : `${tokens(summary.today.outstandingCalls)} model calls`} reserved so far, committed at ${formatDollars(summary.today.outstandingCost)}.`,
+    scope: USAGE_SCOPE,
+    summary: [
+      row(`Today, ${dayLabel(summary.day)}`, summary.today, today, summary.refused?.today ?? null),
+      row(`This month, ${monthLabel(summary.month)}`, summary.thisMonth, month, summary.refused?.thisMonth ?? null),
+    ],
+    caption: 'Tokens are provider-reported. Costs are estimates from those tokens and your prices.',
+    notes,
+    inFlight:
+      m.outstanding === 0
+        ? null
+        : `${plural(m.outstanding, 'request', 'requests')} in flight, with ${plural(m.outstandingCalls, 'model call', 'model calls')} reserved, committed at ${formatMoney(m.outstandingCost)}.`,
     limits: (['request', 'day', 'month'] as const).map((name) => {
       const micros = name === 'request' ? summary.limits.perRequest : name === 'day' ? summary.limits.perDay : summary.limits.perMonth
-      return { name, label: `${LIMIT_LABELS[name][0]!.toUpperCase()}${LIMIT_LABELS[name].slice(1)} limit`, value: micros === null ? 'No limit set' : formatDollars(micros), micros, used: limitUsed(name, micros) }
-    }),
-    model,
-    prices: models.map((name) => {
-      const price = priceOf(summary.prices, name)
       return {
-        model: name,
-        inUse: name === model,
-        setAt: price?.setAt === null || price?.setAt === undefined || Number.isNaN(Date.parse(price.setAt)) ? null : formatLocalTimestamp(price.setAt),
-        fields: PRICE_FIELDS.map((field) => {
-          const micros = price === null ? null : price[field]
-          const fallback = field === 'cacheRead' || field === 'cacheCreation' ? 'Not set: priced at the input price' : 'Not set'
-          return { field, label: `${PRICE_LABELS[field]}, per million tokens`, value: micros === null ? fallback : formatDollars(micros), micros }
-        }),
+        name,
+        label: `${LIMIT_LABELS[name][0]!.toUpperCase()}${LIMIT_LABELS[name].slice(1)} limit`,
+        value: micros === null ? { text: 'Not set', exact: null } : money(micros),
+        micros,
+        used: limitUsed(name, micros),
+        fieldText: micros === null ? '' : dollarsFieldText(micros),
       }
     }),
-    reservation: `Before each model call, OLDIN reserves what the request has used so far plus that call's worst case: the prompt about to be sent at ${TOKENS_PER_CHAR} token per character, and up to ${tokens(caps.maxOutputTokensPerAttempt)} output tokens, for each of up to ${caps.maxAttemptsPerCall} attempts. A call that would go over a limit is not sent. When the request finishes it settles to what was used. A request never settled is abandoned after ${ABANDON_AFTER_SECONDS / 60} minutes and still counted at its committed amount.`,
-    largestCall:
-      inUse === null
-        ? `The largest single model call cannot be shown in dollars until ${model} has input and output prices set.`
-        : `The largest single model call OLDIN can make (${caps.maxAttemptsPerCall} attempts, each with a prompt at the bound of ${tokens(caps.maxInputTokensPerAttempt)} input tokens and ${tokens(caps.maxOutputTokensPerAttempt)} output tokens) reserves ${formatDollars(tokensCost(largest, inUse))} at the current prices. A per request limit of at least that amount never refuses a request at its first call.`,
-    scope: USAGE_SCOPE,
+    prices: models.map((name) => priceLine(name, priceOf(summary.prices, name), name === model)),
+    howItWorks: [
+      `Before each model call, OLDIN reserves what the request has used so far plus the most that call could cost: the prompt about to be sent at ${TOKENS_PER_CHAR} token per character, and up to ${tokens(caps.maxOutputTokensPerAttempt)} output tokens, for each of up to ${caps.maxAttemptsPerCall} attempts.`,
+      'A call that would go over a limit is not sent, and the request stops there.',
+      'When a request finishes, it settles to the tokens the provider reported.',
+      `A request that never finishes is abandoned after ${ABANDON_AFTER_SECONDS / 60} minutes and still counts at what it had reserved.`,
+      largestMicros === null
+        ? `The largest single model call cannot be shown in dollars until ${model} has input and output prices.`
+        : `The largest single model call reserves ${formatMoney(largestMicros)} at the current prices (${caps.maxAttemptsPerCall} attempts, each with a prompt of up to ${tokens(caps.maxInputTokensPerAttempt)} input tokens and ${tokens(caps.maxOutputTokensPerAttempt)} output tokens), so a per request limit of at least ${formatMoney(largestMicros)} never refuses a first call.`,
+      'Every change to a limit or a price is recorded under Activity.',
+    ],
   }
+}
+
+const amountText = (micros: number | null, what: string) => (micros === null ? `${what} not set` : `${formatMoney(micros)} ${what}`)
+
+/** One model's prices as one line: "m: $3.00 input and $15.00 output per million tokens. Set Dec 15, 2026." */
+function priceLine(model: string, price: StoredPrice | null, inUse: boolean): PriceLineView {
+  const isSet = price !== null && PRICE_FIELDS.some((field) => price[field] !== null)
+  let text = `${model}: no price set.`
+  if (isSet) {
+    text = `${model}: ${amountText(price.input, 'input')} and ${amountText(price.output, 'output')} per million tokens.`
+    if (price.cacheRead !== null || price.cacheCreation !== null) {
+      const cache = (micros: number | null) => (micros === null ? 'the input price' : formatMoney(micros))
+      text += ` Cache reads at ${cache(price.cacheRead)} and cache creation at ${cache(price.cacheCreation)}.`
+    }
+    const set = shortDate(price.setAt)
+    if (set !== null) text += ` Set ${set}.`
+  }
+  return {
+    model,
+    inUse,
+    text,
+    isSet,
+    fields: PRICE_FIELDS.map((field) => {
+      const micros = price === null ? null : price[field]
+      return {
+        field,
+        label: `${PRICE_LABELS[field]}, per million tokens`,
+        hint: field === 'cacheRead' || field === 'cacheCreation' ? 'Leave empty to use the input price.' : null,
+        micros,
+        fieldText: micros === null ? '' : dollarsFieldText(micros),
+      }
+    }),
+  }
+}
+
+/** "Dec 15, 2026" in Los Angeles time, or null when unreadable. */
+function shortDate(iso: string | null): string | null {
+  if (iso === null || Number.isNaN(Date.parse(iso))) return null
+  return new Intl.DateTimeFormat('en-US', { timeZone: USAGE_TIME_ZONE, month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(iso))
+}
+
+/** The instant (ISO) of local midnight starting a YYYY-MM-DD day in a time zone, across daylight saving changes. */
+export function localMidnightIso(day: string, timeZone: string): string {
+  const midnightAsUtc = Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8, 10)))
+  const offset = (at: number) => {
+    const parts: Record<string, number> = {}
+    for (const part of new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(at))) parts[part.type] = Number(part.value)
+    return Date.UTC(parts.year!, parts.month! - 1, parts.day!, parts.hour!, parts.minute!, parts.second!) - at
+  }
+  // The offset at midnight can differ from a first guess on a daylight saving day, so it is read once more.
+  let guess = midnightAsUtc - offset(midnightAsUtc)
+  guess = midnightAsUtc - offset(guess)
+  return new Date(guess).toISOString()
 }
 
 function dayLabel(day: string): string {

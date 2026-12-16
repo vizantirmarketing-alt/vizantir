@@ -2696,11 +2696,12 @@ unchanged.
 
 ## O1, committed (`229adbd`), not deployed: usage tracking and budgets
 
-Branch `oldin/o1-usage-budgets`. The first version is commit `229adbd`. The
-revision below (a reservation per model call, from review) is on the same
-branch and not committed. Not merged, not deployed. Migration `0040` was
-edited in place for the revision; it has not been applied to any real or
-remote database. No new dependency.
+Branch `oldin/o1-usage-budgets`. The first version is commit `229adbd`; the
+revision below (a reservation per model call, from review) is commit
+`c596900`. Migration `0040` is now applied to production (the owner's
+report, 2026-12-15) and is not changed again: the Usage tab rework below
+needed no schema change and adds no migration. The tab rework is on the
+same branch, not committed and not deployed. No new dependency.
 
 **Goal:** reliable usage accounting and spending limits, enforced by code
 outside the model, before any multi-command work is built on top. OLDIN
@@ -2853,6 +2854,87 @@ unit was wrong.
   (listed in the report). The largest-prompt test is kept.
 - Caps unchanged: 3 model calls, 2 attempts per call, 1 operation, the 165
   second deadline, the 82,268 token hard bound, 1,024 output tokens.
+
+### Usage tab rework, from the owner's first use (not committed)
+
+**The finding.** The tab was busy and confusing: the owner typed a limit
+into the wrong row (three identical rows, each with an input always
+showing); the confirmation printed at the foot of the page; amounts showed
+six decimals ("$0.008799"); "plus 1 request not estimated" needed
+explaining; and two paragraphs of mechanics sat mid-page. Presentation
+only: the rules that enforce limits, the server action, its validation,
+bounds and audit rows are unchanged.
+
+**What the tab shows now, top to bottom.**
+- The scope sentence.
+- One summary table: Today and This month as rows; requests, model calls,
+  input tokens, output tokens and estimated cost as columns. "Requests"
+  carries "N refused for a limit" when there are any. One caption says the
+  tokens are provider-reported. Below md each row stacks into labelled
+  pairs (no sideways scroll). Short notes only when they apply: requests
+  recorded before a price was set, attempts with no usage reported,
+  requests never finished, cache tokens.
+- One line for requests in flight, only when there are any.
+- Spending limits as one table: name, set to (or "Not set"), used ("$0.11
+  of $5.00", "$0.35 so far" with no limit, "Applies to each request" for
+  the per request limit), and Change or Set, plus Clear when set. The
+  field appears only after Change or Set, in that row, with Save and
+  Cancel; opening another row closes the first; Escape cancels; focus goes
+  into the field and back to the action. The result of a change shows in
+  the row it changed and is announced from one polite live region.
+- Prices, one line per model ("claude-sonnet-4-6: $3.00 input and $15.00
+  output per million tokens. Set Dec 15, 2026."), with Change or Set
+  opening the four fields in place. Save sends only the fields that
+  changed, one call each to the existing one-field action.
+- "How limits work", closed: six short sentences (reserved before each
+  call, a call over a limit is not sent, a request settles to reported
+  tokens, the 10 minute abandon rule, the largest single call at the
+  current prices and the smallest per request limit that never refuses a
+  first call, changes recorded in Activity).
+
+**Money display.** `formatMoney` in `lib/budget/money.ts`: two decimals
+from ten cents up, four below, "$0.00" for zero, rounded half up, and
+"under $0.0001" rather than "$0.0000" for a tiny amount. The exact figure
+is in a title attribute. Stored values and arithmetic stay integer
+micro-dollars; inputs accept dollars as before.
+
+**Requests recorded before a price was set.** For display only, a row with
+no stored estimate is shown at the current price for its model (else the
+model OLDIN uses), by the rule the limits already apply to such rows
+(`displayEstimate` in `lib/assistant/usage.ts`). The page reads those rows
+directly (this month, at most 1,000). With no usable price at all, cost
+cells read "No price set". The "not estimated" texts are gone.
+
+**The refused request count.** Investigated: a request refused for a
+limit opens its row before any call and settles it on exit (zero calls),
+and `assistant_usage_totals` counts every row, so the totals did include
+it. The tab did not move because it is the server's render of the page,
+and the Conversation tab refreshed that render only after a "remember".
+Fixed: every reply now refreshes the page's render (the view does not
+switch). Refusals are counted from their audit rows (outcome denied, class
+none, reason one of the four budget codes, created since Los Angeles
+midnight of the day or the month); a refusal whose audit row could not be
+written is not in that count. No schema change.
+
+**Verified (simulated and in a browser, not against a database).**
+- Unit tests: the formatter at zero, below ten cents, at ten cents, above
+  a dollar and large values; the display estimate and its note; the
+  refused count, including a refused request raising the totals from 2 to
+  3 in the in-memory store with exactly one audit row; the edit state
+  (one row open, the result in its row, Clear on another row, the price
+  fields sent); local midnight across daylight saving.
+- Full run: 1,588 tests across 78 files, all pass. tsc clean. Lint 0
+  errors and 297 warnings, before and after. `pnpm build` succeeds.
+- Browser: Chrome at 1440 and 390 px on a temporary unauthenticated route
+  with made-up data (deleted afterwards): no horizontal overflow, with
+  rows and the price fields open too; one input at a time; focus moves
+  into the field and back to the action on Escape; the disclosure opens
+  by keyboard; nothing below 14px; the no-price state. Save was never
+  clicked, so a confirmation in its row was checked by unit tests only.
+
+**Not verified.** The signed-in tab against real data; a real save and its
+in-row confirmation in a browser; the two new reads (rows with no stored
+estimate, the refusal counts) against Supabase.
 
 ### Scope of the limits
 
