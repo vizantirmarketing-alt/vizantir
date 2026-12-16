@@ -1,0 +1,288 @@
+{
+  "about": "Shared cases for the per-call reservation rule. lib/budget/budget.test.ts runs each against the in-memory store and scripts/dev/usage-budget-pg-check.sh runs each against reserve_assistant_call on a throwaway PostgreSQL, so a difference between them fails a check. Prices are micro-dollars per million tokens; amounts are micro-dollars. The requested model is test-model ($3 input, $15 output unless the case sets price); other-model is always priced at $1 input, $5 output; unpriced-model never has a price. used is what the request used before this call; next is this call's worst case. An other row's day is today, other_day (another day of the same month) or last_month.",
+  "defaultPrice": { "input": 3000000, "output": 15000000, "cacheRead": null, "cacheCreation": null },
+  "otherModelPrice": { "input": 1000000, "output": 5000000, "cacheRead": null, "cacheCreation": null },
+  "cases": [
+    {
+      "name": "no limit, priced: allowed at used so far plus the next call",
+      "limits": { "perRequest": null, "perDay": null, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "reserved:47220"
+    },
+    {
+      "name": "no limit and no price: allowed, not estimated",
+      "limits": { "perRequest": null, "perDay": null, "perMonth": null },
+      "priced": false,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "reserved:null"
+    },
+    {
+      "name": "a limit with no price for the model refuses with price_missing",
+      "limits": { "perRequest": null, "perDay": 1000000, "perMonth": null },
+      "priced": false,
+      "target": "open",
+      "used": { "calls": 0, "attempts": 0, "reportedModel": null, "reported": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "refused:price_missing"
+    },
+    {
+      "name": "first call: per request limit one below its worst case refuses",
+      "limits": { "perRequest": 42719, "perDay": null, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 0, "attempts": 0, "reportedModel": null, "reported": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "refused:request_limit"
+    },
+    {
+      "name": "first call: per request limit equal to its worst case allows",
+      "limits": { "perRequest": 42720, "perDay": null, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 0, "attempts": 0, "reportedModel": null, "reported": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "reserved:42720"
+    },
+    {
+      "name": "later call: used so far plus the next call one over the per request limit refuses",
+      "limits": { "perRequest": 47219, "perDay": null, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "refused:request_limit"
+    },
+    {
+      "name": "later call: used so far plus the next call equal to the per request limit allows",
+      "limits": { "perRequest": 47220, "perDay": null, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "reserved:47220"
+    },
+    {
+      "name": "daily: another request settled today takes it one over",
+      "limits": { "perRequest": null, "perDay": 60000, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [{ "state": "settled", "micros": 12781, "day": "today", "ageSeconds": 60 }],
+      "expect": "refused:day_limit"
+    },
+    {
+      "name": "daily: another request settled today fits exactly",
+      "limits": { "perRequest": null, "perDay": 60000, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [{ "state": "settled", "micros": 12780, "day": "today", "ageSeconds": 60 }],
+      "expect": "reserved:47220"
+    },
+    {
+      "name": "daily: spending on another day of the month does not count toward today",
+      "limits": { "perRequest": null, "perDay": 60000, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [{ "state": "settled", "micros": 50000, "day": "other_day", "ageSeconds": 60 }],
+      "expect": "reserved:47220"
+    },
+    {
+      "name": "monthly: spending on another day of the month takes it one over",
+      "limits": { "perRequest": null, "perDay": null, "perMonth": 90000 },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [{ "state": "settled", "micros": 42781, "day": "other_day", "ageSeconds": 60 }],
+      "expect": "refused:month_limit"
+    },
+    {
+      "name": "monthly: spending on another day of the month fits exactly",
+      "limits": { "perRequest": null, "perDay": null, "perMonth": 90000 },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [{ "state": "settled", "micros": 42780, "day": "other_day", "ageSeconds": 60 }],
+      "expect": "reserved:47220"
+    },
+    {
+      "name": "monthly: last month's spending does not count",
+      "limits": { "perRequest": null, "perDay": null, "perMonth": 50000 },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [{ "state": "settled", "micros": 1000000000, "day": "last_month", "ageSeconds": 60 }],
+      "expect": "reserved:47220"
+    },
+    {
+      "name": "first call: the daily limit refuses before the monthly one",
+      "limits": { "perRequest": null, "perDay": 42719, "perMonth": 42719 },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 0, "attempts": 0, "reportedModel": null, "reported": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "refused:day_limit"
+    },
+    {
+      "name": "first call: the monthly limit refuses on its own",
+      "limits": { "perRequest": null, "perDay": null, "perMonth": 42719 },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 0, "attempts": 0, "reportedModel": null, "reported": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "refused:month_limit"
+    },
+    {
+      "name": "a request still running counts at its committed amount",
+      "limits": { "perRequest": null, "perDay": 60000, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [{ "state": "reserved", "micros": 13000, "day": "today", "ageSeconds": 30 }],
+      "expect": "refused:day_limit"
+    },
+    {
+      "name": "a request past the abandon bound is abandoned and keeps counting at its committed amount",
+      "limits": { "perRequest": null, "perDay": 60000, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [{ "state": "reserved", "micros": 20000, "day": "today", "ageSeconds": 601 }],
+      "expect": "refused:day_limit"
+    },
+    {
+      "name": "a settled request with no estimate counts at its tokens at the current price: one over",
+      "limits": { "perRequest": null, "perDay": 50219, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [{ "state": "settled", "micros": null, "day": "today", "ageSeconds": 60, "reported": { "input": 1000, "output": 0, "cacheRead": 0, "cacheCreation": 0 } }],
+      "expect": "refused:day_limit"
+    },
+    {
+      "name": "a settled request with no estimate counts at its tokens at the current price: fits exactly",
+      "limits": { "perRequest": null, "perDay": 50220, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [{ "state": "settled", "micros": null, "day": "today", "ageSeconds": 60, "reported": { "input": 1000, "output": 0, "cacheRead": 0, "cacheCreation": 0 } }],
+      "expect": "reserved:47220"
+    },
+    {
+      "name": "an unaccounted attempt so far is counted at its estimate",
+      "limits": { "perRequest": null, "perDay": null, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": null, "reported": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 1, "unaccounted": { "input": 5000, "output": 1024, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "reserved:73080"
+    },
+    {
+      "name": "reported usage of another priced model is priced at that model",
+      "limits": { "perRequest": 44220, "perDay": null, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "other-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "reserved:44220"
+    },
+    {
+      "name": "reported usage of a model with no price is priced at the requested model",
+      "limits": { "perRequest": 47219, "perDay": null, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "unpriced-model", "reported": { "input": 1000, "output": 100, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "refused:request_limit"
+    },
+    {
+      "name": "cache tokens with no price of their own are priced at the input price",
+      "limits": { "perRequest": null, "perDay": null, "perMonth": null },
+      "priced": true,
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 0, "output": 0, "cacheRead": 1000, "cacheCreation": 1000 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "reserved:48720"
+    },
+    {
+      "name": "cache tokens at their own prices",
+      "limits": { "perRequest": null, "perDay": null, "perMonth": null },
+      "priced": true,
+      "price": { "input": 3000000, "output": 15000000, "cacheRead": 300000, "cacheCreation": 3750000 },
+      "target": "open",
+      "used": { "calls": 1, "attempts": 1, "reportedModel": "test-model", "reported": { "input": 0, "output": 0, "cacheRead": 1000, "cacheCreation": 1000 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "reserved:46770"
+    },
+    {
+      "name": "a settled request takes no more reservations",
+      "limits": { "perRequest": null, "perDay": null, "perMonth": null },
+      "priced": true,
+      "target": "settled",
+      "used": { "calls": 0, "attempts": 0, "reportedModel": null, "reported": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "closed"
+    },
+    {
+      "name": "an abandoned request takes no more reservations",
+      "limits": { "perRequest": null, "perDay": null, "perMonth": null },
+      "priced": true,
+      "target": "abandoned",
+      "used": { "calls": 0, "attempts": 0, "reportedModel": null, "reported": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "closed"
+    },
+    {
+      "name": "an unknown request id takes no reservation",
+      "limits": { "perRequest": null, "perDay": null, "perMonth": null },
+      "priced": true,
+      "target": "unknown",
+      "used": { "calls": 0, "attempts": 0, "reportedModel": null, "reported": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "closed"
+    },
+    {
+      "name": "a confirm click's row takes no reservation",
+      "limits": { "perRequest": null, "perDay": null, "perMonth": null },
+      "priced": true,
+      "target": "confirm",
+      "used": { "calls": 0, "attempts": 0, "reportedModel": null, "reported": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 }, "unaccountedAttempts": 0, "unaccounted": { "input": 0, "output": 0, "cacheRead": 0, "cacheCreation": 0 } },
+      "next": { "input": 4000, "output": 2048 },
+      "others": [],
+      "expect": "closed"
+    }
+  ]
+}

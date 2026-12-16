@@ -142,9 +142,16 @@ export function decide(tool: string, phase: PolicyPhase, switches: Switches): Po
  * Why an audited step was refused: a gate decision (DenyReason), or, after
  * the gate allowed a confirm click, a confirmation that failed its own checks
  * (signature, age, the second text check or its one-time id). The gate itself
- * never returns confirmation_invalid.
+ * never returns confirmation_invalid. A request refused for money (run.ts)
+ * gives which limit refused it.
  */
-export type AuditReason = DenyReason | 'confirmation_invalid'
+export type AuditReason = DenyReason | 'confirmation_invalid' | BudgetRefusalReason
+
+/** The audit tool code of a request refused for money before its command is known (at its routing call). */
+export const BUDGET_REFUSAL_TOOL = 'budget:spending'
+
+/** A request refused for money (run.ts): which limit, or a limit set with no price for the model. Never an amount. */
+export type BudgetRefusalReason = 'request_limit' | 'day_limit' | 'month_limit' | 'price_missing'
 
 export type AuditEntry = {
   actor: string

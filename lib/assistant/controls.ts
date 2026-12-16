@@ -20,7 +20,7 @@
 import { z } from 'zod'
 
 import { COMMAND_LABELS, COMMANDS, type CommandName } from '@/lib/assistant/catalog'
-import { combineSwitches, formatAuditEntry, type AuditEntry, type StoredSwitches, type Switches } from '@/lib/assistant/policy'
+import { BUDGET_REFUSAL_TOOL, combineSwitches, formatAuditEntry, type AuditEntry, type StoredSwitches, type Switches } from '@/lib/assistant/policy'
 import { formatLocalTimestamp } from '@/lib/briefing/dates'
 
 export const SWITCH_NAMES = ['assistant', 'actions'] as const
@@ -208,6 +208,11 @@ const REASON_LABELS: Record<string, string> = {
   keep_ninety_days: 'keep for 90 days',
   keep_one_year: 'keep for 1 year',
   keep_until_deleted: 'keep until deleted',
+  // A request refused for money (run.ts). The amount is never in the row.
+  request_limit: 'the per request limit would be exceeded',
+  day_limit: 'the daily limit would be exceeded',
+  month_limit: 'the monthly limit would be exceeded',
+  price_missing: 'a spending limit is set but the model has no price',
 }
 
 const CONVERSATION_TOOLS: Record<string, string> = {
@@ -251,6 +256,7 @@ function toolLabel(tool: string): string {
   if (tool === 'switch:memory') return 'Use memory in answers switch'
   if (Object.hasOwn(MEMORY_TOOLS, tool)) return MEMORY_TOOLS[tool]!
   if (Object.hasOwn(BUDGET_TOOLS, tool)) return BUDGET_TOOLS[tool]!
+  if (tool === BUDGET_REFUSAL_TOOL) return 'Spending limit'
   if (tool === 'none') return 'Any instruction'
   if (Object.hasOwn(CONVERSATION_TOOLS, tool)) return CONVERSATION_TOOLS[tool]!
   return (COMMANDS as readonly string[]).includes(tool) ? COMMAND_LABELS[tool as CommandName] : 'Unrecognised tool'
@@ -282,7 +288,8 @@ export function activityLines(rows: readonly AuditRow[]): ActivityLine[] {
       key: `${row.createdAt}-${index}`,
       when: laStamp(row.createdAt) ?? row.createdAt,
       who: row.actorEmail ?? 'Unknown user',
-      what: conversation
+      // A request refused for money before its command was known reads "Spending limit"; a known command keeps its name.
+      what: conversation || row.tool === BUDGET_REFUSAL_TOOL
         ? toolLabel(row.tool)
         : row.outcome === 'cancelled'
           ? `${toolLabel(row.tool)} (from the assistant)`

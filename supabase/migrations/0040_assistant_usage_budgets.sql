@@ -12,18 +12,21 @@
 -- the model:
 --   assistant_usage          one row per OLDIN request: the owner (the signed
 --                            in Intel user's id), the command (a code only),
---                            its state (reserved, settled, abandoned), the
---                            Los Angeles day and month of its reservation,
---                            the model it was for and the model the provider
---                            reported, model calls and attempts made, the
---                            worst case it reserved (tokens and estimate),
+--                            its state (reserved while running, settled,
+--                            abandoned), the Los Angeles day and month it was
+--                            opened in, the model it was for and the model
+--                            the provider reported, model calls and attempts,
+--                            the worst case of the call reserved last and the
+--                            request's committed amount (what it had used
+--                            before that call plus that call's worst case),
 --                            the provider-reported tokens (input, output,
---                            cache read, cache creation) and their estimated
---                            cost, the attempts with no reported usage and
---                            their conservative estimate, the settled
---                            estimate, the prices used, and when it was
---                            reserved and settled. No instruction text, no
---                            answer text, no record content.
+--                            cache read, cache creation; the running figures
+--                            while it runs, the final ones once settled) and
+--                            their estimated cost, the attempts with no
+--                            reported usage and their conservative estimate,
+--                            the settled estimate, the prices used, and when
+--                            it was opened and settled. No instruction text,
+--                            no answer text, no record content.
 --   assistant_model_prices   the owner's prices per model name, in
 --                            micro-dollars per million tokens, with when and
 --                            by whom each was set. None are shipped.
@@ -35,19 +38,30 @@
 --   assistant_price_cost(...)      tokens times prices, each category rounded
 --                                  up to a whole micro-dollar, as the code
 --                                  does (lib/budget/money.ts).
---   reserve_assistant_usage(...)   under one advisory lock, so two requests at
---                                  once are counted one after the other:
---                                  marks reservations older than the abandon
---                                  bound as abandoned, reads the limits and
---                                  the price, computes the worst case, adds
---                                  the day's and month's settled spending
---                                  and outstanding reservations, and either
---                                  inserts a reserved row (always, when no
---                                  limit is set) or returns a refusal code.
+--   open_assistant_usage(...)      records a request's row, before any model
+--                                  call. Reserves nothing. Marks requests
+--                                  older than the abandon bound as abandoned
+--                                  and checks the settings row can be read.
+--   reserve_assistant_call(...)    immediately before each model call, under
+--                                  one advisory lock, so two calls at once are
+--                                  counted one after the other: marks requests
+--                                  older than the abandon bound as abandoned,
+--                                  reads the limits and the prices, and
+--                                  computes the request's committed amount as
+--                                  what it has used so far plus the next
+--                                  call's worst case. Refuses with the
+--                                  limit's code when that passes the per
+--                                  request limit, or, added to every other
+--                                  request's committed amount for the day or
+--                                  the month, the daily or monthly limit;
+--                                  otherwise stores the used-so-far figures
+--                                  and the committed amount on the row. A
+--                                  settled, abandoned, confirm-click or
+--                                  unknown row is refused and nothing changes.
 --   settle_assistant_usage(...)    writes the usage once. A second settle of
 --                                  the same row changes nothing; an abandoned
 --                                  row is never settled and keeps counting at
---                                  its reserved estimate.
+--                                  its committed amount.
 --   set_assistant_budget(...)      one limit or one price, and its audit row,
 --                                  in one transaction.
 --   assistant_usage_totals(...)    today's and this month's totals for the
@@ -55,10 +69,17 @@
 --
 -- Additive: no existing table, column, constraint or function changes.
 -- assistant_audit is written with codes its 0037 to 0039 checks already
--- allow: tool 'budget:<setting>' (letters, underscores and a colon), class
--- 'owner', phase 'control', outcome 'changed', reason 'value_set' or
--- 'value_cleared'. No amount is written into a reason (the reason check
--- allows no digits); the new value is on the settings row or the price row.
+-- allow, so no check is widened:
+--   a limit or price change (here, set_assistant_budget): tool
+--     'budget:<setting>' (letters, underscores and a colon), class 'owner',
+--     phase 'control', outcome 'changed', reason 'value_set' or
+--     'value_cleared';
+--   a request refused for money (written by the application, lib/assistant
+--     run.ts): tool the command code, or 'budget:spending' before the
+--     command is known, class 'none', phase 'read', outcome 'denied', reason
+--     'request_limit', 'day_limit', 'month_limit' or 'price_missing'.
+-- No amount is written into a reason (the reason check allows no digits);
+-- the new value is on the settings row or the price row.
 --
 -- RLS follows 0037 to 0039: enabled, one service_role policy, explicit
 -- grants, anon revoked, functions executable by service_role only.
@@ -221,13 +242,13 @@ as $$
   end;
 $$;
 
--- Reserve the worst case of one request, or refuse. Returns {"id": "..."}
--- or {"refusal": "request_limit" | "day_limit" | "month_limit" | "price_missing"}.
-create or replace function public.reserve_assistant_usage(
+-- Open a request's row, before any model call. Reserves nothing: its
+-- committed amount is 0 until its first call is reserved. A confirm click
+-- (p_confirm) gets the command 'confirm' and never takes a reservation.
+-- Returns {"id": "..."}.
+create or replace function public.open_assistant_usage(
   p_owner                 text,
-  p_calls                 integer,
-  p_worst_input           bigint,
-  p_worst_output          bigint,
+  p_confirm               boolean,
   p_model                 text,
   p_time_zone             text,
   p_abandon_after_seconds integer
@@ -237,21 +258,15 @@ language plpgsql
 set search_path = public
 as $$
 declare
-  v_settings public.assistant_settings%rowtype;
-  v_price    public.assistant_model_prices%rowtype;
-  v_priced   boolean;
-  v_day      date;
-  v_month    date;
-  v_reserved bigint;
-  v_day_committed   bigint := 0;
-  v_month_committed bigint := 0;
-  v_id uuid;
+  v_day   date;
+  v_month date;
+  v_id    uuid;
 begin
-  if p_calls < 0 or p_worst_input < 0 or p_worst_output < 0 or p_abandon_after_seconds < 1 then
+  if p_confirm is null or p_abandon_after_seconds is null or p_abandon_after_seconds < 1 then
     raise exception 'invalid_reservation';
   end if;
 
-  -- Every reservation and settlement, one after the other, released at commit or rollback.
+  -- Every open, reservation and settlement, one after the other, released at commit or rollback.
   perform pg_advisory_xact_lock(hashtext('assistant_usage'));
 
   update public.assistant_usage
@@ -259,35 +274,125 @@ begin
   where state = 'reserved'
     and created_at < now() - make_interval(secs => p_abandon_after_seconds);
 
+  -- The limits and prices are read on every call reservation; a request whose settings cannot be read does not start.
+  perform 1 from public.assistant_settings where id = true;
+  if not found then
+    raise exception 'settings_row_missing';
+  end if;
+
+  v_day := public.assistant_usage_day(now(), p_time_zone);
+  v_month := date_trunc('month', v_day)::date;
+
+  insert into public.assistant_usage (
+    owner_id, command, state, period_day, period_month, model,
+    reserved_input_tokens, reserved_output_tokens, reserved_micros
+  )
+  values (
+    p_owner, case when p_confirm then 'confirm' else 'none' end, 'reserved', v_day, v_month, p_model, 0, 0, 0
+  )
+  returning id into v_id;
+
+  return jsonb_build_object('id', v_id);
+end;
+$$;
+
+-- Reserve one model call of an open request, or refuse. Given what the
+-- request has used so far (provider-reported tokens by category, the model
+-- the provider reported, and unaccounted attempts with their estimate) and
+-- the next call's worst case. Returns {"committed": <micro-dollars or null>}
+-- when reserved, {"refusal": "request_limit" | "day_limit" | "month_limit" |
+-- "price_missing"} when refused, or {"closed": true} when the row is settled,
+-- abandoned, a confirm click or not found (nothing changes).
+create or replace function public.reserve_assistant_call(
+  p_id                    uuid,
+  p_calls                 integer,
+  p_attempts              integer,
+  p_reported_model        text,
+  p_input                 bigint,
+  p_output                bigint,
+  p_cache_read            bigint,
+  p_cache_creation        bigint,
+  p_unaccounted_attempts  integer,
+  p_unaccounted_input     bigint,
+  p_unaccounted_output    bigint,
+  p_next_input            bigint,
+  p_next_output           bigint,
+  p_abandon_after_seconds integer
+)
+returns jsonb
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_row       public.assistant_usage%rowtype;
+  v_settings  public.assistant_settings%rowtype;
+  v_price     public.assistant_model_prices%rowtype;
+  v_reported  public.assistant_model_prices%rowtype;
+  v_priced    boolean;
+  v_has_reported boolean;
+  v_committed bigint;
+  v_day_others   bigint := 0;
+  v_month_others bigint := 0;
+begin
+  if p_calls is null or p_attempts is null or p_input is null or p_output is null or p_cache_read is null or p_cache_creation is null
+     or p_unaccounted_attempts is null or p_unaccounted_input is null or p_unaccounted_output is null
+     or p_next_input is null or p_next_output is null or p_abandon_after_seconds is null
+     or p_calls < 0 or p_attempts < 0 or p_input < 0 or p_output < 0 or p_cache_read < 0 or p_cache_creation < 0
+     or p_unaccounted_attempts < 0 or p_unaccounted_attempts > p_attempts or p_unaccounted_input < 0 or p_unaccounted_output < 0
+     or p_next_input < 0 or p_next_output < 0 or p_abandon_after_seconds < 1 then
+    raise exception 'invalid_reservation';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('assistant_usage'));
+
+  update public.assistant_usage
+  set state = 'abandoned'
+  where state = 'reserved'
+    and created_at < now() - make_interval(secs => p_abandon_after_seconds);
+
+  select * into v_row from public.assistant_usage where id = p_id for update;
+  if not found or v_row.state <> 'reserved' or v_row.command = 'confirm' then
+    return jsonb_build_object('closed', true);
+  end if;
+
   select * into v_settings from public.assistant_settings where id = true;
   if not found then
     raise exception 'settings_row_missing';
   end if;
 
-  select * into v_price from public.assistant_model_prices where model = p_model;
+  select * into v_price from public.assistant_model_prices where model = v_row.model;
   v_priced := found and v_price.input_micros is not null and v_price.output_micros is not null;
+  select * into v_reported from public.assistant_model_prices where model = p_reported_model;
+  v_has_reported := found and v_reported.input_micros is not null and v_reported.output_micros is not null;
 
-  v_day := public.assistant_usage_day(now(), p_time_zone);
-  v_month := date_trunc('month', v_day)::date;
-
-  v_reserved := case
-    when p_calls = 0 then 0
-    when v_priced then public.assistant_price_cost(p_worst_input, p_worst_output, 0, 0,
-      v_price.input_micros, v_price.output_micros, v_price.cache_read_micros, v_price.cache_creation_micros)
-    else null
+  -- Used so far: reported tokens at the reported model's price (the requested
+  -- model's when that has none), unaccounted attempts at the requested
+  -- model's price; then the next call's worst case at the requested price.
+  -- Not estimated (null) when the requested model has no price.
+  v_committed := case when not v_priced then null else
+    (case
+      when p_input = 0 and p_output = 0 and p_cache_read = 0 and p_cache_creation = 0 then 0
+      when v_has_reported then public.assistant_price_cost(p_input, p_output, p_cache_read, p_cache_creation,
+        v_reported.input_micros, v_reported.output_micros, v_reported.cache_read_micros, v_reported.cache_creation_micros)
+      else public.assistant_price_cost(p_input, p_output, p_cache_read, p_cache_creation,
+        v_price.input_micros, v_price.output_micros, v_price.cache_read_micros, v_price.cache_creation_micros)
+    end)
+    + (case when p_unaccounted_attempts = 0 then 0 else public.assistant_price_cost(p_unaccounted_input, p_unaccounted_output, 0, 0,
+        v_price.input_micros, v_price.output_micros, v_price.cache_read_micros, v_price.cache_creation_micros) end)
+    + public.assistant_price_cost(p_next_input, p_next_output, 0, 0,
+        v_price.input_micros, v_price.output_micros, v_price.cache_read_micros, v_price.cache_creation_micros)
   end;
 
-  -- A confirm click makes no model call and is never refused for money.
-  if p_calls > 0 and (v_settings.limit_request_micros is not null or v_settings.limit_day_micros is not null or v_settings.limit_month_micros is not null) then
+  if v_settings.limit_request_micros is not null or v_settings.limit_day_micros is not null or v_settings.limit_month_micros is not null then
     if not v_priced then
       return jsonb_build_object('refusal', 'price_missing');
     end if;
 
-    -- What each row counts: its estimate, or, with none, its tokens at the current price.
+    -- Every other request of this row's month: its estimate, or, with none, its tokens at the current price.
     select
-      coalesce(sum(c.committed) filter (where c.period_day = v_day), 0),
+      coalesce(sum(c.committed) filter (where c.period_day = v_row.period_day), 0),
       coalesce(sum(c.committed), 0)
-    into v_day_committed, v_month_committed
+    into v_day_others, v_month_others
     from (
       select u.period_day,
         case when u.state = 'settled' then coalesce(u.settled_micros,
@@ -296,40 +401,50 @@ begin
             + public.assistant_price_cost(u.unaccounted_input_tokens, u.unaccounted_output_tokens, 0, 0,
               v_price.input_micros, v_price.output_micros, v_price.cache_read_micros, v_price.cache_creation_micros))
           else coalesce(u.reserved_micros,
-            public.assistant_price_cost(u.reserved_input_tokens, u.reserved_output_tokens, 0, 0,
+            public.assistant_price_cost(u.reported_input_tokens, u.reported_output_tokens, u.reported_cache_read_tokens, u.reported_cache_creation_tokens,
+              v_price.input_micros, v_price.output_micros, v_price.cache_read_micros, v_price.cache_creation_micros)
+            + public.assistant_price_cost(u.unaccounted_input_tokens, u.unaccounted_output_tokens, 0, 0,
+              v_price.input_micros, v_price.output_micros, v_price.cache_read_micros, v_price.cache_creation_micros)
+            + public.assistant_price_cost(u.reserved_input_tokens, u.reserved_output_tokens, 0, 0,
               v_price.input_micros, v_price.output_micros, v_price.cache_read_micros, v_price.cache_creation_micros))
         end as committed
       from public.assistant_usage u
-      where u.period_month = v_month
+      where u.period_month = v_row.period_month
+        and u.id <> v_row.id
     ) c;
 
-    if v_settings.limit_request_micros is not null and v_reserved > v_settings.limit_request_micros then
+    if v_settings.limit_request_micros is not null and v_committed > v_settings.limit_request_micros then
       return jsonb_build_object('refusal', 'request_limit');
     end if;
-    if v_settings.limit_day_micros is not null and v_day_committed + v_reserved > v_settings.limit_day_micros then
+    if v_settings.limit_day_micros is not null and v_day_others + v_committed > v_settings.limit_day_micros then
       return jsonb_build_object('refusal', 'day_limit');
     end if;
-    if v_settings.limit_month_micros is not null and v_month_committed + v_reserved > v_settings.limit_month_micros then
+    if v_settings.limit_month_micros is not null and v_month_others + v_committed > v_settings.limit_month_micros then
       return jsonb_build_object('refusal', 'month_limit');
     end if;
   end if;
 
-  insert into public.assistant_usage (
-    owner_id, command, state, period_day, period_month, model,
-    reserved_input_tokens, reserved_output_tokens, reserved_micros, price_snapshot
-  )
-  values (
-    p_owner, case when p_calls = 0 then 'confirm' else 'none' end, 'reserved', v_day, v_month, p_model,
-    case when p_calls = 0 then 0 else p_worst_input end,
-    case when p_calls = 0 then 0 else p_worst_output end,
-    v_reserved,
-    case when v_priced then jsonb_build_object('requested', jsonb_build_object(
+  update public.assistant_usage
+  set
+    model_calls                    = p_calls + 1,
+    attempts                       = p_attempts,
+    reported_model                 = p_reported_model,
+    reported_input_tokens          = p_input,
+    reported_output_tokens         = p_output,
+    reported_cache_read_tokens     = p_cache_read,
+    reported_cache_creation_tokens = p_cache_creation,
+    unaccounted_attempts           = p_unaccounted_attempts,
+    unaccounted_input_tokens       = p_unaccounted_input,
+    unaccounted_output_tokens      = p_unaccounted_output,
+    reserved_input_tokens          = p_next_input,
+    reserved_output_tokens         = p_next_output,
+    reserved_micros                = v_committed,
+    price_snapshot                 = case when v_priced then jsonb_build_object('requested', jsonb_build_object(
       'model', v_price.model, 'input', v_price.input_micros, 'output', v_price.output_micros,
       'cacheRead', v_price.cache_read_micros, 'cacheCreation', v_price.cache_creation_micros, 'setAt', v_price.set_at)) else null end
-  )
-  returning id into v_id;
+  where id = v_row.id;
 
-  return jsonb_build_object('id', v_id);
+  return jsonb_build_object('committed', v_committed);
 end;
 $$;
 
@@ -481,9 +596,11 @@ begin
 end;
 $$;
 
--- Today's and this month's totals, by each row's own reservation day and
--- month. A reservation older than the abandon bound is shown as abandoned
--- even before the next reservation marks it. Read-only.
+-- Today's and this month's totals, by each row's own day and month. A
+-- request older than the abandon bound is shown as abandoned even before the
+-- next open or reservation marks it. Outstanding is the requests still
+-- running, the model calls they have reserved and their committed amount.
+-- Read-only.
 create or replace function public.assistant_usage_totals(p_time_zone text, p_abandon_after_seconds integer)
 returns jsonb
 language sql
@@ -515,6 +632,7 @@ as $$
         'reportedCost', coalesce(sum(r.reported_micros) filter (where r.shown_state = 'settled' and r.settled_micros is not null), 0),
         'unaccountedCost', coalesce(sum(r.unaccounted_micros) filter (where r.shown_state = 'settled' and r.settled_micros is not null), 0),
         'outstanding', count(r.id) filter (where r.shown_state = 'reserved'),
+        'outstandingCalls', coalesce(sum(r.model_calls) filter (where r.shown_state = 'reserved'), 0),
         'outstandingCost', coalesce(sum(r.reserved_micros) filter (where r.shown_state = 'reserved'), 0),
         'abandoned', count(r.id) filter (where r.shown_state = 'abandoned'),
         'abandonedCost', coalesce(sum(r.reserved_micros) filter (where r.shown_state = 'abandoned'), 0),
@@ -569,13 +687,15 @@ grant select on public.assistant_model_prices to authenticated;
 
 revoke execute on function public.assistant_usage_day(timestamptz, text) from public, anon, authenticated;
 revoke execute on function public.assistant_price_cost(bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint) from public, anon, authenticated;
-revoke execute on function public.reserve_assistant_usage(text, integer, bigint, bigint, text, text, integer) from public, anon, authenticated;
+revoke execute on function public.open_assistant_usage(text, boolean, text, text, integer) from public, anon, authenticated;
+revoke execute on function public.reserve_assistant_call(uuid, integer, integer, text, bigint, bigint, bigint, bigint, integer, bigint, bigint, bigint, bigint, integer) from public, anon, authenticated;
 revoke execute on function public.settle_assistant_usage(uuid, text, integer, integer, text, bigint, bigint, bigint, bigint, integer, bigint, bigint) from public, anon, authenticated;
 revoke execute on function public.set_assistant_budget(text, text, bigint, text, text) from public, anon, authenticated;
 revoke execute on function public.assistant_usage_totals(text, integer) from public, anon, authenticated;
 grant execute on function public.assistant_usage_day(timestamptz, text) to service_role;
 grant execute on function public.assistant_price_cost(bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint) to service_role;
-grant execute on function public.reserve_assistant_usage(text, integer, bigint, bigint, text, text, integer) to service_role;
+grant execute on function public.open_assistant_usage(text, boolean, text, text, integer) to service_role;
+grant execute on function public.reserve_assistant_call(uuid, integer, integer, text, bigint, bigint, bigint, bigint, integer, bigint, bigint, bigint, bigint, integer) to service_role;
 grant execute on function public.settle_assistant_usage(uuid, text, integer, integer, text, bigint, bigint, bigint, bigint, integer, bigint, bigint) to service_role;
 grant execute on function public.set_assistant_budget(text, text, bigint, text, text) to service_role;
 grant execute on function public.assistant_usage_totals(text, integer) to service_role;
@@ -586,11 +706,17 @@ commit;
 -- policy counts 1, usage_columns 26, prices_columns 8, the three settings
 -- limit columns true and settings_limits_check true, usage_checks 6 (owner,
 -- command, state, period, model, counts), prices_checks 3 (model, values,
--- set_by), all three usage indexes true, every *_fn flag true, every
--- *_service flag true, every *_anon and *_authenticated execute flag false,
--- the anon table flags false, the authenticated write flags false,
--- authenticated select true on both (RLS then limits it to nothing), and
--- limits_unset true and prices_rows 0 on a first apply (none are shipped).
+-- set_by), all three usage indexes true, every *_fn flag true (open_fn and
+-- reserve_fn are the open and the per-call reservation), every *_service
+-- flag true, every *_anon and *_authenticated execute flag false, the anon
+-- table flags false, the authenticated write flags false, authenticated
+-- select true on both (RLS then limits it to nothing), limits_unset true and
+-- prices_rows 0 on a first apply (none are shipped), no_request_reserve_fn
+-- true (the earlier per request reservation function does not exist), and
+-- the four audit_* flags true: the existing assistant_audit checks already
+-- allow a budget refusal row (outcome denied, class none, tool
+-- budget:spending, reasons request_limit, day_limit, month_limit and
+-- price_missing), so no check is widened.
 select
   to_regclass('public.assistant_usage') is not null as usage_table,
   to_regclass('public.assistant_model_prices') is not null as prices_table,
@@ -616,16 +742,20 @@ select
   to_regclass('public.assistant_usage_reserved_idx') is not null as usage_reserved_idx,
   to_regprocedure('public.assistant_usage_day(timestamptz, text)') is not null as day_fn,
   to_regprocedure('public.assistant_price_cost(bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint)') is not null as cost_fn,
-  to_regprocedure('public.reserve_assistant_usage(text, integer, bigint, bigint, text, text, integer)') is not null as reserve_fn,
+  to_regprocedure('public.open_assistant_usage(text, boolean, text, text, integer)') is not null as open_fn,
+  to_regprocedure('public.reserve_assistant_call(uuid, integer, integer, text, bigint, bigint, bigint, bigint, integer, bigint, bigint, bigint, bigint, integer)') is not null as reserve_fn,
   to_regprocedure('public.settle_assistant_usage(uuid, text, integer, integer, text, bigint, bigint, bigint, bigint, integer, bigint, bigint)') is not null as settle_fn,
   to_regprocedure('public.set_assistant_budget(text, text, bigint, text, text)') is not null as budget_fn,
   to_regprocedure('public.assistant_usage_totals(text, integer)') is not null as totals_fn,
-  has_function_privilege('service_role', 'public.reserve_assistant_usage(text, integer, bigint, bigint, text, text, integer)', 'EXECUTE') as reserve_fn_service,
+  has_function_privilege('service_role', 'public.open_assistant_usage(text, boolean, text, text, integer)', 'EXECUTE') as open_fn_service,
+  has_function_privilege('service_role', 'public.reserve_assistant_call(uuid, integer, integer, text, bigint, bigint, bigint, bigint, integer, bigint, bigint, bigint, bigint, integer)', 'EXECUTE') as reserve_fn_service,
   has_function_privilege('service_role', 'public.settle_assistant_usage(uuid, text, integer, integer, text, bigint, bigint, bigint, bigint, integer, bigint, bigint)', 'EXECUTE') as settle_fn_service,
   has_function_privilege('service_role', 'public.set_assistant_budget(text, text, bigint, text, text)', 'EXECUTE') as budget_fn_service,
   has_function_privilege('service_role', 'public.assistant_usage_totals(text, integer)', 'EXECUTE') as totals_fn_service,
-  has_function_privilege('anon', 'public.reserve_assistant_usage(text, integer, bigint, bigint, text, text, integer)', 'EXECUTE') as reserve_fn_anon,
-  has_function_privilege('authenticated', 'public.reserve_assistant_usage(text, integer, bigint, bigint, text, text, integer)', 'EXECUTE') as reserve_fn_authenticated,
+  has_function_privilege('anon', 'public.open_assistant_usage(text, boolean, text, text, integer)', 'EXECUTE') as open_fn_anon,
+  has_function_privilege('authenticated', 'public.open_assistant_usage(text, boolean, text, text, integer)', 'EXECUTE') as open_fn_authenticated,
+  has_function_privilege('anon', 'public.reserve_assistant_call(uuid, integer, integer, text, bigint, bigint, bigint, bigint, integer, bigint, bigint, bigint, bigint, integer)', 'EXECUTE') as reserve_fn_anon,
+  has_function_privilege('authenticated', 'public.reserve_assistant_call(uuid, integer, integer, text, bigint, bigint, bigint, bigint, integer, bigint, bigint, bigint, bigint, integer)', 'EXECUTE') as reserve_fn_authenticated,
   has_function_privilege('anon', 'public.settle_assistant_usage(uuid, text, integer, integer, text, bigint, bigint, bigint, bigint, integer, bigint, bigint)', 'EXECUTE') as settle_fn_anon,
   has_function_privilege('authenticated', 'public.settle_assistant_usage(uuid, text, integer, integer, text, bigint, bigint, bigint, bigint, integer, bigint, bigint)', 'EXECUTE') as settle_fn_authenticated,
   has_function_privilege('anon', 'public.set_assistant_budget(text, text, bigint, text, text)', 'EXECUTE') as budget_fn_anon,
@@ -647,4 +777,14 @@ select
   has_table_privilege('service_role', 'public.assistant_usage', 'INSERT') as usage_service_insert,
   has_table_privilege('service_role', 'public.assistant_model_prices', 'UPDATE') as prices_service_update,
   (select limit_request_micros is null and limit_day_micros is null and limit_month_micros is null from public.assistant_settings where id) as limits_unset,
-  (select count(*) from public.assistant_model_prices) as prices_rows;
+  (select count(*) from public.assistant_model_prices) as prices_rows,
+  to_regprocedure('public.reserve_assistant_usage(text, integer, bigint, bigint, text, text, integer)') is null as no_request_reserve_fn,
+  coalesce((select pg_get_constraintdef(oid) ~ 'denied' from pg_constraint
+     where conrelid = to_regclass('public.assistant_audit') and conname = 'assistant_audit_outcome_check'), false) as audit_outcome_allows_denied,
+  coalesce((select pg_get_constraintdef(oid) ~ 'none' from pg_constraint
+     where conrelid = to_regclass('public.assistant_audit') and conname = 'assistant_audit_action_class_check'), false) as audit_class_allows_none,
+  coalesce((select 'budget:spending' ~ substring(pg_get_constraintdef(oid) from '''(\^[^'']*)''') from pg_constraint
+     where conrelid = to_regclass('public.assistant_audit') and conname = 'assistant_audit_tool_check'), false) as audit_tool_allows_budget_spending,
+  coalesce((select 'month_limit' ~ substring(pg_get_constraintdef(oid) from '''(\^[^'']*)''')
+       and 'price_missing' ~ substring(pg_get_constraintdef(oid) from '''(\^[^'']*)''') from pg_constraint
+     where conrelid = to_regclass('public.assistant_audit') and conname = 'assistant_audit_reason_check'), false) as audit_reason_allows_budget_codes;

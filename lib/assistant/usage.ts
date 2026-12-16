@@ -22,7 +22,7 @@ import { formatDollars, parseDollars } from '@/lib/budget/money'
 import {
   PRICE_FIELDS,
   budgetChangeSchema,
-  requestWorstCase,
+  largestCallWorstCase,
   tokensCost,
   type BudgetCaps,
   type BudgetChange,
@@ -75,16 +75,17 @@ export const ASSISTANT_ATTEMPTS_PER_CALL = 2
 export const ASSISTANT_MAX_OPERATIONS = 1
 
 /**
- * A reservation never settled is abandoned after 10 minutes: well past the
+ * A request never settled is abandoned after 10 minutes: well past the
  * page's 180 second maximum, so a request still running is never abandoned.
- * It keeps counting at its reserved estimate.
+ * It keeps counting at its committed amount.
  */
 export const ABANDON_AFTER_SECONDS = 600
 
 export const USAGE_TIME_ZONE = BRIEFING_TIME_ZONE
 
 /**
- * Tokens per character of prompt, for the worst-case input of one attempt.
+ * Tokens per character of prompt, for the worst case of one attempt: the
+ * exact prompt about to be sent is counted at this ratio before each call.
  * Basis: Anthropic's documentation puts a Claude token at about 3.5
  * characters of English text, and these prompts are English prose and JSON,
  * so one token per character is a margin of more than three times. Text in
@@ -146,15 +147,15 @@ export const INTERPRET_USER_MAX_CHARS =
   JSON_ESCAPE_FACTOR * HISTORY_MAX_TURNS * (HISTORY_ASKED_MAX + HISTORY_UNDERSTOOD_MAX + HISTORY_RECORDS_MAX * HISTORY_RECORD_LABEL_MAX) +
   JSON_STRUCTURE_CHARS
 
-/** The longest prompt (system and user message together) one attempt may send. run.ts refuses anything longer before sending it. */
+/** The longest prompt (system and user message together) one attempt may send: the hard bound. run.ts refuses anything longer before sending it. */
 export const PROMPT_MAX_CHARS = SYSTEM_PROMPT_MAX_CHARS + RETRY_ALLOWANCE_CHARS + Math.max(ANSWER_USER_MAX_CHARS, INTERPRET_USER_MAX_CHARS)
 
-/** Tokens a prompt of this many characters may take, at the stated ratio. */
+/** Tokens a prompt of this many characters may take, at the stated ratio, with the framing allowance. */
 export function promptTokens(chars: number): number {
   return Math.ceil(chars * TOKENS_PER_CHAR) + MESSAGE_FRAMING_TOKENS
 }
 
-/** The bounded input of one attempt, in tokens. */
+/** The hard bound on one attempt's input, in tokens. Every real prompt fits under it (usage.test.ts builds the largest). */
 export const MAX_INPUT_TOKENS_PER_ATTEMPT = promptTokens(PROMPT_MAX_CHARS)
 
 /** Every cap and bound but the deadline, which run.ts adds from its own REQUEST_DEADLINE_MS. */
@@ -182,19 +183,28 @@ export const INPUT_CAP_REACHED = 'This request was larger than OLDIN sends to th
 
 export const LIMIT_LABELS: Record<LimitName, string> = { request: 'per request', day: 'daily', month: 'monthly' }
 
-/** A request refused for money: which limit, and where it can be changed. */
-export function limitReachedMessage(limit: LimitName): string {
-  return `OLDIN reserves the most a request could cost before it runs, and this one could go over the ${LIMIT_LABELS[limit]} spending limit, so nothing ran. You can change the limit on the Usage tab.`
+const callCount = (calls: number) => (calls === 0 ? 'no model calls' : calls === 1 ? '1 model call' : `${calls} model calls`)
+
+/** A request stopped at the per request limit: how many model calls it had made, and where the limit is changed. */
+export function requestLimitMessage(calls: number): string {
+  return `This request reached the per request spending limit after ${callCount(calls)}, so nothing more ran. You can change the limit on the Usage tab.`
 }
 
-export const LIMIT_MESSAGES: Record<LimitName, string> = {
-  request: limitReachedMessage('request'),
-  day: limitReachedMessage('day'),
-  month: limitReachedMessage('month'),
+/** A request stopped because its next model call could go over the daily or monthly limit. */
+export const LIMIT_MESSAGES: Record<'day' | 'month', string> = {
+  day: "This request's next model call could go over the daily spending limit, so nothing more ran. You can change the limit on the Usage tab.",
+  month: "This request's next model call could go over the monthly spending limit, so nothing more ran. You can change the limit on the Usage tab.",
 }
 
-/** Every refusal before a request is read, so the conversation does not save it as a turn. */
-export const USAGE_REFUSALS: readonly string[] = [USAGE_NOT_SET_UP, USAGE_UNAVAILABLE, BUDGET_SETTINGS_UNAVAILABLE, PRICE_NEEDED, ...Object.values(LIMIT_MESSAGES)]
+/** Every refusal for usage or money, so the conversation does not save it as a turn. */
+export const USAGE_REFUSALS: readonly string[] = [
+  USAGE_NOT_SET_UP,
+  USAGE_UNAVAILABLE,
+  BUDGET_SETTINGS_UNAVAILABLE,
+  PRICE_NEEDED,
+  ...Array.from({ length: ASSISTANT_MAX_MODEL_CALLS + 1 }, (_, calls) => requestLimitMessage(calls)),
+  ...Object.values(LIMIT_MESSAGES),
+]
 
 export function refusalLimit(refusal: ReserveRefusal): LimitName | null {
   return refusal === 'price_missing' ? null : (refusal.slice(0, -'_limit'.length) as LimitName)
@@ -232,10 +242,13 @@ export type UsageView =
       today: { heading: string; lines: FigureLine[] }
       month: { heading: string; lines: FigureLine[] }
       outstanding: string
-      limits: { name: LimitName; label: string; value: string; micros: number | null; used: string }[]
+      limits: { name: LimitName; label: string; value: string; micros: number | null; used: string | null }[]
       model: string
       prices: { model: string; inUse: boolean; setAt: string | null; fields: { field: PriceField; label: string; value: string; micros: number | null }[] }[]
+      /** How each call is reserved, settled and abandoned. */
       reservation: string
+      /** The largest single call at the current prices: the smallest per request limit that could allow any request. */
+      largestCall: string
       scope: string
     }
 
@@ -257,7 +270,7 @@ function costText(micros: number, notEstimated: number): string {
   return micros === 0 ? 'Not estimated: no price set' : `${formatDollars(micros)} (${skipped})`
 }
 
-/** What a period has committed against a limit: estimated cost of settled requests, outstanding and abandoned reservations. */
+/** What a period has committed against a limit: estimated cost of settled requests, and the committed amounts of running and abandoned ones. */
 export function committedMicros(totals: PeriodTotals): number {
   return totals.reportedCost + totals.unaccountedCost + totals.outstandingCost + totals.abandonedCost
 }
@@ -276,12 +289,12 @@ function periodLines(totals: PeriodTotals): FigureLine[] {
   lines.push({ label: 'Estimated cost of reported usage', value: costText(totals.reportedCost, totals.notEstimated) })
   if (totals.unaccountedAttempts > 0) {
     lines.push({
-      label: 'Calls with no usage reported',
-      value: `${tokens(totals.unaccountedAttempts)}, estimated at their worst case: ${costText(totals.unaccountedCost, totals.notEstimated)}`,
+      label: 'Attempts with no usage reported',
+      value: `${tokens(totals.unaccountedAttempts)}, estimated at the worst case of the prompt sent: ${costText(totals.unaccountedCost, totals.notEstimated)}`,
     })
   }
   if (totals.abandoned > 0) {
-    lines.push({ label: 'Abandoned reservations (never settled)', value: `${tokens(totals.abandoned)}, still counted at their estimate: ${formatDollars(totals.abandonedCost)}` })
+    lines.push({ label: 'Abandoned requests (never settled)', value: `${tokens(totals.abandoned)}, still counted at their committed amount: ${formatDollars(totals.abandonedCost)}` })
   }
   return lines
 }
@@ -296,28 +309,32 @@ export function usablePrice(price: StoredPrice | null): ModelPrice | null {
   return { model: price.model, input: price.input, output: price.output, cacheRead: price.cacheRead, cacheCreation: price.cacheCreation, setAt: price.setAt }
 }
 
-export function usageView(read: { ok: true; summary: UsageSummaryRead } | { ok: false; missing: boolean }, model: string, caps: Pick<BudgetCaps, 'maxModelCalls' | 'maxAttemptsPerCall' | 'maxInputTokensPerAttempt' | 'maxOutputTokensPerAttempt'>): UsageView {
+export function usageView(
+  read: { ok: true; summary: UsageSummaryRead } | { ok: false; missing: boolean },
+  model: string,
+  caps: Pick<BudgetCaps, 'maxAttemptsPerCall' | 'maxInputTokensPerAttempt' | 'maxOutputTokensPerAttempt'>,
+): UsageView {
   if (!read.ok) return { ok: false, message: read.missing ? USAGE_MISSING_VIEW : USAGE_UNREADABLE_VIEW }
   const { summary } = read
   const inUse = usablePrice(priceOf(summary.prices, model))
-  const worst = requestWorstCase({ ...caps, maxOperations: 1, deadlineMs: 0 })
-  const reserveMicros = inUse === null ? null : tokensCost(worst, inUse)
-  const limitUsed = (name: LimitName, micros: number | null): string => {
-    if (name === 'request') return reserveMicros === null ? 'Each request reserves its worst case; not estimated: no price set' : `Each request reserves up to ${formatDollars(reserveMicros)}`
+  const largest = largestCallWorstCase(caps)
+  const limitUsed = (name: LimitName, micros: number | null): string | null => {
+    if (name === 'request') return null
     const totals = name === 'day' ? summary.today : summary.thisMonth
     const used = committedMicros(totals)
     const notEstimated = totals.notEstimated > 0 ? `, plus ${totals.notEstimated === 1 ? '1 request' : `${totals.notEstimated} requests`} not estimated` : ''
     return micros === null ? `${formatDollars(used)} estimated so far${notEstimated}` : `${formatDollars(used)} of ${formatDollars(micros)} estimated so far${notEstimated}`
   }
   const models = [model, ...summary.prices.map((price) => price.model), ...summary.reportedModels].filter((name, index, all) => all.indexOf(name) === index)
+  const running = summary.today.outstanding
   return {
     ok: true,
     today: { heading: `Today, ${dayLabel(summary.day)}`, lines: periodLines(summary.today) },
     month: { heading: `This month, ${monthLabel(summary.month)}`, lines: periodLines(summary.thisMonth) },
     outstanding:
-      summary.today.outstanding === 0
-        ? 'No reservations are outstanding.'
-        : `${summary.today.outstanding === 1 ? '1 reservation is' : `${summary.today.outstanding} reservations are`} outstanding (requests still running), estimated at ${formatDollars(summary.today.outstandingCost)}.`,
+      running === 0
+        ? 'No requests are running.'
+        : `${running === 1 ? '1 request is' : `${tokens(running)} requests are`} still running, with ${summary.today.outstandingCalls === 1 ? '1 model call' : `${tokens(summary.today.outstandingCalls)} model calls`} reserved so far, committed at ${formatDollars(summary.today.outstandingCost)}.`,
     limits: (['request', 'day', 'month'] as const).map((name) => {
       const micros = name === 'request' ? summary.limits.perRequest : name === 'day' ? summary.limits.perDay : summary.limits.perMonth
       return { name, label: `${LIMIT_LABELS[name][0]!.toUpperCase()}${LIMIT_LABELS[name].slice(1)} limit`, value: micros === null ? 'No limit set' : formatDollars(micros), micros, used: limitUsed(name, micros) }
@@ -336,7 +353,11 @@ export function usageView(read: { ok: true; summary: UsageSummaryRead } | { ok: 
         }),
       }
     }),
-    reservation: `Before it runs, each request reserves its worst case: up to ${caps.maxModelCalls} model calls, ${caps.maxAttemptsPerCall} attempts each, each up to ${tokens(caps.maxInputTokensPerAttempt)} input and ${tokens(caps.maxOutputTokensPerAttempt)} output tokens. It settles to what was used when it finishes. A reservation never settled is abandoned after ${ABANDON_AFTER_SECONDS / 60} minutes and still counted at its estimate.`,
+    reservation: `Before each model call, OLDIN reserves what the request has used so far plus that call's worst case: the prompt about to be sent at ${TOKENS_PER_CHAR} token per character, and up to ${tokens(caps.maxOutputTokensPerAttempt)} output tokens, for each of up to ${caps.maxAttemptsPerCall} attempts. A call that would go over a limit is not sent. When the request finishes it settles to what was used. A request never settled is abandoned after ${ABANDON_AFTER_SECONDS / 60} minutes and still counted at its committed amount.`,
+    largestCall:
+      inUse === null
+        ? `The largest single model call cannot be shown in dollars until ${model} has input and output prices set.`
+        : `The largest single model call OLDIN can make (${caps.maxAttemptsPerCall} attempts, each with a prompt at the bound of ${tokens(caps.maxInputTokensPerAttempt)} input tokens and ${tokens(caps.maxOutputTokensPerAttempt)} output tokens) reserves ${formatDollars(tokensCost(largest, inUse))} at the current prices. A per request limit of at least that amount never refuses a request at its first call.`,
     scope: USAGE_SCOPE,
   }
 }

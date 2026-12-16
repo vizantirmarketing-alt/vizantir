@@ -247,24 +247,36 @@ log prefixes and environment variables keep their "assistant" names. Every page 
   page's 180 second `maxDuration`; model calls, loads and client sources are
   capped at the time remaining (`lib/assistant/run.ts`).
 - Usage and budgets (migration `0040`, applied before the code that reads
-  it is deployed): every OLDIN request reserves its worst case before any
-  model call (3 model calls, 2 attempts each, a bounded input per attempt
-  from the real constants at 1 token per character, 1,024 output tokens)
-  and settles on every exit with the provider-reported tokens, counting any
-  attempt with no reported usage at its worst case, never zero. Caps in
-  code (`ASSISTANT_CAPS`): 3 model calls, 1 operation, the 165 second
-  deadline. The SDK's retries are off for OLDIN's client; its one retry is
-  made in `lib/assistant/model.ts` so each attempt is observed. Money is
-  integer micro-dollars. Prices per model and the per request, daily and
-  monthly limits (Los Angeles day and month) are set only by the owner on
-  the Usage tab, none shipped; a limit with no price refuses. A reservation
-  never settled is abandoned after 10 minutes and still counts. Only
-  OLDIN's own calls are tracked: not the briefing, outreach drafting,
-  report analysis or the site chat, and not the Anthropic account. The
-  reusable core is `lib/budget/` (imports only itself and zod); the
+  it is deployed): every OLDIN request opens its usage row before any
+  model call, reserving nothing. Immediately before each model call, code
+  reserves that call from the exact prompt about to be sent (its
+  characters at 1 token per character plus framing, and 1,024 output
+  tokens, times 2 attempts) on top of what the request has used so far,
+  under one advisory lock (`reserve_assistant_call`), and refuses the call
+  when that would pass the per request limit, or, with every other
+  request's committed amount, the daily or monthly limit. A refusal part
+  way through refuses the request and settles what was used. Every exit
+  settles with the provider-reported tokens, counting any attempt with no
+  reported usage at the worst case of the prompt it sent, never zero. A
+  budget refusal writes an audit row (the command code, or
+  `budget:spending` before routing) and shows in Activity. Caps in code
+  (`ASSISTANT_CAPS`): 3 model calls, 2 attempts each, 1 operation, the 165
+  second deadline, and a hard bound on one attempt's input built from the
+  real constants (a longer prompt is not sent). The SDK's retries are off
+  for OLDIN's client; its one retry is made in `lib/assistant/model.ts` so
+  each attempt is observed. Money is integer micro-dollars. Prices per
+  model and the per request, daily and monthly limits (Los Angeles day and
+  month) are set only by the owner on the Usage tab, none shipped; a limit
+  with no price refuses. A request never settled is abandoned after 10
+  minutes and still counts at its committed amount. Only OLDIN's own calls
+  are tracked: not the briefing, outreach drafting, report analysis or the
+  site chat, and not the Anthropic account. The reusable core is
+  `lib/budget/` (imports only itself and zod; the per-call rule, the
+  in-memory store and the shared case table `call-cases.json`); the
   Vizantir wiring is `lib/assistant/usage.ts` and `usage-store.ts`. A
   dev-only check on a throwaway local PostgreSQL is
-  `scripts/dev/usage-budget-pg-check.sh` (not in the test run).
+  `scripts/dev/usage-budget-pg-check.sh` (not in the test run); it runs
+  the same case table against the real function.
 - Client summaries (`lib/assistant/clients.ts`) never send Search Console
   query text, page URLs or paths, contact emails or reporting notes to the
   model: totals, counts and states only.

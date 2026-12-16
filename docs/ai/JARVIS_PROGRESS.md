@@ -2694,11 +2694,13 @@ unchanged.
 
 **Not verified:** against the live model, and in a browser.
 
-## O1, implemented, not committed: usage tracking and budgets
+## O1, committed (`229adbd`), not deployed: usage tracking and budgets
 
-Branch `oldin/o1-usage-budgets`. Not committed by this session, not merged,
-not deployed. Migration `0040` is written and has not been applied to any
-real or remote database. No new dependency.
+Branch `oldin/o1-usage-budgets`. The first version is commit `229adbd`. The
+revision below (a reservation per model call, from review) is on the same
+branch and not committed. Not merged, not deployed. Migration `0040` was
+edited in place for the revision; it has not been applied to any real or
+remote database. No new dependency.
 
 **Goal:** reliable usage accounting and spending limits, enforced by code
 outside the model, before any multi-command work is built on top. OLDIN
@@ -2712,9 +2714,10 @@ limit, a price or a cap.
   read and cache creation tokens and the model name it reported. An attempt
   that may have reached the provider without usage coming back (a timeout,
   an abort, a connection error, any error status, a response with no usage)
-  is unaccounted and counted at its worst case, never zero. Only an attempt
-  known not to have been sent (no API key, refused by a cap or by the
-  budget) counts nothing. `lib/briefing/model.ts` and every other client are
+  is unaccounted and counted at the worst case of the attempt that was
+  sent (its prompt at the ratio, plus the output cap), never zero. Only an
+  attempt known not to have been sent (no API key, refused by a cap or by
+  the budget) counts nothing. `lib/briefing/model.ts` and every other client are
   unchanged.
 - **Hard caps in code** (`ASSISTANT_CAPS` in `run.ts`, from `usage.ts`),
   one budget object per request, passed to every model call:
@@ -2727,9 +2730,8 @@ limit, a price or a cap.
     orchestration work has a counter to raise deliberately.
   - execution time: the existing 165 second `REQUEST_DEADLINE_MS`, the
     single source.
-  - input per attempt: the bound below. A prompt longer than it is refused
-    before sending (`model_input_cap`), so the reservation's estimate is
-    one that is enforced, not assumed.
+  - input per attempt: the hard bound below. A prompt longer than it is
+    refused before sending (`model_input_cap`).
   - no retry beyond the one each check already allows.
 - **Money** (`lib/budget/money.ts`): integer micro-dollars. Products are
   formed in BigInt and rounded up to a whole micro-dollar per category;
@@ -2740,14 +2742,33 @@ limit, a price or a cap.
   conservative choice, in the code and here).
 - **Limits:** per request, per day and per month (Los Angeles day and
   month), each optional, none shipped.
-- **Reservation before execution** (`reserve_assistant_usage`): after
-  authorize, the switches and the rate limit, before the routing call. Under
-  one advisory lock it abandons stale reservations, reads the limits and
-  the price, computes the worst case, adds the day's and month's settled
-  spending and outstanding reservations, and inserts a reserved row or
-  returns which limit would be passed. With no limit set it still inserts
-  the row. A row with no estimate (no price when it ran) still counts
-  against a limit set later, at the current price.
+- **Opening a request** (`open_assistant_usage`): after authorize, the
+  switches and the rate limit, before the routing call, the request's row
+  is created, so every request is recorded. Opening reserves nothing. It
+  fails closed as before: not set up, settings unreadable, usage
+  unreadable.
+- **A reservation per model call** (`reserve_assistant_call`, from the
+  model-call wrapper in `run.ts`): immediately before each call, from the
+  exact system prompt and user message about to be sent. The call's worst
+  case is their character count at the ratio plus the framing allowance,
+  plus the output cap, times the 2 attempts one call may make. Under one
+  advisory lock the function abandons stale requests, reads the limits and
+  prices, and computes the request's committed amount: the estimated cost
+  of what it has used so far (provider-reported tokens by category at the
+  reported model's price, or the requested model's when that has none, and
+  unaccounted attempts with their estimate) plus the next call's worst
+  case. It refuses with the limit's code when that passes the per request
+  limit, or, added to every other request's committed amount for the same
+  day or month, the daily or monthly limit. Otherwise it stores the
+  used-so-far figures and the committed amount on the row and the call is
+  sent. A limit with no price refuses with `price_missing`. A settled,
+  abandoned, confirm-click or unknown row is refused and nothing changes
+  (the request stops as "usage could not be recorded"). A row with no
+  estimate still counts against a limit set later, at the current price.
+- **A refusal part way through** (the routing call ran, the answering call
+  would pass a limit) refuses the request with the limit's message and
+  settles the row with what was really used. Nothing after it runs: a
+  prospect list is not shown either.
 - **Settlement on every exit** (`settle_assistant_usage`, from a `finally`
   in `handleAssistantRequest`): refusals, model errors and timeouts
   included. Provider-reported tokens and their estimated cost, and the
@@ -2756,23 +2777,40 @@ limit, a price or a cap.
   nothing. A failed settle is logged (`usage_settle_failed`) and the reply
   is unchanged; the reservation is then abandoned and keeps counting.
 - **Abandon bound:** 600 seconds (10 minutes), well past the page's 180
-  second maximum, so a running request is never abandoned. An abandoned
-  reservation counts at its reserved estimate and is shown as estimated.
-- **Day and month:** a request belongs to the Los Angeles day and month of
-  its reservation time for reserving, settling, abandoning and
-  summarising. Settling after midnight does not move it.
+  second maximum, so a running request is never abandoned. A running or
+  abandoned request counts at its stored committed amount (used so far
+  plus the call in flight).
+- **Day and month:** a request belongs to the Los Angeles day and month it
+  was opened in, for every call it reserves, for settling, abandoning and
+  summarising. A call after midnight does not move it.
 - **Confirm clicks** (research, remember) make no model call. They are
-  recorded with zero calls and are never refused for money.
-- **Fail closed, each with its own message, nothing run:** usage tracking
-  not set up (0040 missing), usage not recordable, the limits and prices
-  unreadable, and a dollar limit set with no price for the model in use. A
-  request over a limit says which limit and that it can be changed on the
-  Usage tab. These refusals are not saved as conversation turns.
+  recorded with zero calls, reserve nothing and are never refused for
+  money.
+- **Fail closed, each with its own message:** usage tracking not set up
+  (0040 missing), usage not recordable, the limits and prices unreadable,
+  and a dollar limit set with no price for the model in use. A request over
+  the per request limit says it reached the limit and how many model calls
+  it had made; over the daily or monthly limit it says the next call could
+  go over that limit. Each says the limit is changed on the Usage tab.
+  These refusals are not saved as conversation turns. The fail-closed
+  messages are unchanged from `229adbd`.
+- **Budget refusals in Activity:** each refusal for money writes one audit
+  row: tool the command code, or `budget:spending` before the command is
+  known; class `none`, phase `read`, outcome `denied`, reason
+  `request_limit`, `day_limit`, `month_limit` or `price_missing`. These
+  codes fit the existing 0037 to 0039 checks, so no check was widened; the
+  proof row confirms it. Activity reads "Spending limit: Refused: the daily
+  limit would be exceeded". No amount in the row. If the row cannot be
+  written the request is still refused with the same message.
 - **Usage tab** (sixth tab, `?view=usage`): today and this month as plain
   figures (requests, model calls, provider-reported tokens, estimated cost
-  or "not estimated"), outstanding and abandoned reservations, each limit
-  with how much is used, the prices per model (the one in use and any the
-  provider reported), what each request reserves, and the scope line. The
+  or "not estimated"), the requests still running with the model calls
+  they have reserved and their committed amount, abandoned requests, each
+  limit with how much is used, the prices per model (the one in use and
+  any the provider reported), how each call is reserved, one line with the
+  largest single call at the current prices (or that it cannot be shown
+  with no price), and the scope line. No line states a per request worst
+  case. The
   owner sets or clears each price and limit there through the page's own
   server action behind `requireIntelUser`, validated with bounds ($0 to
   $1,000 per million tokens; more than $0 to $10,000 for a limit) in code
@@ -2782,6 +2820,39 @@ limit, a price or a cap.
   row.
 - **Name:** the page heading, its title and the Intel navigation label
   read OLDIN; the page intro names it.
+
+### Revision from review: a reservation per model call (not committed)
+
+**The finding.** The first version reserved each request's theoretical
+maximum before anything ran: 3 calls x 2 attempts x an 82,268 token input
+bound, about $1.57 at $3 and $15 per million, against real use of a few
+thousand tokens. So a per request limit refused every request or none, a
+$5 daily limit started refusing once about $3.43 was really spent, and
+raising the operations cap would have multiplied the reservation. The
+unit was wrong.
+
+**What changed.**
+- Opening a request records its row and reserves nothing.
+- Each model call is reserved immediately before it is sent, from its
+  exact prompt: used so far plus that call's worst case, under the
+  advisory lock, checked against all three limits (above).
+- An unaccounted attempt is estimated from the prompt that was sent, not
+  the hard bound.
+- A refusal part way through refuses the request, settles what was used
+  and runs nothing more.
+- Budget refusals write an audit row and show in Activity.
+- The per request message says how many model calls the request had made.
+- The Usage tab shows the running requests and their reserved calls, and
+  the largest single call at the current prices; the per request worst
+  case line is gone.
+- The rule lives in `lib/budget` (`decideCall`, the in-memory store) and in
+  `reserve_assistant_call`; a shared case table keeps them in step.
+- Removed: `reserve_assistant_usage`, `requestWorstCase`,
+  `decideReservation`, `RequestBudget.inputFits`, the "each request
+  reserves up to" line, and the tests of the per request worst case
+  (listed in the report). The largest-prompt test is kept.
+- Caps unchanged: 3 model calls, 2 attempts per call, 1 operation, the 165
+  second deadline, the 82,268 token hard bound, 1,024 output tokens.
 
 ### Scope of the limits
 
@@ -2803,7 +2874,7 @@ half a second, inside the same per-call time limit and abort signal; no
 retry is started with under 2 seconds left. The owner sees the same
 behaviour. The worst case counts two attempts per call.
 
-### The worst case and the token ratio
+### The worst case of one call and the token ratio
 
 - One stated ratio, `TOKENS_PER_CHAR = 1`. Basis: Anthropic's
   documentation puts a token at about 3.5 characters of English; these
@@ -2811,35 +2882,46 @@ behaviour. The worst case counts two attempts per call.
   three times. Text in some other scripts, or emoji, can take more than one
   token per character, so a prompt made mostly of such text could exceed
   the estimate. The settled amount is always what the provider reports.
-- The bound is built from the real constants, not copied numbers: the
-  longest system prompt (routing with its conversation rules, or an answer
-  with every rule set added together), a retry allowance (its template and
-  up to the model's own previous reply), and the longest user message
-  (`CONTEXT_MAX_CHARS`, `INSTRUCTION_MAX`, the history bounds, the memory
-  bounds, the longest task and the time). Text that may be JSON-escaped is
-  counted at twice its length.
-- Today: 82,168 characters, so 82,268 input tokens per attempt with 100 for
-  framing, and 1,024 output (`max_tokens`). A request reserves 3 calls x 2
-  attempts: 493,608 input and 6,144 output tokens. At $3 and $15 per
-  million that is $1.572984, so a per request limit below that refuses
-  every request; the Usage tab shows the amount.
-- A test builds the largest real prompts the pipeline can make (routing
-  with the most turns, and every answering command with the largest data,
-  turns, memory and a retry) and checks each fits.
+- Each call is reserved from its real prompt: (characters x 1 + 100
+  framing) input tokens and 1,024 output tokens, times 2 attempts.
+- The hard bound on one attempt is still built from the real constants:
+  the longest system prompt, a retry allowance and the longest user message
+  (`CONTEXT_MAX_CHARS`, `INSTRUCTION_MAX`, the history and memory bounds,
+  the longest task and the time), with text that may be JSON-escaped at
+  twice its length. Today 82,168 characters, so 82,268 input tokens. A
+  prompt over it is refused before sending. A test builds the largest real
+  prompts (routing with the most turns, and every answering command with
+  the largest data, turns, memory and a retry) and checks each fits.
+- The largest single call: 2 x (82,268 input + 1,024 output) tokens. At
+  example prices of $3 and $15 per million (an example, not a price set
+  anywhere) that is $0.524328. The Usage tab shows it at the owner's
+  prices: a per request limit at least that large never refuses a request
+  at its first call.
+- A typical request, measured on the test fixture (a briefing summary): a
+  routing prompt of 11,893 tokens and an answering prompt of 21,591 tokens
+  at the ratio. At the example prices the first reservation is $0.102078
+  and the second (the routing call's reported usage plus the answer's worst
+  case) at most about $0.16, against $1.572984 for every request under the
+  first version. It settles at what the provider reports.
 
 ### Schema (0040)
 
 - `assistant_usage`: one row per request (owner, command code, state,
   Los Angeles day and month, model and reported model, calls, attempts,
-  reserved tokens and estimate, reported tokens in four categories and
-  their estimate, unaccounted attempts, tokens and estimate, settled
-  estimate, the prices used, created and settled). No instruction, answer
-  or record text.
+  the worst case of the call reserved last and the committed amount,
+  reported tokens in four categories and their estimate (running figures
+  while it runs, final once settled), unaccounted attempts, tokens and
+  estimate, settled estimate, the prices used, created and settled). No
+  instruction, answer or record text. The columns are the same 26 as in
+  `229adbd`.
 - `assistant_model_prices`: prices per model name.
 - `assistant_settings`: three limit columns.
 - Functions: `assistant_usage_day`, `assistant_price_cost`,
-  `reserve_assistant_usage`, `settle_assistant_usage`,
-  `set_assistant_budget`, `assistant_usage_totals`. RLS on, one
+  `open_assistant_usage`, `reserve_assistant_call`,
+  `settle_assistant_usage`, `set_assistant_budget`,
+  `assistant_usage_totals` (now with `outstandingCalls`). The per request
+  `reserve_assistant_usage` of `229adbd` is gone; the proof row checks it
+  does not exist. RLS on, one
   service_role policy each, explicit grants, anon revoked, every function
   executable by service_role only, re-runnable, and a final proof SELECT
   over every table, column, check, index, function and privilege.
@@ -2858,62 +2940,74 @@ tab before any limit.
 verification): `lib/budget/budget.test.ts`, `lib/assistant/usage.test.ts`,
 and the "usage" block of `lib/assistant/assistant.test.ts`, using the
 in-memory store `lib/budget/memory-store.ts`:
-- the call, operation and input caps refuse in code with their messages
-  and logged reasons
-- requests over the per request, daily and monthly limits are refused
-  before any model call
-- two reservations at once over a limit: exactly one succeeds, and without
-  the lock both would (the race is real)
-- settle is idempotent; an abandoned reservation still counts
-- usage not set up, usage unreadable, settings unreadable, a limit with no
-  price: each refuses with its own message and runs nothing
-- no price and no limit: requests run and are recorded
-- nothing the model returns, no memory note and no request field changes a
-  limit, a price or a cap; the pipeline is given reserve and settle only
-- micro-dollar arithmetic over a million rows, with no drift
-- unknown usage is never zero; retries are counted; every token category
-  is priced, cache at the input price when unset
-- the day and month boundaries (23:59:59, month end, both daylight saving
-  days, a leap day, settling after midnight)
-- the largest real prompts fit under the per-attempt estimate
-- the budget core's import boundary
-- all existing tests, run with the usage store wired in
+- a typical request (a routing call and one answering call) reserves its
+  routing call alone, then the routing call's reported usage plus the
+  answer's worst case, both well under a 25 cent per request limit, and
+  settles at the reported usage
+- the per request, daily and monthly limits refuse at the first call and
+  at a later call; a refusal after the routing call settles the routing
+  call's real usage and runs nothing else; a prospect list is refused too
+- an unaccounted attempt is estimated from the prompt that was sent
+- two requests at once under one daily limit: the second is refused at its
+  first call while the first is in flight, and the first finishes; in the
+  store, two calls at once over a limit: exactly one, and both without the
+  lock
+- a second call on the same request counts what the first used, not its
+  own earlier reservation; the used-so-far figures are on the row and the
+  totals read them
+- every fail-closed message unchanged, at open and at a later call
+- the model's reply, a memory note, loaded data and request fields cannot
+  change a limit, a price or a cap; the pipeline is given open, reserve
+  call and settle only
+- budget refusals write their audit row with the right codes, and a failed
+  audit write still refuses with the same message; Activity reads them in
+  plain words
+- all 16 commands, through the rest of the file, with no limit set
+- the 28 cases of the shared case table (`lib/budget/call-cases.json`)
+- micro-dollars over a million rows, day and month boundaries, the
+  largest real prompts under the hard bound, the import boundary
 
 **Against a real local PostgreSQL 16.10** (`scripts/dev/usage-budget-pg-check.sh`,
-114 checks, all passed): a throwaway cluster created with `initdb` in a
+189 checks, all passed): a throwaway cluster created with `initdb` in a
 temporary directory, listening on a Unix socket only, with the
-scaffolding in `scripts/dev/usage-budget-pg-scaffold.sql` (the anon,
-authenticated and service_role roles, `auth.role()`, a stub
-`prospect_runs`), then 0037 to 0040 applied in order, and the cluster
-deleted at the end. Never Supabase, never `.env.local`.
-- the proof SELECT on a first apply returns the expected row, every column
-- 0040 applies a second time without error
-- two connections reserving at the same moment against a day limit only
-  one fits under: exactly one succeeded in 40 of 40 trials; with the lock
-  removed (a copy of the function) both succeeded in 5 of 5
-- the advisory lock is held inside the transaction and gone after commit;
-  a second reservation waits on it until the first commits
-- a reservation that fails inside the function leaves no row, and its
-  abandon step rolls back too; a failure after it in the same transaction
-  rolls the row back
-- settle is idempotent: the second returns false and the row is unchanged;
-  reported and unaccounted are stored apart and summed
-- an abandoned reservation counts at its estimate (the next is refused),
-  is never settled, and shows as abandoned in the totals
-- a setting change and its audit row commit together: an audit row that
-  cannot be written leaves the setting unchanged; out-of-range values are
-  refused
-- anon and authenticated cannot execute any of the functions or write
-  either table (authenticated may select, and RLS shows it nothing);
-  service_role can reserve, change a setting with its audit row, and read
-  the totals
-- the database rounds money as the code does (the same figures)
-- the Los Angeles day of the same boundary instants, and a reservation at
-  23:59:59 on Dec 31 settled after midnight keeps its day and month
-- a dollar limit with no price refuses; a confirm click is not blocked
+scaffolding in `scripts/dev/usage-budget-pg-scaffold.sql`, 0037 to 0040
+applied in order, the case runner `scripts/dev/usage-budget-pg-cases.sql`,
+and the cluster deleted at the end. Never Supabase, never `.env.local`.
+- the proof row on a first apply, every column, and on a second apply the
+  same row (60 columns)
+- two connections reserving a call at the same moment under a daily limit
+  only one fits: exactly one allowed in 40 of 40 trials; with the lock
+  removed (a copy of the function with a pause between read and write)
+  both allowed in 5 of 5
+- the lock is held inside the transaction and gone after commit; a second
+  call reservation waits on it until the first commits
+- a second call on the same request: allowed when used so far plus its
+  worst case fits the per request limit exactly, refused one over, and the
+  refusal changes nothing
+- the used-so-far figures a reservation writes are what the totals read
+  and what another request's later reservation counts
+- a reservation against a settled row, an abandoned row, a confirm click's
+  row or an unknown id is refused and changes nothing
+- settle after a mid-request refusal records the routing call's real usage
+  once; a second settle changes nothing
+- the 28 shared cases against the real function agree with the in-memory
+  store
+- opening records the row and reserves nothing, and is never refused by a
+  limit; an open that fails leaves nothing, and its abandon step rolls
+  back; a settings row that cannot be read refuses open and the call
+- an abandoned request counts at its committed amount and is never
+  settled
+- settle is idempotent; a setting change and its audit row commit
+  together; money rounding and the Los Angeles day boundaries as before
+- anon and authenticated cannot execute any function or write either
+  table; service_role can open, reserve a call, change a setting with its
+  audit row and read the totals
+- a budget refusal's audit row fits the existing checks, with and without
+  a command code, and an amount cannot be written as a reason
 
-**Also:** typecheck clean, lint 0 errors and 297 warnings before and
-after (same lines), 1,518 tests passed and 0 failed across 77 files,
+**Also:** typecheck clean; lint 0 errors and 297 warnings after (the same
+count as `229adbd`, measured in the previous session, not re-measured
+before this revision); 1,575 tests passed and 0 failed across 78 files;
 `pnpm build` succeeded.
 
 ### Not verified
@@ -2926,6 +3020,8 @@ after (same lines), 1,518 tests passed and 0 failed across 77 files,
   and "settings unreadable" (PostgREST's PGRST202 and the function's
   `settings_row_missing`) are from the existing pattern, not observed.
 - The real tokenizer: the ratio is a stated estimate, not measured.
+- The typical request figures come from the test fixture's prompts, not
+  from a request against real data.
 
 ### Limitations
 
@@ -2940,14 +3036,23 @@ after (same lines), 1,518 tests passed and 0 failed across 77 files,
   amount is still exact from the provider.
 - The limits are global to OLDIN, not per owner; each row records its
   owner.
+- A running request keeps its last call's worst case in its committed
+  amount until its next reservation or its settle, so between calls it is
+  counted a little high, never low.
+- "Model calls reserved" on the Usage tab counts every call a running
+  request has reserved, not only the one in flight.
 
 ### Reusable core
 
 `lib/budget/` is self-contained: `money.ts` (micro-dollar arithmetic),
 `period.ts` (day and month in a given time zone), `usage.ts` (caps, the
-worst case, the reservation rule, settle pricing, usage types, the store
-interface and the bounded change schema) and `memory-store.ts` (an
-in-memory store with the same rules). It imports only its own files and
+worst case of one call, the per-call rule with its running figures and
+the three limit checks, the price_missing rule, settle pricing, usage
+types, the store interface and the bounded change schema),
+`memory-store.ts` (an in-memory store with the same rules as the
+database functions, abandon handling and period attribution included)
+and `call-cases.json` (the shared case table both the unit tests and the
+PostgreSQL check run). It imports only its own files and
 zod; the time zone, the model name and every bound are passed in.
 `lib/budget/budget.test.ts` fails if it imports any business directory.
 The Vizantir wiring stays outside it: `lib/assistant/usage.ts` (bounds
@@ -2997,7 +3102,8 @@ Pieces already close to generic, described only (nothing was refactored):
    any limit, and check one request appears under Usage.
 2. Next milestone: multi-command orchestration, built on this budget. It
    raises `ASSISTANT_MAX_OPERATIONS` and `ASSISTANT_MAX_MODEL_CALLS`
-   deliberately, and the reservation's worst case grows with them.
+   deliberately. Each call reserves only itself from its own prompt, so
+   raising the caps does not multiply any reservation.
 3. Owner exercises the research requests switch, cancel-on-off with a real
    waiting run, and a research request confirmed from a conversation.
 4. Latest against earlier evidence after a research rerun, since it affects

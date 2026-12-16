@@ -27,6 +27,7 @@ import {
   BUDGET_PRICE_RANGE,
   LIMIT_MESSAGES,
   MAX_INPUT_TOKENS_PER_ATTEMPT,
+  requestLimitMessage,
   PROMPT_MAX_CHARS,
   TOKENS_PER_CHAR,
   USAGE_MISSING_VIEW,
@@ -86,7 +87,7 @@ function maxHistory(): HistoryTurn[] {
   }))
 }
 
-describe('the largest prompts the pipeline can build fit under the worst case of one attempt', () => {
+describe('the largest prompts the pipeline can build fit under the hard bound on one attempt', () => {
   it('routing, with the longest instruction and the most earlier turns', async () => {
     const { callModel, prompts } = capture(['{"command": "current_time", "params": {}}'])
     await interpretInstruction(callModel, fill(INSTRUCTION_MAX), maxHistory())
@@ -133,6 +134,7 @@ function totals(over: Partial<UsageSummaryRead['today']> = {}): UsageSummaryRead
     reportedCost: 0,
     unaccountedCost: 0,
     outstanding: 0,
+    outstandingCalls: 0,
     outstandingCost: 0,
     abandoned: 0,
     abandonedCost: 0,
@@ -160,13 +162,14 @@ describe('the Usage tab', () => {
     assert.equal(view.today.heading, 'Today, December 8, 2026')
     assert.equal(view.month.heading, 'This month, December 2026')
     assert.equal(view.scope, USAGE_SCOPE)
-    assert.match(view.limits[0]!.used, /not estimated: no price set/)
+    assert.equal(view.limits[0]!.used, null, 'no line states a per request worst case')
+    assert.equal(view.largestCall, 'The largest single model call cannot be shown in dollars until test-model has input and output prices set.')
     assert.deepEqual(view.limits.map((limit) => [limit.label, limit.value]), [['Per request limit', 'No limit set'], ['Daily limit', 'No limit set'], ['Monthly limit', 'No limit set']])
     assert.deepEqual(view.prices.map((price) => [price.model, price.inUse, price.fields.map((field) => field.value)]), [['test-model', true, ['Not set', 'Not set', 'Not set: priced at the input price', 'Not set: priced at the input price']]])
   })
 
-  it('with prices and limits: reported and unaccounted apart, outstanding and abandoned shown as estimated, each limit with how much is used', () => {
-    const today = totals({ requests: 3, modelCalls: 5, attempts: 6, reported: { input: 1000, output: 100, cacheRead: 0, cacheCreation: 0 }, unaccountedAttempts: 1, unaccounted: { input: 9, output: 9, cacheRead: 0, cacheCreation: 0 }, reportedCost: 4_500, unaccountedCost: 1_000, outstanding: 1, outstandingCost: 2_000, abandoned: 1, abandonedCost: 3_000 })
+  it('with prices and limits: reported and unaccounted apart, running and abandoned requests at their committed amount, each limit with how much is used', () => {
+    const today = totals({ requests: 3, modelCalls: 5, attempts: 6, reported: { input: 1000, output: 100, cacheRead: 0, cacheCreation: 0 }, unaccountedAttempts: 1, unaccounted: { input: 9, output: 9, cacheRead: 0, cacheCreation: 0 }, reportedCost: 4_500, unaccountedCost: 1_000, outstanding: 1, outstandingCalls: 2, outstandingCost: 2_000, abandoned: 1, abandonedCost: 3_000 })
     const view = usageView(
       { ok: true, summary: summary({ today, thisMonth: today, limits: { perRequest: 5_000_000, perDay: 1_000_000, perMonth: null }, prices: [{ model: 'test-model', input: 3_000_000, output: 15_000_000, cacheRead: null, cacheCreation: null, setAt: '2026-12-08T18:00:00Z' }], reportedModels: ['other-model'] }) },
       'test-model',
@@ -175,11 +178,19 @@ describe('the Usage tab', () => {
     assert.ok(view.ok)
     const lines = Object.fromEntries(view.today.lines.map((line) => [line.label, line.value]))
     assert.equal(lines['Estimated cost of reported usage'], '$0.0045')
-    assert.equal(lines['Calls with no usage reported'], '1, estimated at their worst case: $0.001')
-    assert.equal(lines['Abandoned reservations (never settled)'], '1, still counted at their estimate: $0.003')
-    assert.match(view.outstanding, /^1 reservation is outstanding \(requests still running\), estimated at \$0\.002\.$/)
+    assert.equal(lines['Attempts with no usage reported'], '1, estimated at the worst case of the prompt sent: $0.001')
+    assert.equal(lines['Abandoned requests (never settled)'], '1, still counted at their committed amount: $0.003')
+    assert.equal(view.outstanding, '1 request is still running, with 2 model calls reserved so far, committed at $0.002.')
     assert.equal(view.limits[1]!.used, '$0.0105 of $1.00 estimated so far')
-    assert.match(view.limits[0]!.used, /^Each request reserves up to \$\d/)
+    assert.equal(view.limits[0]!.used, null, 'no line states a per request worst case')
+    // The hard bound at $3 and $15 per million: 2 x 82,268 input and 2 x 1,024 output tokens.
+    assert.equal(MAX_INPUT_TOKENS_PER_ATTEMPT, 82_268)
+    assert.equal(
+      view.largestCall,
+      'The largest single model call OLDIN can make (2 attempts, each with a prompt at the bound of 82,268 input tokens and 1,024 output tokens) reserves $0.524328 at the current prices. A per request limit of at least that amount never refuses a request at its first call.',
+    )
+    assert.match(view.reservation, /^Before each model call, OLDIN reserves what the request has used so far plus that call's worst case/)
+    assert.doesNotMatch(view.reservation, /\$|493,608|up to 3 model calls/, 'no per request worst case')
     assert.deepEqual(view.prices.map((price) => price.model), ['test-model', 'other-model'])
   })
 
@@ -200,7 +211,11 @@ describe('the Usage tab', () => {
   it('a budget refusal names its limit and the Usage tab, with no em dash anywhere', () => {
     assert.match(LIMIT_MESSAGES.day, /daily spending limit/)
     assert.match(LIMIT_MESSAGES.month, /monthly spending limit/)
-    assert.match(LIMIT_MESSAGES.request, /per request spending limit/)
+    assert.equal(requestLimitMessage(0), 'This request reached the per request spending limit after no model calls, so nothing more ran. You can change the limit on the Usage tab.')
+    assert.equal(requestLimitMessage(1), 'This request reached the per request spending limit after 1 model call, so nothing more ran. You can change the limit on the Usage tab.')
+    assert.equal(requestLimitMessage(2), 'This request reached the per request spending limit after 2 model calls, so nothing more ran. You can change the limit on the Usage tab.')
+    // Every count a request can reach is a refusal the conversation does not save.
+    for (let calls = 0; calls <= ASSISTANT_MAX_MODEL_CALLS; calls++) assert.ok(USAGE_REFUSALS.includes(requestLimitMessage(calls)))
     for (const message of [...USAGE_REFUSALS, USAGE_SCOPE]) {
       assert.match(message, /\S/)
       assert.doesNotMatch(message, /—|agency/i)

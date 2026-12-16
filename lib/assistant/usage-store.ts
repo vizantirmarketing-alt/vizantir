@@ -3,8 +3,10 @@ import 'server-only'
 /**
  * Production store for OLDIN's usage and budgets (migration 0040).
  *
- * run.ts gets only reserve and settle (createUsageStore): one database
- * function each, under the database's advisory lock. The page gets the
+ * run.ts gets only open, reserveCall and settle (createUsageStore): one
+ * database function each, under the database's advisory lock. Open records
+ * the request's row; reserveCall reserves one model call immediately before
+ * it is sent. The page gets the
  * summary and the owner's one write (createUsageAdminStore):
  * set_assistant_budget, which changes one limit or one price and writes its
  * audit row in one transaction. Nothing here throws. A missing table, column
@@ -14,39 +16,70 @@ import 'server-only'
 
 import { z } from 'zod'
 
-import type { BudgetChange, PeriodTotals, ReserveResult, SettleResult, UsageStore } from '@/lib/budget/usage'
+import { RESERVE_REFUSALS, type BudgetChange, type CallReserveResult, type OpenResult, type PeriodTotals, type ReserveRefusal, type SettleResult, type UsageStore } from '@/lib/budget/usage'
 import { MISSING_CODES } from '@/lib/assistant/conversations-store'
 import { settingCode, type StoredPrice, type UsageAdminStore, type UsageSummaryRead } from '@/lib/assistant/usage'
 import { createSupabaseServiceRole } from '@/lib/supabase/service'
 
 const missing = (error: { code?: string } | null): boolean => error?.code !== undefined && MISSING_CODES.has(error.code)
 
-const reserveSchema = z.union([
-  z.object({ id: z.string().uuid() }),
-  z.object({ refusal: z.enum(['request_limit', 'day_limit', 'month_limit', 'price_missing']) }),
+const openSchema = z.object({ id: z.string().uuid() })
+const callSchema = z.union([
+  z.strictObject({ committed: z.number().int().min(0).nullable() }),
+  z.strictObject({ refusal: z.enum(RESERVE_REFUSALS as [ReserveRefusal, ...ReserveRefusal[]]) }),
+  z.strictObject({ closed: z.literal(true) }),
 ])
+
+/** A database error inside open or reserveCall: the schema missing, the settings unreadable, or anything else. */
+function failure(error: { code?: string; message?: string }): { kind: 'missing' } | { kind: 'settings_unreadable' } | { kind: 'error' } {
+  if (missing(error)) return { kind: 'missing' }
+  // The settings row or its limit and price columns could not be read inside the function.
+  return /settings_row_missing|assistant_settings|assistant_model_prices/.test(error.message ?? '') ? { kind: 'settings_unreadable' } : { kind: 'error' }
+}
 
 export function createUsageStore(): UsageStore {
   return {
-    async reserve(request): Promise<ReserveResult> {
+    async open(request): Promise<OpenResult> {
       try {
-        const { data, error } = await createSupabaseServiceRole().rpc('reserve_assistant_usage', {
+        const { data, error } = await createSupabaseServiceRole().rpc('open_assistant_usage', {
           p_owner: request.owner,
-          p_calls: request.calls,
-          p_worst_input: request.worst.input,
-          p_worst_output: request.worst.output,
+          p_confirm: request.confirm,
           p_model: request.model,
           p_time_zone: request.timeZone,
           p_abandon_after_seconds: request.abandonAfterSeconds,
         })
-        if (error) {
-          if (missing(error)) return { kind: 'missing' }
-          // The settings row or its limit and price columns could not be read inside the function.
-          return /settings_row_missing|assistant_settings|assistant_model_prices/.test(error.message ?? '') ? { kind: 'settings_unreadable' } : { kind: 'error' }
-        }
-        const parsed = reserveSchema.safeParse(data)
+        if (error) return failure(error)
+        const parsed = openSchema.safeParse(data)
+        return parsed.success ? { kind: 'opened', id: parsed.data.id } : { kind: 'error' }
+      } catch {
+        return { kind: 'error' }
+      }
+    },
+    async reserveCall(request): Promise<CallReserveResult> {
+      try {
+        const { used } = request
+        const { data, error } = await createSupabaseServiceRole().rpc('reserve_assistant_call', {
+          p_id: request.id,
+          p_calls: used.calls,
+          p_attempts: used.attempts,
+          p_reported_model: used.reportedModel,
+          p_input: used.reported.input,
+          p_output: used.reported.output,
+          p_cache_read: used.reported.cacheRead,
+          p_cache_creation: used.reported.cacheCreation,
+          p_unaccounted_attempts: used.unaccountedAttempts,
+          p_unaccounted_input: used.unaccounted.input,
+          p_unaccounted_output: used.unaccounted.output,
+          p_next_input: request.next.input,
+          p_next_output: request.next.output,
+          p_abandon_after_seconds: request.abandonAfterSeconds,
+        })
+        if (error) return failure(error)
+        const parsed = callSchema.safeParse(data)
         if (!parsed.success) return { kind: 'error' }
-        return 'id' in parsed.data ? { kind: 'reserved', id: parsed.data.id } : { kind: 'refused', refusal: parsed.data.refusal }
+        if ('closed' in parsed.data) return { kind: 'closed' }
+        if ('refusal' in parsed.data) return { kind: 'refused', refusal: parsed.data.refusal }
+        return { kind: 'reserved', committed: parsed.data.committed }
       } catch {
         return { kind: 'error' }
       }
@@ -92,6 +125,7 @@ const totalsSchema = z.object({
   reportedCost: count,
   unaccountedCost: count,
   outstanding: count,
+  outstandingCalls: count,
   outstandingCost: count,
   abandoned: count,
   abandonedCost: count,
@@ -120,6 +154,7 @@ function periodTotals(row: z.infer<typeof totalsSchema>): PeriodTotals {
     reportedCost: row.reportedCost,
     unaccountedCost: row.unaccountedCost,
     outstanding: row.outstanding,
+    outstandingCalls: row.outstandingCalls,
     outstandingCost: row.outstandingCost,
     abandoned: row.abandoned,
     abandonedCost: row.abandonedCost,

@@ -2,9 +2,11 @@
  * The command center's one entry point: an instruction in, a reply out.
  * Pure; every dependency is injected (deps.ts in production). The only writes
  * on this path are the rate limit helper's own row, the request's usage row
- * (reserved after the rate limit and before any model call, settled on every
- * exit; usage.ts) and, after the owner confirms one, a queued prospect run or
- * a note saved to the owner's memory.
+ * (opened after the rate limit and before any model call, reserved again
+ * immediately before each model call from the prompt about to be sent,
+ * settled on every exit; usage.ts), an audit row when a request is refused
+ * for money, and, after the owner confirms one, a queued prospect run or a
+ * note saved to the owner's memory.
  *
  *   0. authorize (requireIntelUser in production; signed out never gets past it)
  *      then the owner's switches (policy.ts, from the environment and the
@@ -37,7 +39,7 @@
 
 import { z } from 'zod'
 
-import { createRequestBudget, requestWorstCase, type AttemptUsage, type BudgetCaps, type RequestBudget } from '@/lib/budget/usage'
+import { createRequestBudget, type AttemptUsage, type BudgetCaps, type RequestBudget, type ReserveRefusal, type TokenCounts } from '@/lib/budget/usage'
 import type { CallModel } from '@/lib/briefing/narrative'
 import { normalizeDomain } from '@/lib/prospects/domain'
 import { isUuid } from '@/lib/prospects/params'
@@ -106,7 +108,7 @@ import {
   type MemoryBlock,
 } from '@/lib/assistant/memory'
 import { interpretInstruction } from '@/lib/assistant/interpret'
-import { TOOL_REGISTRY, decide, type AuditEntry, type DenyReason, type PolicyPhase, type Switches } from '@/lib/assistant/policy'
+import { BUDGET_REFUSAL_TOOL, TOOL_REGISTRY, decide, type AuditEntry, type DenyReason, type PolicyPhase, type Switches } from '@/lib/assistant/policy'
 import { resolveProspect, type ProspectCandidate } from '@/lib/assistant/resolve'
 import {
   checkResearchLimits,
@@ -138,6 +140,7 @@ import {
   USAGE_NOT_SET_UP,
   USAGE_UNAVAILABLE,
   promptTokens,
+  requestLimitMessage,
   type AssistantUsage,
 } from '@/lib/assistant/usage'
 
@@ -259,8 +262,8 @@ export const MIN_MODEL_CALL_MS = 15_000
 /**
  * The hard caps of one request, enforced in code on every request
  * (lib/budget/usage.ts createRequestBudget): model calls, attempts per call,
- * operations, the bounded input and output of one attempt, and this
- * request's single deadline. Nothing the model returns can change them.
+ * operations, the hard bound on one attempt's input and its output cap, and
+ * this request's single deadline. Nothing the model returns can change them.
  */
 export const ASSISTANT_CAPS: BudgetCaps = { ...ASSISTANT_BOUNDS, deadlineMs: REQUEST_DEADLINE_MS }
 
@@ -311,9 +314,10 @@ export type AssistantDeps = {
   /** A new one-time id for a remember confirmation; crypto.randomUUID when not given. */
   newId?: () => string
   /**
-   * Usage and budgets: reserve before any model call, settle on every exit
-   * (usage-store.ts in production). Reserve and settle only: nothing here can
-   * set a limit or a price.
+   * Usage and budgets: open the request's row before any model call, reserve
+   * each model call immediately before it is sent, settle on every exit
+   * (usage-store.ts in production). Open, reserve and settle only: nothing
+   * here can set a limit or a price.
    */
   usage: AssistantUsage
   /** Tests only, to lower a cap; production never sets it and ASSISTANT_CAPS applies. Never from model output. */
@@ -578,7 +582,8 @@ export function messageFor(reason: FailureReason): string {
     case 'budget_price_missing':
       return PRICE_NEEDED
     case 'budget_request_limit':
-      return LIMIT_MESSAGES.request
+      // handleAssistantRequest says how many model calls the request had made; this is the message before any.
+      return requestLimitMessage(0)
     case 'budget_day_limit':
       return LIMIT_MESSAGES.day
     case 'budget_month_limit':
@@ -608,11 +613,15 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
 
   let commandName: CommandName | 'none' = 'none'
   let label: string | null = null
+  const caps = deps.caps ?? ASSISTANT_CAPS
+  const budget = createRequestBudget(caps)
   const fail = (failure: FailureReason, extra: Pick<AssistantLog, 'stage' | 'attempts'> = {}): AssistantReply => {
     // remember saves, it does not queue: its refusals say "nothing was saved".
     const reason = commandName === 'remember' ? (MEMORY_FAILURES[failure as keyof typeof MEMORY_FAILURES] ?? failure) : failure
     deps.log({ reason, command: commandName, ...extra })
-    return { ok: false, error: messageFor(reason), understoodAs: label }
+    // The per request limit says how many model calls the request had made when it stopped.
+    const error = reason === 'budget_request_limit' ? requestLimitMessage(budget.usage().calls) : messageFor(reason)
+    return { ok: false, error, understoodAs: label }
   }
 
   const parsedRequest = requestSchema.safeParse(raw)
@@ -625,11 +634,12 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     return fail('assistant_off')
   }
   if (!(await deps.allow(user.id))) return fail('rate_limited')
-  // Usage: the worst case is reserved before any model call, and settled on every exit below, whatever happens.
-  const caps = deps.caps ?? ASSISTANT_CAPS
-  const budget = createRequestBudget(caps)
-  const reservation = await reserveUsage(deps, user.id, request.data.kind === 'confirm' ? 0 : caps.maxModelCalls, caps)
-  if (!reservation.ok) return fail(reservation.reason)
+  // Usage: the request's row is opened before any model call (reserving nothing), each model call is reserved
+  // immediately before it is sent, and the row is settled on every exit below, whatever happens.
+  const opened = await openUsage(deps, user.id, request.data.kind === 'confirm')
+  if (!opened.ok) return fail(opened.reason)
+  /** Set when a call's reservation refused (for money, or because usage could not be recorded): nothing after it runs. */
+  let stopped: FailureReason | null = null
 
   const answerReserved = async (): Promise<AssistantReply> => {
     const gate = (tool: string, phase: PolicyPhase): Promise<AssistantReply | null> => gateCommand(deps, user.id, tool, phase, switches, fail)
@@ -649,31 +659,44 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
     const assistantModel = deps.callModel
     if (assistantModel === null) return fail('not_configured')
     // Every model call is capped at the time remaining, and none starts with too little left. Every call also passes
-    // the request's budget: the cap on model calls and the bounded input the reservation assumed. A call refused by a
-    // cap is not sent; the request stops with its own message and logged reason, never skipped silently.
+    // the request's budget: the hard bound on one attempt's input and the cap on model calls, then its reservation,
+    // made from the exact prompt about to be sent. A call refused by a cap or by the reservation is not sent; the request
+    // stops with its own message and logged reason, never skipped silently, and nothing after it runs.
     let outOfTime = false
     let capped: 'model_call_cap' | 'model_input_cap' | null = null
     const callModel: CallModel = async (input) => {
+      if (stopped !== null) return { ok: false, reason: stopped }
+      if (remaining() < MIN_MODEL_CALL_MS) {
+        outOfTime = true
+        return { ok: false, reason: 'out_of_time' }
+      }
+      const tokens = promptTokens(input.system.length + input.user.length)
+      const check = budget.checkCall(tokens)
+      if (!check.ok) {
+        capped = check.refusal === 'input_cap' ? 'model_input_cap' : 'model_call_cap'
+        return { ok: false, reason: capped }
+      }
+      const reserved = await reserveCall(deps, opened.id, budget.usage(), check.worst)
+      if (!reserved.ok) {
+        stopped = reserved.reason
+        // A refusal for money is recorded in Activity. If that row cannot be written the request is still refused.
+        if (reserved.refusal !== null) await record(deps, { actor: user.id, tool: commandName === 'none' ? BUDGET_REFUSAL_TOOL : commandName, actionClass: 'none', phase: 'read', outcome: 'denied', reason: reserved.refusal })
+        return { ok: false, reason: stopped }
+      }
+      // The reservation took time of its own: the call is capped at what is left now.
       const left = remaining()
       if (left < MIN_MODEL_CALL_MS) {
         outOfTime = true
         return { ok: false, reason: 'out_of_time' }
       }
-      if (!budget.inputFits(promptTokens(input.system.length + input.user.length))) {
-        capped = 'model_input_cap'
-        return { ok: false, reason: 'model_input_cap' }
-      }
-      if (!budget.beginCall().ok) {
-        capped = 'model_call_cap'
-        return { ok: false, reason: 'model_call_cap' }
-      }
+      budget.beginCall()
       const result = await assistantModel(input, { timeoutMs: Math.min(MODEL_CALL_MAX_MS, left) })
-      // No attempts listed: one attempt with unknown usage, never zero.
-      budget.record(result.attempts ?? [{ kind: 'unaccounted' }])
+      // No attempts listed: one attempt with unknown usage, never zero. An unaccounted attempt is estimated from this prompt.
+      budget.record(result.attempts ?? [{ kind: 'unaccounted' }], tokens)
       return result.ok ? { ok: true, text: result.text } : { ok: false, reason: result.reason }
     }
-    /** Why a model step failed: a cap, the deadline (it stopped the step or left too little for the next), or a model error. */
-    const modelReason = (): FailureReason => capped ?? (outOfTime || remaining() < MIN_MODEL_CALL_MS ? 'out_of_time' : 'model_error')
+    /** Why a model step failed: the reservation, a cap, the deadline (it stopped the step or left too little for the next), or a model error. */
+    const modelReason = (): FailureReason => stopped ?? capped ?? (outOfTime || remaining() < MIN_MODEL_CALL_MS ? 'out_of_time' : 'model_error')
     const modelFailure = (stage: 'interpret' | 'answer', attempts?: number) => fail(modelReason(), attempts === undefined ? { stage } : { stage, attempts })
     /** A load or lookup, capped at the time remaining. */
     const bounded = <T>(read: Promise<T>) => inTime(read, remaining())
@@ -985,6 +1008,8 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
         // none). A refused Suggestion, a failed call or running out of time still returns the list, with one line written in
         // code instead, and the original reason is logged so the refusal stays visible. The owner, the saved turn and the
         // follow-up history all carry this same joined text. Links are unchanged.
+        // A call refused for money (or because usage could not be recorded) stops the request: nothing is shown.
+        if (!answer.ok && stopped !== null) return fail(stopped, { stage: 'answer', attempts: answer.attempts })
         let tail: string
         if (answer.ok) tail = answer.answer
         else {
@@ -1007,40 +1032,59 @@ export async function handleAssistantRequest(deps: AssistantDeps, raw: unknown):
   }
 
   try {
-    return await answerReserved()
+    const reply = await answerReserved()
+    // Whatever path the stop took, a request stopped for money or for usage is refused, never shown as an answer.
+    return reply.ok && stopped !== null ? fail(stopped) : reply
   } finally {
-    await settleUsage(deps, reservation.id, commandName, budget)
+    await settleUsage(deps, opened.id, commandName, budget)
   }
 }
 
-/** Reserve this request's worst case, or the reason it is refused. Nothing has run yet either way. */
-async function reserveUsage(deps: AssistantDeps, owner: string, calls: number, caps: BudgetCaps): Promise<{ ok: true; id: string } | { ok: false; reason: FailureReason }> {
-  let result: Awaited<ReturnType<AssistantDeps['usage']['store']['reserve']>>
+/** Open this request's usage row, or the reason it cannot start. Reserves nothing; nothing has run yet either way. */
+async function openUsage(deps: AssistantDeps, owner: string, confirm: boolean): Promise<{ ok: true; id: string } | { ok: false; reason: FailureReason }> {
+  let result: Awaited<ReturnType<AssistantDeps['usage']['store']['open']>>
   try {
-    result = await deps.usage.store.reserve({
-      owner,
-      calls,
-      worst: requestWorstCase(caps, calls),
-      model: deps.usage.model,
-      timeZone: deps.usage.timeZone,
-      abandonAfterSeconds: ABANDON_AFTER_SECONDS,
-    })
+    result = await deps.usage.store.open({ owner, confirm, model: deps.usage.model, timeZone: deps.usage.timeZone, abandonAfterSeconds: ABANDON_AFTER_SECONDS })
   } catch {
     result = { kind: 'error' }
   }
-  if (result.kind === 'reserved') return { ok: true, id: result.id }
+  if (result.kind === 'opened') return { ok: true, id: result.id }
   if (result.kind === 'missing') return { ok: false, reason: 'usage_not_set_up' }
   if (result.kind === 'settings_unreadable') return { ok: false, reason: 'budget_settings_unavailable' }
-  if (result.kind === 'error') return { ok: false, reason: 'usage_unavailable' }
-  return { ok: false, reason: result.refusal === 'price_missing' ? 'budget_price_missing' : `budget_${result.refusal}` }
+  return { ok: false, reason: 'usage_unavailable' }
 }
 
 /**
- * Settle the reservation with what was used: provider-reported tokens, and
- * each attempt with no usage at its worst case. Once only (the database
- * ignores a second settle). A settle that fails leaves the reservation to be
- * abandoned and counted at its reserved estimate; it is logged, and the
- * owner's reply is unchanged.
+ * Reserve the next model call: what the request has used so far plus this
+ * call's worst case, or the reason it is refused (refusal set when it is
+ * for money). A row that is no longer open (settled, abandoned, unknown)
+ * refuses as usage unavailable: nothing is sent unreserved.
+ */
+async function reserveCall(
+  deps: AssistantDeps,
+  id: string,
+  used: ReturnType<RequestBudget['usage']>,
+  next: TokenCounts,
+): Promise<{ ok: true } | { ok: false; reason: FailureReason; refusal: ReserveRefusal | null }> {
+  let result: Awaited<ReturnType<AssistantDeps['usage']['store']['reserveCall']>>
+  try {
+    result = await deps.usage.store.reserveCall({ id, used, next, abandonAfterSeconds: ABANDON_AFTER_SECONDS })
+  } catch {
+    result = { kind: 'error' }
+  }
+  if (result.kind === 'reserved') return { ok: true }
+  if (result.kind === 'refused') return { ok: false, reason: result.refusal === 'price_missing' ? 'budget_price_missing' : `budget_${result.refusal}`, refusal: result.refusal }
+  if (result.kind === 'missing') return { ok: false, reason: 'usage_not_set_up', refusal: null }
+  if (result.kind === 'settings_unreadable') return { ok: false, reason: 'budget_settings_unavailable', refusal: null }
+  return { ok: false, reason: 'usage_unavailable', refusal: null }
+}
+
+/**
+ * Settle the request with what was used: provider-reported tokens, and each
+ * attempt with no usage at the worst case of the prompt it sent. Once only
+ * (the database ignores a second settle). A settle that fails leaves the row
+ * to be abandoned and counted at its committed amount; it is logged, and
+ * the owner's reply is unchanged.
  */
 async function settleUsage(deps: AssistantDeps, id: string, command: CommandName | 'none', budget: RequestBudget): Promise<void> {
   let result: Awaited<ReturnType<AssistantDeps['usage']['store']['settle']>>

@@ -9,6 +9,9 @@
 --     setting as Supabase reads it from the request
 --   - a stub public.prospect_runs with the columns 0037's
 --     set_assistant_switch touches (it is never exercised here)
+--
+-- The shared case runner (check_call_case) is in usage-budget-pg-cases.sql,
+-- applied after the migrations because it calls their functions.
 
 create role anon nologin;
 create role authenticated nologin;

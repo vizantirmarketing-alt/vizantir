@@ -89,7 +89,8 @@ function AmountRow({
 
 /**
  * The Usage tab: today and this month in Los Angeles time as plain figures,
- * outstanding reservations, each limit with how much of it is used, the
+ * the requests still running and their reserved calls, each limit with how
+ * much of it is used, the largest single call at the current prices, the
  * prices per model, and what is and is not tracked. Limits and prices are
  * set here through the page's own server action, never through OLDIN.
  */
@@ -142,7 +143,8 @@ export function AssistantUsage({ view }: { view: UsageView }) {
                   />
                 ))}
               </ul>
-              <p className="border-t border-black/8 pt-3 intel-secondary text-meta">{view.reservation}</p>
+              <p className="border-t border-black/8 pt-3 intel-secondary text-meta">{view.largestCall}</p>
+              <p className="intel-secondary text-meta">{view.reservation}</p>
             </div>
           </Panel>
 
