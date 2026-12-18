@@ -51,7 +51,7 @@ export function NavOverlay({ open, onClose, links }: NavOverlayProps) {
             key={link.path}
             href={link.path}
             onClick={onClose}
-            className="nav-overlay-link text-center font-sans text-[30px] font-bold leading-[1.15] text-foreground focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0070F3]/40 focus-visible:ring-offset-2"
+            className="nav-overlay-link text-center font-sans text-[30px] font-normal leading-[1.15] tracking-[-0.02em] text-foreground focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0070F3]/40 focus-visible:ring-offset-2"
           >
             {link.name}
           </Link>
