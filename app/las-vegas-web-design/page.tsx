@@ -1,10 +1,11 @@
 import { Metadata } from 'next'
 import LasVegasWebDesignClient from './LasVegasWebDesignClient'
 import { LasVegasPageSchema } from './_schema'
+import { getProjectTier } from '@/data/pricing'
 
 const META_TITLE = 'Las Vegas Web Design Studio: Custom Next.js Sites | Vizantir'
 const META_DESCRIPTION =
-  'Custom Next.js web design for Las Vegas, Henderson, Summerlin, and Paradise. Fixed-scope projects from $15,000. Built by a local studio.'
+  `Custom Next.js web design for Las Vegas, Henderson, Summerlin, and Paradise. Fixed-scope projects from ${getProjectTier('essentials').price}. Built by a local studio.`
 
 export const metadata: Metadata = {
   title: {

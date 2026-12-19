@@ -1,9 +1,19 @@
-import { carePricing, industryProjectCostAnswer, industryProjectTimelineAnswer, projectPricing } from './pricing'
+import {
+  getCareTier,
+  industryProjectCostAnswer,
+  industryProjectTimelineAnswer,
+  projectTimelineLadder,
+} from './pricing'
 
-const projectTimelineRange = `${projectPricing[0].timeline} (${projectPricing[0].name}), ${projectPricing[1].timeline} (${projectPricing[1].name}), or ${projectPricing[2].timeline} (${projectPricing[2].name})`
+const projectTimelineRange = projectTimelineLadder
+const careFloor = getCareTier('essential-care').price
+const careCeiling = getCareTier('growth-partner').price
 
 export const lasVegasPricingFaqs = {
-  cost: 'Custom Las Vegas websites at Vizantir start at $15,000. That covers strategy, design, development, and a Sanity CMS so your team owns the content system. Fixed-scope pricing. No surprise invoices.',
+  cost: industryProjectCostAnswer(
+    'Las Vegas',
+    'That covers strategy, design, development, and a Sanity CMS so your team owns the content system. Fixed-scope pricing. No surprise invoices.',
+  ),
   localVsNational:
     "Out-of-town agencies don't know the difference between Summerlin and Henderson, don't understand how local search actually works for a Las Vegas business, and disappear after launch. Overseas freelancers build template sites that look like every other business in the valley. A local custom studio knows the market, builds the site right the first time, and stays reachable when you need us.",
   timeline:
@@ -11,7 +21,7 @@ export const lasVegasPricingFaqs = {
   stackAndOwnership:
     'We build every site on Next.js with Sanity CMS. You own everything. The code, the content, the domain, the analytics. No proprietary lock-in, no monthly software rent for basic content edits. If you ever decide to move on, we hand off the repository cleanly.',
   postLaunch:
-    `We offer optional Website Care for ongoing improvement after launch. Monthly plans range from ${carePricing[0].price} to ${carePricing[2].price}. Current details are on the Services page. Existing site clients also get an existing-site page rate on landing pages and new sections, which applies in place of care preferred rates rather than in addition to them.`,
+    `We offer optional Website Care for ongoing improvement after launch. Monthly plans range from ${careFloor} to ${careCeiling}. Current details are on the Services page. Existing site clients also get an existing-site page rate on landing pages and new sections, which applies in place of care preferred rates rather than in addition to them.`,
 } as const
 
 export const lasVegasPricingFaqItems = [

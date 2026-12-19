@@ -1,4 +1,4 @@
-import { carePricing } from './pricing'
+import { getCareTier, PAYMENT_TERMS, projectTimelineLadder } from './pricing'
 
 export const howWeWorkProcess = [
   {
@@ -17,7 +17,7 @@ export const howWeWorkProcess = [
     number: '03',
     title: 'Deposit',
     description:
-      '50% deposit to begin. This secures your spot and lets us start work immediately.',
+      `${PAYMENT_TERMS.depositLabel} to begin. This secures your spot and lets us start work immediately.`,
   },
   {
     number: '04',
@@ -42,7 +42,7 @@ export const howWeWorkFaqs = [
   {
     question: 'How long does a project take?',
     answer:
-      'Depends on scope. Most builds run 6 to 12 weeks. Timeline is defined after scoping.',
+      `Depends on scope. Builds run ${projectTimelineLadder}. Timeline is defined after scoping.`,
   },
   {
     question: 'What if I need to pause the project?',
@@ -52,12 +52,12 @@ export const howWeWorkFaqs = [
   {
     question: 'Do you offer payment plans?',
     answer:
-      'Two payments are standard: 50% deposit to begin, 50% on completion before launch.',
+      PAYMENT_TERMS.sentence,
   },
   {
     question: 'What happens after launch?',
     answer:
-      `Launch support is included. After launch, Website Care is optional ongoing work: content, conversion, search, and related improvements. Monthly plans range from ${carePricing[0].price} to ${carePricing[2].price}; see the Services page.`,
+      `Launch support is included. After launch, Website Care is optional ongoing work: content, conversion, search, and related improvements. Monthly plans range from ${getCareTier('essential-care').price} to ${getCareTier('growth-partner').price}; see the Services page.`,
   },
 ] as const
 

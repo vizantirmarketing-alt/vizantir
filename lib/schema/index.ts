@@ -8,6 +8,7 @@ import {
   carePricing,
   landingPagePricing,
   projectPricing,
+  type PriceType,
 } from '@/data/pricing'
 
 import {
@@ -27,20 +28,38 @@ import {
   refWebPage,
 } from './ids'
 
-const OFFER_PRICE_BY_NAME = new Map<string, number>([
-  ...projectPricing.map((tier) => [tier.name, tier.priceNumeric] as const),
-  ...carePricing.map((tier) => [tier.name, tier.priceMin] as const),
-  ...landingPagePricing.map((tier) => [tier.name, tier.priceMin] as const),
+/**
+ * Price fields for an Offer, matched to how the catalog prices it. A fixed
+ * price publishes `price`. A starting price publishes a floor, so structured
+ * data never states a floor as the price.
+ */
+export function catalogPriceFields(priceType: PriceType, amount: number) {
+  if (priceType === 'fixed') {
+    return { price: amount.toString(), priceCurrency: 'USD' as const }
+  }
+  if (priceType === 'starting') {
+    return {
+      priceSpecification: {
+        '@type': 'PriceSpecification' as const,
+        minPrice: amount,
+        priceCurrency: 'USD' as const,
+      },
+    }
+  }
+  return {}
+}
+
+const OFFER_PRICE_BY_NAME = new Map<string, { amount: number; priceType: PriceType }>([
+  ...projectPricing.map((tier) => [tier.name, { amount: tier.priceNumeric, priceType: tier.priceType }] as const),
+  ...carePricing.map((tier) => [tier.name, { amount: tier.priceMin, priceType: tier.priceType }] as const),
+  ...landingPagePricing.map((tier) => [tier.name, { amount: tier.priceMin, priceType: tier.priceType }] as const),
 ])
 
 function offerPriceFields(name: string) {
-  const price = OFFER_PRICE_BY_NAME.get(name)
-  if (price == null) return undefined
+  const entry = OFFER_PRICE_BY_NAME.get(name)
+  if (entry == null) return undefined
 
-  return {
-    price: price.toString(),
-    priceCurrency: 'USD' as const,
-  }
+  return catalogPriceFields(entry.priceType, entry.amount)
 }
 
 type OfferPricing =
@@ -95,6 +114,7 @@ function pricedOffer(tier: {
 type ServiceOfferTier = {
   name: string
   price: number
+  priceType: PriceType
   description: string
 }
 
@@ -105,6 +125,7 @@ const SERVICE_OFFERS_BY_SLUG = new Map<string, readonly ServiceOfferTier[]>([
     carePricing.map((tier) => ({
       name: tier.name,
       price: tier.priceMin,
+      priceType: tier.priceType,
       description: tier.description,
     })),
   ],
@@ -113,6 +134,7 @@ const SERVICE_OFFERS_BY_SLUG = new Map<string, readonly ServiceOfferTier[]>([
     landingPagePricing.map((tier) => ({
       name: tier.name,
       price: tier.priceMin,
+      priceType: tier.priceType,
       description: tier.description,
     })),
   ],
@@ -125,8 +147,7 @@ function serviceOffers(slug: string) {
   return tiers.map((tier) => ({
     '@type': 'Offer' as const,
     name: tier.name,
-    price: tier.price.toString(),
-    priceCurrency: 'USD',
+    ...catalogPriceFields(tier.priceType, tier.price),
     description: tier.description,
   }))
 }
@@ -318,6 +339,7 @@ interface OfferSchemaParams {
   slug: string
   name: string
   price: number
+  priceType?: PriceType
   description: string
 }
 
@@ -326,20 +348,20 @@ export function offerSchema({
   slug,
   name,
   price,
+  priceType = 'fixed',
   description,
 }: OfferSchemaParams) {
   return {
     '@type': 'Offer',
     '@id': offerId(pageUrl, slug),
     name,
-    price: price.toString(),
-    priceCurrency: 'USD',
+    ...catalogPriceFields(priceType, price),
     description,
     itemOffered: { '@id': pageServiceId(pageUrl) },
   }
 }
 
-/** Priced Offers for custom website projects (Essentials / Growth / Enterprise). */
+/** Priced Offers for custom website projects, one per project tier in the catalog. */
 export function projectOfferSchemas(pageUrl: string) {
   return projectPricing.map((tier) =>
     offerSchema({
@@ -347,6 +369,7 @@ export function projectOfferSchemas(pageUrl: string) {
       slug: tier.slug,
       name: tier.name,
       price: tier.priceNumeric,
+      priceType: tier.priceType,
       description: tier.description,
     }),
   )
@@ -431,9 +454,9 @@ export function servicesOfferCatalogSchema(siteUrl: string) {
         ...projectPricing.map((tier) =>
           pricedOffer({
             name: tier.name,
-            // Enterprise is "$60,000+", so it is a floor, not a fixed price.
+            // A starting price is a floor, not a fixed price.
             pricing:
-              tier.slug === 'enterprise'
+              tier.priceType === 'starting'
                 ? { kind: 'from', minPrice: tier.priceNumeric }
                 : { kind: 'fixed', price: tier.priceNumeric },
             description: tier.description,

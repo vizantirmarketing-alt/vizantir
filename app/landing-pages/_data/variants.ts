@@ -1,4 +1,16 @@
-import { EXISTING_SITE_PAGE_RATE_DISPLAY, projectPricing } from '@/data/pricing'
+import {
+  EXISTING_SITE_PAGE_RATE_DISPLAY,
+  formatUsd,
+  getLandingPageTier,
+  getProjectTier,
+  projectTimelineLadder,
+} from '@/data/pricing'
+
+const campaignTier = getLandingPageTier('campaign-landing-page')
+const systemTier = getLandingPageTier('conversion-system')
+const campaignFloor = formatUsd(campaignTier.priceMin)
+const systemFloor = formatUsd(systemTier.priceMin)
+const essentialsFloor = getProjectTier('essentials').price
 
 export const sharedQualifierFit = [
   "You're running paid traffic or planning to",
@@ -83,7 +95,7 @@ export const variants: Record<VariantSlug, LandingPageVariant> = {
     route: '/landing-pages',
     metaTitle: 'Landing Page Design & Development | Vizantir',
     metaDescription:
-      'Custom landing pages built on Next.js. Strategy, design, and conversion-focused development. Campaign Landing Page ($3.5K) and Conversion System ($8K) tiers.',
+      `Custom landing pages built on Next.js. Strategy, design, and conversion-focused development. ${campaignTier.name} (${campaignTier.price}) and ${systemTier.name} (${systemTier.price}) tiers.`,
     hero: {
       eyebrow: 'Landing pages by Vizantir',
       headline: 'Your homepage is doing too much.',
@@ -106,12 +118,12 @@ export const variants: Record<VariantSlug, LandingPageVariant> = {
       {
         question: 'How is this different from a website?',
         answer:
-          `A website answers 'what does this business do?' A landing page answers 'why should I take this specific action right now?' Different job, different scope, different price. Landing pages start at $3,500 and ship in 2-3 weeks. Full custom websites start at ${projectPricing[0].price} and take ${projectPricing[0].timeline} (${projectPricing[0].name}), ${projectPricing[1].timeline} (${projectPricing[1].name}), or ${projectPricing[2].timeline} (${projectPricing[2].name}). If you need both, we often scope a Campaign Landing Page or Conversion System first so paid traffic has a conversion surface while the broader site is still in progress.`,
+          `A website answers 'what does this business do?' A landing page answers 'why should I take this specific action right now?' Different job, different scope, different price. Landing pages start at ${campaignFloor} and ship in ${campaignTier.timeline}. Full custom websites start at ${essentialsFloor} and take ${projectTimelineLadder}. If you need both, we often scope a Campaign Landing Page or Conversion System first so paid traffic has a conversion surface while the broader site is still in progress.`,
       },
       {
         question: 'Which tier should I pick?',
         answer:
-          "If you have a specific offer and clear copy, Campaign Landing Page at $3,500 is likely right. If you're spending on paid traffic, need messaging refinement and behavior tracking, or want variant testing across audiences, Conversion System at $8,000 is built for that. A common pattern: one Conversion System covering a primary offer page plus two audience variants beats three separate Campaign builds in both cost and consistency. If you're not sure, book a strategy call. 30 minutes is usually enough to scope which tier fits.",
+          `If you have a specific offer and clear copy, Campaign Landing Page from ${campaignFloor} is likely right. If you're spending on paid traffic, need messaging refinement and behavior tracking, or want variant testing across audiences, Conversion System from ${systemFloor} is built for that. A common pattern: one Conversion System covering a primary offer page plus two audience variants beats three separate Campaign builds in both cost and consistency. If you're not sure, book a strategy call. 30 minutes is usually enough to scope which tier fits.`,
       },
       {
         question: 'Do you write the copy?',
@@ -170,7 +182,7 @@ export const variants: Record<VariantSlug, LandingPageVariant> = {
     route: '/landing-pages/for-google-ads',
     metaTitle: 'Google Ads Landing Pages Built on Next.js | Vizantir',
     metaDescription:
-      'Custom landing pages for Google Ads campaigns. Built for conversion, not templates. Campaign Landing Page and Conversion System tiers from $3,500.',
+      `Custom landing pages for Google Ads campaigns. Built for conversion, not templates. Campaign Landing Page and Conversion System tiers ${campaignTier.price}.`,
     hero: {
       eyebrow: 'Landing pages for Google Ads',
       headline: "You're paying for clicks. Your homepage isn't paying you back.",
@@ -198,7 +210,7 @@ export const variants: Record<VariantSlug, LandingPageVariant> = {
       {
         question: 'Which tier fits Google Ads best?',
         answer:
-          "For most paid traffic, Conversion System at $8,000 is the right tier because it includes offer and messaging workshop, substantial copy refinement, behavior tracking, detailed conversion event tracking, and 2 audience variants. If you're running multiple ad groups targeting different audiences, that variant structure lets you match landing pages to ad group intent. Example: one primary page for brand search, plus variants for a high-intent service keyword and a competitor-conquest group, sharing one component system instead of three disconnected builds. If the offer is locked and you only need one focused page, Campaign Landing Page at $3,500 fits.",
+          `For most paid traffic, Conversion System from ${systemFloor} is the right tier because it includes offer and messaging workshop, substantial copy refinement, behavior tracking, detailed conversion event tracking, and 2 audience variants. If you're running multiple ad groups targeting different audiences, that variant structure lets you match landing pages to ad group intent. Example: one primary page for brand search, plus variants for a high-intent service keyword and a competitor-conquest group, sharing one component system instead of three disconnected builds. If the offer is locked and you only need one focused page, Campaign Landing Page from ${campaignFloor} fits.`,
       },
       {
         question: 'How do you handle Quality Score?',
@@ -252,7 +264,7 @@ export const variants: Record<VariantSlug, LandingPageVariant> = {
     route: '/landing-pages/for-product-launches',
     metaTitle: 'Product Launch Landing Pages on Next.js | Vizantir',
     metaDescription:
-      'Custom landing pages for product launches. Built to convert launch traffic on day one. Campaign Landing Page and Conversion System tiers from $3,500.',
+      `Custom landing pages for product launches. Built to convert launch traffic on day one. Campaign Landing Page and Conversion System tiers ${campaignTier.price}.`,
     hero: {
       eyebrow: 'Landing pages for product launches',
       headline: 'Your launch deserves a page built for launch day.',
@@ -275,7 +287,7 @@ export const variants: Record<VariantSlug, LandingPageVariant> = {
       {
         question: 'How fast can you build a launch page?',
         answer:
-          'Campaign Landing Page ships in 2-3 weeks. Conversion System in 4-5 weeks. If you have a launch date, we scope backward from it during the strategy session. Rush timelines are possible on Campaign Landing Page for a fee when the offer and copy are already locked. Example: a June 15 cohort open with copy approved by May 20 can still fit Conversion System scope if strategy happens the first week of May. Book a call to check availability against your date.',
+          `Campaign Landing Page ships in ${campaignTier.timeline}. Conversion System in ${systemTier.timeline}. If you have a launch date, we scope backward from it during the strategy session. Rush timelines are possible on Campaign Landing Page for a fee when the offer and copy are already locked. Example: a June 15 cohort open with copy approved by May 20 can still fit Conversion System scope if strategy happens the first week of May. Book a call to check availability against your date.`,
       },
       {
         question: 'What if the product changes before launch?',
@@ -295,7 +307,7 @@ export const variants: Record<VariantSlug, LandingPageVariant> = {
       {
         question: 'Should I get Campaign Landing Page or Conversion System for a launch?',
         answer:
-          "If it's one product launched to one audience with clear copy, Campaign Landing Page at $3,500 fits. If you're launching to multiple audiences (waitlist vs. cold, existing customers vs. new, region-specific), or need messaging workshop and deeper tracking, Conversion System at $8,000 gives you variant landing pages built on a shared system. Right-sized messaging per audience without three separate builds. A typical Conversion System launch uses the primary for cold traffic, one variant for waitlist warm-up, and one for existing customers with different proof and CTA language.",
+          `If it's one product launched to one audience with clear copy, Campaign Landing Page from ${campaignFloor} fits. If you're launching to multiple audiences (waitlist vs. cold, existing customers vs. new, region-specific), or need messaging workshop and deeper tracking, Conversion System from ${systemFloor} gives you variant landing pages built on a shared system. Right-sized messaging per audience without three separate builds. A typical Conversion System launch uses the primary for cold traffic, one variant for waitlist warm-up, and one for existing customers with different proof and CTA language.`,
       },
     ],
     closingCta: {

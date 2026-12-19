@@ -1,3 +1,5 @@
+import { PAYMENT_TERMS } from './pricing'
+
 export const getStartedTitle = 'Start a Web Design Project in Las Vegas'
 export const getStartedDescription =
   "Fixed scope, fixed price, direct access to the builder. From first call to launch, here's how every project runs."
@@ -19,7 +21,7 @@ export const getStartedSteps = [
     number: '03',
     title: 'Deposit',
     description:
-      '50% down secures your spot and kicks off work. You talk to the person building the site, not layers of account staff.',
+      `${PAYMENT_TERMS.depositPercent}% down secures your spot and kicks off work. You talk to the person building the site, not layers of account staff.`,
   },
   {
     number: '04',

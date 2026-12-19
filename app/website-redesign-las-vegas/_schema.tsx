@@ -1,33 +1,9 @@
 import { projectPricing } from '@/data/pricing'
 import { redesignPricingFaqItems } from '@/data/industry-pricing-faqs'
-import { faqSchema } from '@/lib/schema'
+import { catalogPriceFields, faqSchema } from '@/lib/schema'
 import { founderId } from '@/lib/schema/ids'
 
-interface PricingTierSchema {
-  name: string
-  price: number
-  description: string
-}
-
 export const FAQ_ITEMS = redesignPricingFaqItems
-
-const PRICING_TIERS: readonly PricingTierSchema[] = [
-  {
-    name: projectPricing[0].name,
-    price: projectPricing[0].priceNumeric,
-    description: projectPricing[0].description,
-  },
-  {
-    name: projectPricing[1].name,
-    price: projectPricing[1].priceNumeric,
-    description: projectPricing[1].description,
-  },
-  {
-    name: projectPricing[2].name,
-    price: projectPricing[2].priceNumeric,
-    description: projectPricing[2].description,
-  },
-] as const
 
 const BUSINESS_ID = 'https://www.vizantir.com/#business'
 const SITE_URL = 'https://www.vizantir.com'
@@ -133,11 +109,10 @@ export function WebsiteRedesignPageSchema() {
         hasOfferCatalog: {
           '@type': 'OfferCatalog',
           name: 'Website Redesign Project Pricing',
-          itemListElement: PRICING_TIERS.map((tier) => ({
+          itemListElement: projectPricing.map((tier) => ({
             '@type': 'Offer',
             name: tier.name,
-            price: tier.price.toString(),
-            priceCurrency: 'USD',
+            ...catalogPriceFields(tier.priceType, tier.priceNumeric),
             description: tier.description,
             itemOffered: {
               '@type': 'Service',

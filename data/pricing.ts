@@ -495,6 +495,12 @@ const essentialCareTier = bySlug(carePricing, 'essential-care')
 const websiteCareTier = bySlug(carePricing, 'website-care')
 const growthCareTier = bySlug(carePricing, 'growth-partner')
 
+/** "$X for Essentials, $Y for Growth, and $Z for Enterprise", in catalog order. */
+export const projectPriceLadder = `${essentialsTier.price} for ${essentialsTier.name}, ${growthTier.price} for ${growthTier.name}, and ${enterpriseTier.price} for ${enterpriseTier.name}`
+
+/** "6–8 weeks (Essentials), 8–12 weeks (Growth), or 12–16+ weeks (Enterprise)". */
+export const projectTimelineLadder = `${essentialsTier.timeline} (${essentialsTier.name}), ${growthTier.timeline} (${growthTier.name}), or ${enterpriseTier.timeline} (${enterpriseTier.name})`
+
 export const pricingFAQs = {
   cost: `Project pricing starts at ${essentialsTier.price} for Essentials, ${growthTier.price} for Growth, and ${enterpriseTier.price} for Enterprise. Timelines are ${essentialsTier.timeline}, ${growthTier.timeline}, and ${enterpriseTier.timeline} respectively.`,
   retainer: `After launch, an optional care retainer is available, starting at ${essentialCareTier.price} for ${essentialCareTier.name}, ${websiteCareTier.price} for ${websiteCareTier.name}, and ${growthCareTier.price} for ${growthCareTier.name}.`,
@@ -567,10 +573,17 @@ export function formatCareClientPrice(priceMin: number): string {
 }
 
 /** Payment schedule for project work. Terms, process pages and llms.txt read this. */
+const DEPOSIT_PERCENT = 50
+const BALANCE_PERCENT = 100 - DEPOSIT_PERCENT
+
 export const PAYMENT_TERMS = {
-  depositPercent: 50,
-  balancePercent: 50,
+  depositPercent: DEPOSIT_PERCENT,
+  balancePercent: BALANCE_PERCENT,
   balanceDue: 'on completion before launch',
+  /** "50% deposit" */
+  depositLabel: `${DEPOSIT_PERCENT}% deposit`,
+  /** Full schedule in one sentence. */
+  sentence: `Two payments are standard: ${DEPOSIT_PERCENT}% deposit to begin, ${BALANCE_PERCENT}% on completion before launch.`,
 } as const
 
 /** Lookups by slug. They throw at build time when a tier is missing, so a rename cannot ship a blank price. */

@@ -18,6 +18,9 @@ import {
   chatbotSharedIncludes,
   CHATBOT_SETUP_FEE,
   CHATBOT_USAGE_FROM,
+  DISCOUNTS,
+  formatUsd,
+  getSearchPlan,
   EXISTING_SITE_PAGE_RATE_DISPLAY,
   formatCareClientPrice,
   pricingFAQs,
@@ -142,13 +145,13 @@ function buildPricing(): string {
   const blogIntro = [
     'Vizantir offers Search & Content Growth for Vizantir website and care clients.',
     'The work is strategy, implementation, and publishing into the site: search opportunity research, service page expansion, location content where it applies, editorial content, internal linking, structured data, content updates, search visibility, and AI search visibility.',
-    'Plans describe the engagement, not a quantity of posts. Public monthly plans are Ongoing and Program.',
-    'Do not quote Single Assignment or a $350 one-time price as a public offer.',
+    `Plans describe the engagement, not a quantity of posts. Public monthly plans are ${publicBlogPricing.map((t) => t.name).join(' and ')}.`,
+    `Do not quote ${getSearchPlan('blog-single').name} or a ${getSearchPlan('blog-single').price} one-time price as a public offer.`,
   ].join('\n')
   const blogTiers = publicBlogPricing
     .map((t) => {
-      const standardPrice = `$${t.priceMin.toLocaleString()}/month`
-      const carePrice = `${formatCareClientPrice(t.priceMin)}/month (15% off)`
+      const standardPrice = t.price
+      const carePrice = `${formatCareClientPrice(t.priceMin)}/month (${DISCOUNTS.careClient.label})`
       const cadenceLine = `Plan detail: monthly, typical publishing cadence of ${t.postsPerMonth} pieces`
       return [
         `### ${t.name}`,
@@ -164,8 +167,8 @@ function buildPricing(): string {
   const chatbotIntro = [
     'Vizantir offers AI Experience Integration: custom AI experiences built into the website and connected to approved business content, data, and workflows, not a generic widget.',
     'Integration scope depends on the site, data sources, CRM requirements, lead flow, and use case. Custom integration is scoped separately.',
-    `Ongoing usage and management starts at $${CHATBOT_USAGE_FROM.toLocaleString()}/month.`,
-    `One-time setup is ${CHATBOT_SETUP_FEE.display}. Care plan clients get 15% off usage (${formatCareClientPrice(CHATBOT_USAGE_FROM)}/month).`,
+    `Ongoing usage and management starts at ${formatUsd(CHATBOT_USAGE_FROM)}/month.`,
+    `One-time setup is ${CHATBOT_SETUP_FEE.display}. Care plan clients get ${DISCOUNTS.careClient.label} usage (${formatCareClientPrice(CHATBOT_USAGE_FROM)}/month).`,
     'Conversation limits are plan detail sized during scoping, not a public product differentiator.',
     'Do not present Starter, Standard, or Scale as separately sold public plans.',
   ].join('\n')

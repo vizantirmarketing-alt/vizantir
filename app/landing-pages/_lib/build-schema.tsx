@@ -53,7 +53,8 @@ export function buildLandingPagesSchema({
         offers: landingPagePricing.map((tier) => ({
           '@type': 'PriceSpecification',
           name: tier.name,
-          price: tier.priceMin,
+          // Landing page amounts are floors, so they publish as minPrice.
+          ...(tier.priceType === 'fixed' ? { price: tier.priceMin } : { minPrice: tier.priceMin }),
           priceCurrency: 'USD',
           description: tier.description,
         })),

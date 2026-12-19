@@ -1,3 +1,5 @@
+import { getProjectTier } from '@/data/pricing'
+
 export type IndustryVertical = {
   href: string
   title: string
@@ -32,7 +34,7 @@ export const PRIMARY_VERTICALS: IndustryVertical[] = [
     title: 'Las Vegas Web Design',
     tagline: 'Built for Las Vegas Businesses That Need to Win Local',
     description:
-      'Custom Next.js web design for Las Vegas, Henderson, Summerlin, and Paradise businesses. Fixed-scope projects from $15,000. Built by a local studio, no templates.',
+      `Custom Next.js web design for Las Vegas, Henderson, Summerlin, and Paradise businesses. Fixed-scope projects from ${getProjectTier('essentials').price}. Built by a local studio, no templates.`,
   },
 ]
 

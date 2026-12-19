@@ -1,30 +1,22 @@
 import { NextResponse } from "next/server";
-import { carePricing, landingPagePricing, projectPricing } from "@/data/pricing";
+import {
+  formatUsd,
+  getCareTier,
+  getLandingPageTier,
+  getProjectTier,
+  PAYMENT_TERMS,
+} from "@/data/pricing";
 import { sanityFetch } from "@/lib/sanity/client";
 import { chatAllCaseStudiesQuery } from "@/lib/sanity/queries";
 
-const essentialsProjectTier = projectPricing[0];
-const growthProjectTier = projectPricing[1];
-const enterpriseProjectTier = projectPricing[2];
-const essentialCareTier = carePricing[0];
-const websiteCareTier = carePricing[1];
-const growthPartnerTier = carePricing[2];
-const campaignLandingPageTier = landingPagePricing.find(
-  (tier) => tier.slug === "campaign-landing-page",
-);
-const conversionSystemTier = landingPagePricing.find(
-  (tier) => tier.slug === "conversion-system",
-);
-
-if (!essentialsProjectTier || !growthProjectTier || !enterpriseProjectTier) {
-  throw new Error("projectPricing is missing expected tiers");
-}
-if (!essentialCareTier || !websiteCareTier || !growthPartnerTier) {
-  throw new Error("carePricing is missing expected tiers");
-}
-if (!campaignLandingPageTier || !conversionSystemTier) {
-  throw new Error("landingPagePricing is missing expected tiers");
-}
+const essentialsProjectTier = getProjectTier("essentials");
+const growthProjectTier = getProjectTier("growth");
+const enterpriseProjectTier = getProjectTier("enterprise");
+const essentialCareTier = getCareTier("essential-care");
+const websiteCareTier = getCareTier("website-care");
+const growthPartnerTier = getCareTier("growth-partner");
+const campaignLandingPageTier = getLandingPageTier("campaign-landing-page");
+const conversionSystemTier = getLandingPageTier("conversion-system");
 
 const campaignLandingPage = campaignLandingPageTier;
 const conversionSystem = conversionSystemTier;
@@ -73,7 +65,7 @@ function formatLaunchedSites(items: PublishedCaseStudy[]): string {
 }
 
 const customWebsiteFloor = essentialsProjectTier.price;
-const campaignLandingPageFloor = `$${campaignLandingPageTier.priceMin.toLocaleString("en-US")}`;
+const campaignLandingPageFloor = formatUsd(campaignLandingPageTier.priceMin);
 
 function buildContent(launchedSites: string): string {
   return `# Vizantir
@@ -114,7 +106,7 @@ Custom website projects. Not the cheapest option in the Las Vegas market, by des
 - ${conversionSystem.name}: ${conversionSystem.price}. ${conversionSystem.description}
 
 ## How we work
-A five-step process with defined scope and fixed pricing: Discovery (goals, timeline, fit), Proposal (a clear scope document with what's included, price, and timeline), 50% deposit to begin, Build (design and development with milestone check-ins), and Launch (final review, remaining balance, go live). No hourly billing. Finished products, not hours.
+A five-step process with defined scope and fixed pricing: Discovery (goals, timeline, fit), Proposal (a clear scope document with what's included, price, and timeline), ${PAYMENT_TERMS.depositLabel} to begin, Build (design and development with milestone check-ins), and Launch (final review, remaining balance, go live). No hourly billing. Finished products, not hours.
 
 ## Launched sites
 Live sites built by the studio.

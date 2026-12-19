@@ -18,6 +18,8 @@ import {
   chatbotSharedIncludes,
   CHATBOT_SETUP_FEE,
   CHATBOT_USAGE_FROM,
+  DISCOUNTS,
+  formatUsd,
   landingPagePricing,
   projectPricing,
   publicBlogPricing,
@@ -69,7 +71,7 @@ const SMALLER_PROJECTS = {
   cta: 'Tell us about the project',
 } as const
 
-const CARE_CLIENT_DISCOUNT = 'Care plan clients get 15% off.'
+const CARE_CLIENT_DISCOUNT = DISCOUNTS.careClient.sentence
 
 const [essentialCare, websiteCare, growthCare] = carePricing
 const careFooterText = `After launch, an optional care retainer is available, starting at ${essentialCare.price} for ${essentialCare.name}, ${websiteCare.price} for ${websiteCare.name}, and ${growthCare.price} for ${growthCare.name}.`
@@ -182,7 +184,7 @@ function CarePricingRows() {
                   tier.featured ? 'text-cobalt-text' : 'text-foreground',
                 )}
               >
-                ${tier.priceMin.toLocaleString('en-US')}
+                {formatUsd(tier.priceMin)}
                 <span className="ml-1 text-base font-medium tracking-normal text-muted-foreground">/mo</span>
               </p>
               <p className="mt-3 text-pretty text-sm text-muted-foreground">{tier.tagline}</p>
@@ -230,7 +232,7 @@ function ContentGrowthRows() {
           key={tier.slug}
           as="article"
           name={tier.name}
-          price={`$${tier.priceMin.toLocaleString('en-US')}`}
+          price={formatUsd(tier.priceMin)}
           suffix="/mo"
           muted={getContentPlanDetail(tier)}
           description={tier.tagline}
@@ -251,7 +253,7 @@ function LandingPageRows() {
           as="article"
           name={tier.name}
           priceNote="Starting at"
-          price={`$${tier.priceMin.toLocaleString('en-US')}`}
+          price={formatUsd(tier.priceMin)}
           muted={tier.tagline}
           description={tier.description}
           items={tier.includes}
@@ -347,7 +349,7 @@ function AiExperienceBlock() {
             </div>
             <div>
               <p className="text-5xl font-bold leading-none tracking-[-0.04em] text-foreground md:text-[56px]">
-                {`from $${CHATBOT_USAGE_FROM.toLocaleString('en-US')}`}
+                {`from ${formatUsd(CHATBOT_USAGE_FROM)}`}
                 <span className="ml-1 text-base font-medium tracking-normal text-muted-foreground">/mo</span>
               </p>
             </div>

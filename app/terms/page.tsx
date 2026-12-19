@@ -3,6 +3,7 @@
 import { Section } from '@/components/ui/Section'
 import { motion } from 'framer-motion'
 import { useState } from 'react'
+import { PAYMENT_TERMS } from '@/data/pricing'
 
 interface Subsection {
   subtitle?: string
@@ -59,7 +60,7 @@ export default function TermsAndConditions() {
           list: [
             "All fees are due in advance unless otherwise agreed in writing",
             "Monthly services are billed at the beginning of each month",
-            "Project-based work requires 50% deposit before commencement",
+            `Project-based work requires ${PAYMENT_TERMS.depositLabel} before commencement`,
             "Additional work outside the agreed scope will be billed separately"
           ]
         },

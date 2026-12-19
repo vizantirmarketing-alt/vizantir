@@ -1,15 +1,12 @@
 import type { Metadata } from 'next'
 
-import { carePricing, landingPagePricing, projectPricing } from './pricing'
+import { formatUsd, getCareTier, getLandingPageTier, getProjectTier } from './pricing'
 
-const [essentialsProjectTier] = projectPricing
-const campaignLandingPageTier = landingPagePricing.find(
-  (tier) => tier.slug === 'campaign-landing-page',
-)
-if (!campaignLandingPageTier) {
-  throw new Error('landingPagePricing is missing campaign-landing-page')
-}
-const campaignLandingPageFloor = `$${campaignLandingPageTier.priceMin.toLocaleString('en-US')}`
+const essentialsProjectTier = getProjectTier('essentials')
+const topProjectTier = getProjectTier('enterprise')
+const campaignLandingPageFloor = formatUsd(getLandingPageTier('campaign-landing-page').priceMin)
+const careFloor = getCareTier('essential-care').price
+const careCeiling = getCareTier('growth-partner').price
 
 const canonicalUrl = 'https://www.vizantir.com/are-we-a-fit'
 
@@ -125,11 +122,11 @@ export const areWeAFitPageContent: AreWeAFitPageContent = {
     id: 'budget',
     heading: 'What it costs.',
     paragraphs: [
-      `Custom website projects start at ${essentialsProjectTier.price} and scale past $60,000. What moves the number is scope: how many pages, how much custom functionality, whether we're building the content system or migrating one.`,
+      `Custom website projects start at ${essentialsProjectTier.price} and scale past ${formatUsd(topProjectTier.priceNumeric)}. What moves the number is scope: how many pages, how much custom functionality, whether we're building the content system or migrating one.`,
       {
         before: '',
         link: { label: 'Campaign landing pages', href: '/landing-pages' },
-        after: ` start at ${campaignLandingPageFloor}, for a business that needs one page to do one job. After launch, Website Care is optional ongoing work: content, conversion, search, and related improvements. Monthly plans range from ${carePricing[0].price} to ${carePricing[2].price}; see the Services page.`,
+        after: ` start at ${campaignLandingPageFloor}, for a business that needs one page to do one job. After launch, Website Care is optional ongoing work: content, conversion, search, and related improvements. Monthly plans range from ${careFloor} to ${careCeiling}; see the Services page.`,
       },
       "Not every project needs a full build. If the scope is smaller than the tiers, we price it around what the project actually needs. We're a fit when the website has real work to do.",
       "If we don't think a project at this level will pay for itself in your business, we'll say so on the call before you spend anything.",
