@@ -186,7 +186,7 @@ function buildPricing(): string {
     .map(([, v]) => v)
     .join('\n\n')
   const smallerProjects =
-    'Smaller projects: a one to three page site built from scratch, custom quoted. Not a landing page and not a repair of an existing site. The right path is to tell us about the project on the contact page.'
+    'Smaller projects: a new one to three page site, custom quoted. Not a landing page and not a repair of an existing site. The right path is to tell us about the project on the contact page.'
   const landingPageSummary = `Landing pages: ${landingPagePricing.map((t) => `${t.name} ${t.price}`).join(', ')}. Scoped conversion work tied to a campaign, offer, or traffic source, for businesses already running paid traffic. Separate from the smaller-project path.`
   const existingSiteRate = `Existing Vizantir website clients get an existing-site page rate of ${EXISTING_SITE_PAGE_RATE_DISPLAY} for a single Campaign Landing Page-scope page on the existing stack. That rate does not combine with other discounts.`
   const body = `PROJECT PRICING (one-time builds):\n\n${projectProvenance.join('\n\n')}\n\n${tiers}\n\n${smallerProjects}\n\nWEBSITE CARE (optional monthly retainers):\n\nCare retainers are optional. A finished site belongs to the client. No retainer is required.\n\n${care}\n\nLANDING PAGES (one-time):\n\n${landingPageSummary}\n\n${landingPages}\n\n${existingSiteRate}\n\nSEARCH & CONTENT GROWTH (monthly, for Vizantir website and care clients):\n\n${blogBlock}\n\nAI WEBSITE ASSISTANT (scoped integration):\n\n${chatbotBlock}\n\n${faqBlock}`

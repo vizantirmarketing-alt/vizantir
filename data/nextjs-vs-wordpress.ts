@@ -13,7 +13,7 @@ export const nextjsVsWordpressHero = {
 
 /** 67-word direct answer. Lead passage for snippet and AI extraction. */
 export const nextjsVsWordpressDirectAnswer =
-  'Next.js is the better default for an established business whose site is a revenue asset. A headless CMS ships with the build, so the team edits content without a developer. WordPress still fits tight budgets, existing WordPress teams, a large plugin catalog, and owners who will change structure from the admin. Choose Next.js when control of the frontend and the release path matters more than starting price.'
+  'Next.js is the better default for an established business whose site is a revenue asset. Where the team publishes its own content, the build includes a headless CMS, so they edit without a developer. WordPress still fits tight budgets, existing WordPress teams, a large plugin catalog, and owners who will change structure from the admin. Choose Next.js when control of the frontend and the release path matters more than starting price.'
 
 export const nextjsVsWordpressComparison = {
   heading: 'Next.js vs WordPress, side by side',
@@ -39,7 +39,7 @@ export const nextjsVsWordpressComparison = {
     {
       criterion: 'Content editing',
       nextjs:
-        'A headless CMS ships with the build. Editors update copy, images, prices, and posts without a developer. New templates and new functionality are development work.',
+        'Where the team publishes its own content, the build includes a headless CMS. Editors update copy, images, prices, and posts without a developer. New templates and new functionality are development work.',
       wordpress:
         'Editors have the same day-to-day control. The admin also lets an owner change structure and add functionality without a development workflow.',
     },
@@ -149,7 +149,7 @@ export const nextjsVsWordpressCriteria = {
     {
       id: 'content-editing',
       heading: 'Which is easier to edit, Next.js or WordPress?',
-      lead: 'Both stacks give a content team editorial control. A Next.js build ships with a headless CMS, so editors change copy, images, prices, and posts without a developer. WordPress also does that, and it additionally lets an owner change structure and add functionality from the admin without a development workflow. That extra reach is the actual WordPress advantage.',
+      lead: 'Both stacks give a content team editorial control. A Next.js build for a team that publishes its own content includes a headless CMS, so editors change copy, images, prices, and posts without a developer. WordPress also does that, and it additionally lets an owner change structure and add functionality from the admin without a development workflow. That extra reach is the actual WordPress advantage.',
       body: 'Day-to-day copy, photos, and prices feel close on both stacks. The gap shows up when someone wants a new page template, a new content type, or a form they saw in a blog post. On WordPress that is often a marketplace install or a layout change in the admin. On Next.js it is a development ticket. If the owner will invent layouts and add features for years without calling anyone, WordPress is the simpler daily tool.',
     },
     {
@@ -189,7 +189,7 @@ export const nextjsVsWordpressFaqs = [
   {
     question: 'Should I use Next.js or WordPress?',
     answer:
-      'Next.js is the better default for an established business whose site is a revenue asset. A headless CMS ships with the build, so the team edits content without a developer. Use WordPress if the budget is tight, the team already knows it, you need a large plugin catalog, or an owner will change structure from the admin for years. Choose Next.js when control of the frontend and the release path matters more than starting price.',
+      'Next.js is the better default for an established business whose site is a revenue asset. Where the team publishes its own content, the build includes a headless CMS, so they edit without a developer. Use WordPress if the budget is tight, the team already knows it, you need a large plugin catalog, or an owner will change structure from the admin for years. Choose Next.js when control of the frontend and the release path matters more than starting price.',
   },
   {
     question: 'Is WordPress cheaper than Next.js?',
@@ -199,7 +199,7 @@ export const nextjsVsWordpressFaqs = [
   {
     question: 'Can a non-technical person manage a Next.js website?',
     answer:
-      'A Next.js build ships with a headless CMS, so a non-technical person can change copy, images, prices, and posts without a developer. New templates, new forms, and new integrations still need a developer. WordPress gives the same editorial control, and it also lets an owner change structure or install a plugin from the admin. Day-to-day publishing on Next.js stays in the CMS and does not require a developer.',
+      'A Next.js build for a team that publishes its own content includes a headless CMS, so a non-technical person can change copy, images, prices, and posts without a developer. New templates, new forms, and new integrations still need a developer. WordPress gives the same editorial control, and it also lets an owner change structure or install a plugin from the admin. Day-to-day publishing on Next.js stays in the CMS and does not require a developer.',
   },
   {
     question: 'Is WordPress insecure?',
@@ -214,7 +214,7 @@ export const nextjsVsWordpressFaqs = [
   {
     question: 'Do I need a developer to use WordPress?',
     answer:
-      'Next.js needs a developer for new templates and new functionality. Day-to-day content lives in a headless CMS, so editors publish without a deploy. WordPress can be launched and published without a developer. An owner can also change structure or install a plugin from the admin. A developer still helps on WordPress for custom design, performance work, or when plugins conflict.',
+      'Next.js needs a developer for new templates and new functionality. With a headless CMS in the build, editors publish day-to-day content without a deploy. WordPress can be launched and published without a developer. An owner can also change structure or install a plugin from the admin. A developer still helps on WordPress for custom design, performance work, or when plugins conflict.',
   },
 ] as const
 

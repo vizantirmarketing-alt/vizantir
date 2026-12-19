@@ -278,7 +278,7 @@ export const carePricing: CareTier[] = [
       'Up to 2 hours per month of content, layout, or conversion work',
       'Performance, analytics, and Core Web Vitals review',
       'Search visibility and technical upkeep',
-      'Priority email response (24–48 hr)',
+      'Priority email response (24 to 48 hr)',
       'Monthly performance and opportunity review',
     ],
   }),

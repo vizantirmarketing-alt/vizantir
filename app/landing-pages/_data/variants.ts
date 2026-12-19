@@ -100,7 +100,7 @@ export const variants: Record<VariantSlug, LandingPageVariant> = {
       eyebrow: 'Landing pages by Vizantir',
       headline: 'Your homepage is doing too much.',
       subheadline:
-        "When a campaign, offer, or ad spend needs one focused page instead of a homepage trying to serve everyone, that's when a landing page earns its keep. Vizantir builds them from scratch on Next.js, matched to your brand, wired to your analytics, and structured so every section pulls toward a single conversion. You get a page you own, not a template you rent, and a tracking setup your media buyer can actually optimize against.",
+        "When a campaign, offer, or ad spend needs one focused page instead of a homepage trying to serve everyone, that's when a landing page earns its keep. Vizantir builds each one on Next.js, matched to your brand, wired to your analytics, and structured so every section pulls toward a single conversion. You get a page you own, not a template you rent, and a tracking setup your media buyer can actually optimize against.",
       ctaLabel: 'Book a strategy call',
       trackingLocation: 'landing_pages_primary_hero',
     },
