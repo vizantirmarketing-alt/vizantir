@@ -20,6 +20,7 @@
     "start": "next start",
     "lint": "eslint",
     "check:pricing": "tsx scripts/check-pricing-references.ts",
+    "audit:sanity-pricing": "tsx scripts/pricing-2027-sanity-audit.ts",
     "update:posts": "tsx scripts/update-blog-posts.ts",
     "update:posts:live": "tsx scripts/update-blog-posts.ts --live",
     "update:faq-pricing": "tsx scripts/update-faq-pricing.ts",
