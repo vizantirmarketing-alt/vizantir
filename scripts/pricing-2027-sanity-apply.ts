@@ -4,6 +4,7 @@
  * Dry run (default):   pnpm sanity:pricing-edits
  * Dry run, offline:    pnpm sanity:pricing-edits --from-backup backups/<folder>/documents
  * Write:               pnpm sanity:pricing-edits --apply
+ * Other edit sets:     add --edits faq-em-dash (the default is pricing)
  *
  * - The dry run reads the current documents and prints every edit as a
  *   before and after. It writes nothing.
@@ -28,7 +29,14 @@ import { fileURLToPath } from 'node:url'
 import { createClient, type SanityClient } from '@sanity/client'
 import { config as loadEnv } from 'dotenv'
 
-import { DOCUMENT_EDITS, type EditTarget, type SanityEdit } from './pricing-2027-sanity-edits'
+import { DOCUMENT_EDITS as PRICING_EDITS, type DocumentEdits, type EditTarget, type SanityEdit } from './pricing-2027-sanity-edits'
+import { DOCUMENT_EDITS as FAQ_EM_DASH_EDITS } from './faq-em-dash-sanity-edits'
+
+/** Edit sets this script can run. Pick one with --edits <name>; pricing is the default. */
+const EDIT_SETS: Record<string, { edits: DocumentEdits[]; backupPrefix: string }> = {
+  pricing: { edits: PRICING_EDITS, backupPrefix: 'pricing-2027-apply' },
+  'faq-em-dash': { edits: FAQ_EM_DASH_EDITS, backupPrefix: 'faq-em-dash-apply' },
+}
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const API_VERSION = '2025-12-05'
@@ -113,6 +121,15 @@ async function main() {
   const backupFlag = process.argv.indexOf('--from-backup')
   const backupDir = backupFlag === -1 ? null : process.argv[backupFlag + 1]
 
+  const setFlag = process.argv.indexOf('--edits')
+  const setName = setFlag === -1 ? 'pricing' : (process.argv[setFlag + 1] ?? '')
+  const editSet = EDIT_SETS[setName]
+  if (!editSet) {
+    console.error(`Unknown edit set "${setName}". Use one of: ${Object.keys(EDIT_SETS).join(', ')}`)
+    process.exit(1)
+  }
+  const DOCUMENT_EDITS = editSet.edits
+
   if (apply && backupDir) {
     console.error('--apply reads live documents. Remove --from-backup.')
     process.exit(1)
@@ -139,7 +156,7 @@ async function main() {
   }
   const byId = new Map(docs.map((doc) => [doc._id, doc]))
 
-  console.log(apply ? 'APPLY' : `DRY RUN${backupDir ? ' (from backup, not live)' : ''}`)
+  console.log(`${apply ? 'APPLY' : `DRY RUN${backupDir ? ' (from backup, not live)' : ''}`} (edit set: ${setName})`)
   console.log('')
 
   const patches: { doc: Doc; set: Record<string, string> }[] = []
@@ -183,12 +200,12 @@ async function main() {
   }
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const dir = join(ROOT, 'backups', `pricing-2027-apply-${stamp}`)
+  const dir = join(ROOT, 'backups', `${editSet.backupPrefix}-${stamp}`)
   mkdirSync(dir, { recursive: true })
   for (const { doc } of patches) {
     writeFileSync(join(dir, `${doc._id.replace(/[^a-zA-Z0-9._-]/g, '_')}.json`), `${JSON.stringify(doc, null, 2)}\n`)
   }
-  console.log(`Backed up ${patches.length} documents to ${join('backups', `pricing-2027-apply-${stamp}`)}`)
+  console.log(`Backed up ${patches.length} documents to ${join('backups', `${editSet.backupPrefix}-${stamp}`)}`)
 
   const transaction = client.transaction()
   for (const { doc, set } of patches) {
