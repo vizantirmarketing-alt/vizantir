@@ -9,6 +9,10 @@
  * the audit backup of 2026-12-19. A document that has changed since then is
  * reported and nothing is written until the edits are checked against it.
  *
+ * Hosting in the three-year comparisons: a care plan includes hosting, and a
+ * client without a care plan pays Vercel directly. So the no-care total is
+ * build + $720 hosting, and the with-care total is build + $10,620 care.
+ *
  * Market figures, other companies' prices and vendor plan names in these
  * documents are left as they are. Only statements about Vizantir change.
  */
@@ -154,13 +158,13 @@ export const DOCUMENT_EDITS: DocumentEdits[] = [
         'bbcebd98e957',
         'bbcebd98e9570',
         'Over three years, the required cost is approximately $15K build + $720 hosting = about $15,720. Optional care is a separate line: Essential Care at $295/month adds $10,620, for about $26,340 with care ($15,720 + $10,620).',
-        'Over three years, the required cost is approximately $6,500 build + $720 hosting = about $7,220. That figure has no maintenance in it. To compare like for like with the maintained WordPress site, add Essential Care at $295/month ($10,620), for about $17,840 ($7,220 + $10,620).',
+        'Over three years, the required cost is approximately $6,500 build + $720 hosting = about $7,220. That figure has no maintenance in it. To compare like for like with the maintained WordPress site, use Essential Care at $295/month, which includes hosting: $6,500 build + $10,620 care = about $17,120.',
       ),
       span(
         'a46d09045e73',
         'a46d09045e730',
         "Over three years, the required costs land close together: about $18,000 for the $5,000 WordPress site and about $15,720 for the $15,000 Next.js site. Add Vizantir's optional Essential Care plan and the Next.js total is about $26,340, roughly $8,300 more than WordPress.",
-        'Compare maintained with maintained and the three-year totals land close together: about $18,000 for the $5,000 WordPress site with its maintenance retainer, and about $17,840 for the $6,500 Next.js site with Essential Care. Take maintenance out of both and it is about $7,460 for WordPress (build, hosting, and plugin licenses) against about $7,220 for Next.js. Skipping maintenance is a risk on either stack, and a larger one on WordPress, where plugin updates are the main line of defense.',
+        'Compare maintained with maintained and the three-year totals land close together: about $18,000 for the $5,000 WordPress site with its maintenance retainer, and about $17,120 for the $6,500 Next.js site with Essential Care, which includes hosting. Take maintenance out of both and it is about $7,460 for WordPress (build, hosting, and plugin licenses) against about $7,220 for Next.js. Skipping maintenance is a risk on either stack, and a larger one on WordPress, where plugin updates are the main line of defense.',
       ),
       span(
         '15bc29645906',
@@ -175,6 +179,12 @@ export const DOCUMENT_EDITS: DocumentEdits[] = [
         'A template-heavy site signals "I\'ll take the quickest option." A site designed around the business signals the opposite. That signal affects close rates on deals worth many times the cost of either site.',
       ),
       span('7da66c5c3cf9', '7da66c5c3cf90', 'Who the $15,000 Website Is Right For', 'Who the Custom Build Is Right For'),
+      span(
+        '32639f399e2f',
+        '32639f399e2f1',
+        "Vizantir's Essential Care plan is $295/month ($10,620 over three years) and is not required to keep the site running",
+        "Vizantir's Essential Care plan is $295/month ($10,620 over three years), includes hosting, and is not required to keep the site running",
+      ),
     ],
   },
   {
@@ -186,12 +196,12 @@ export const DOCUMENT_EDITS: DocumentEdits[] = [
         at: { field: 'excerpt' },
         find: 'Over three years the required costs come out close: about $17,960 for WordPress and $15,720 for Next.js, or $26,340 with optional care.',
         replace:
-          'Over three years, with maintenance counted on both sides, the totals come out close: about $17,960 for WordPress and about $17,840 for Next.js.',
+          'Over three years, with maintenance counted on both sides, the totals come out close: about $17,960 for WordPress and about $17,120 for Next.js.',
       },
       {
         at: { seo: 'metaDescription' },
         find: 'Required costs run about $17,960 vs $15,720, or $26,340 with optional Next.js care.',
-        replace: 'With maintenance on both sides, totals run about $17,960 vs $17,840. Without it, $7,460 vs $7,220.',
+        replace: 'With maintenance on both sides, totals run about $17,960 vs $17,120. Without it, $7,460 vs $7,220.',
       },
       span(
         'd10ab9ebb803',
@@ -215,14 +225,20 @@ export const DOCUMENT_EDITS: DocumentEdits[] = [
         '93871fc0c295',
         '93871fc0c2950',
         'Estimated 3-year total: approximately $15,720 required ($15,000 build + $720 hosting), or approximately $26,340 with the optional care plan ($15,720 + $10,620).',
-        'Estimated 3-year total: approximately $7,220 required ($6,500 build + $720 hosting), or approximately $17,840 with the optional care plan ($7,220 + $10,620).',
+        'Estimated 3-year total: approximately $7,220 required ($6,500 build + $720 hosting), or approximately $17,120 with the optional care plan, which includes hosting ($6,500 + $10,620).',
+      ),
+      span(
+        '4bfd43ee206b',
+        '4bfd43ee206b0',
+        "($295/month for Vizantir's Essential Care plan, not required to keep the site running)",
+        "($295/month for Vizantir's Essential Care plan, hosting included, not required to keep the site running)",
       ),
       span('cb5b57b76681', 'ae498da5bfa8', '$15K Next.js build', '$6,500 Next.js build'),
       span(
         'cb5b57b76681',
         'ff9d929ba9dd',
         ' comes to about $15,720 on required costs alone, against about $17,960 for the $5K WordPress build, about $2,200 less. WordPress includes the maintenance a site needs to stay patched, while Next.js care is optional. Adding it brings the three-year total to about $26,340, roughly $8,400 more than WordPress. Here is what the extra cost buys and when that trade is worth it.',
-        " comes to about $7,220 on required costs alone. The $5K WordPress build comes to about $7,460 on the same basis (build, hosting, and plugin licenses), and about $17,960 once the maintenance it needs to stay patched is counted. Add Vizantir's optional care plan to the Next.js side and its three-year total is about $17,840, so maintained against maintained the two are about $120 apart. Here is what the recurring money buys on each side.",
+        " comes to about $7,220 on required costs alone. The $5K WordPress build comes to about $7,460 on the same basis (build, hosting, and plugin licenses), and about $17,960 once the maintenance it needs to stay patched is counted. Add Vizantir's optional care plan to the Next.js side, which includes hosting, and its three-year total is about $17,120, so maintained against maintained Next.js comes out about $840 lower. Here is what the recurring money buys on each side.",
       ),
       span(
         '95fd1e8c0c14',
@@ -234,7 +250,7 @@ export const DOCUMENT_EDITS: DocumentEdits[] = [
         'ed0445f770c8',
         '25c55070858b',
         "Over three years the required costs come out close: about $17,960 for WordPress and about $15,720 for Next.js, or about $26,340 with Vizantir's optional care plan.",
-        "Over three years, with maintenance counted on both sides, the totals come out close: about $17,960 for WordPress and about $17,840 for Next.js with Vizantir's optional care plan.",
+        "Over three years, with maintenance counted on both sides, the totals come out close: about $17,960 for WordPress and about $17,120 for Next.js with Vizantir's optional care plan.",
       ),
       span(
         '7fac3eaf0de0',
@@ -253,7 +269,7 @@ export const DOCUMENT_EDITS: DocumentEdits[] = [
         'a514d873d744',
         '78b711e109eb',
         "A $15,000 Next.js build, Vercel Pro at $20 a month ($720 over three years), no plugin licenses, and a care plan (Vizantir's start at $295 a month) comes to roughly $20,000 to $26,000, depending on maintenance scope. It is the larger invoice up front.",
-        "A Next.js build at Vizantir's $6,500 Essentials starting price, Vercel Pro at $20 a month ($720 over three years), no plugin licenses, and a care plan at $295 a month ($10,620) comes to roughly $17,840. That is in the same range as the WordPress total above.",
+        "A Next.js build at Vizantir's $6,500 Essentials starting price, no plugin licenses, and a care plan at $295 a month ($10,620 over three years, hosting included) comes to roughly $17,120. That is in the same range as the WordPress total above. Without a care plan, the build plus Vercel Pro at $20 a month ($720 over three years) is about $7,220.",
       ),
     ],
   },
@@ -271,7 +287,19 @@ export const DOCUMENT_EDITS: DocumentEdits[] = [
         'bab4612a9c92',
         'bab4612a9c920',
         'Total for most Vizantir clients: $35,000–$45,000 over 3 years, fully maintained.',
-        'Total for most Vizantir clients: about $17,840 (Essentials) to $23,840 (Growth) over 3 years with the optional care plan.',
+        'Total for most Vizantir clients: about $17,120 (Essentials) to $23,120 (Growth) over 3 years with the optional care plan, which includes hosting.',
+      ),
+      span(
+        'bba8cc97f4c4',
+        'bba8cc97f4c40',
+        'Vercel Pro hosting: $20/month = $720 over 3 years',
+        'Vercel Pro hosting: $20/month = $720 over 3 years, paid directly if you skip the care plan',
+      ),
+      span(
+        '85d8dc223892',
+        '85d8dc2238920',
+        'Care plan (optional): $295/month = $10,620 over 3 years',
+        'Care plan (optional): $295/month = $10,620 over 3 years, hosting included',
       ),
     ],
   },
@@ -432,7 +460,7 @@ export const DOCUMENT_EDITS: DocumentEdits[] = [
         'dcc819db0f31',
         'dcc819db0f311',
         ' $15K–$60K+ (Vizantir tier pricing) plus $20/month Vercel Pro hosting',
-        ' From $6,500 to $25,000+ (Vizantir tier pricing) plus $20/month Vercel Pro hosting',
+        ' From $6,500 to $25,000+ (Vizantir tier pricing) plus $20/month Vercel Pro hosting, which a care plan covers',
       ),
       span(
         '92280bc48ee5',
