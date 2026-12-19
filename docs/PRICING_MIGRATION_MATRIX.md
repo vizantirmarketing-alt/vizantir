@@ -197,3 +197,17 @@ Two places where the audit conflicts with how the studio works today, flagged so
 | D11 | 50% deposit, 50% before launch |
 | D12 | Deferred |
 | D13 | Structured pricing data follows the catalog |
+
+## 10. Release and rollback
+
+Release, in this order:
+
+1. Merge `pricing-2027` into `main`. Vercel deploys production from `main`.
+2. When that deployment is live, run `pnpm sanity:pricing-edits --apply`. It prints the backup folder it wrote, `backups/pricing-2027-apply-<timestamp>`. Keep that name.
+
+Rollback, in this order:
+
+1. Sanity: `pnpm sanity:pricing-restore backups/pricing-2027-apply-<timestamp>` to see what would change, then the same command with `--apply`. This puts each of the 16 documents back exactly as it was, and discards any Studio edits made to those documents after the release.
+2. Code: in Vercel, promote the previous production deployment (Instant Rollback), then revert the merge commit on `main` so the next deploy does not bring the change back.
+
+The code and the Sanity content have to move together in both directions. One without the other leaves the site quoting two price lists.
