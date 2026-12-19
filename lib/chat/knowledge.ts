@@ -14,12 +14,9 @@ import {
   carePricing,
   landingPagePricing,
   publicBlogPricing,
-  chatbotPricing,
   chatbotSharedIncludes,
-  CHATBOT_SETUP_FEE,
-  CHATBOT_USAGE_FROM,
+  AI_WEBSITE_ASSISTANT,
   DISCOUNTS,
-  formatUsd,
   getSearchPlan,
   EXISTING_SITE_PAGE_RATE_DISPLAY,
   formatCareClientPrice,
@@ -164,19 +161,24 @@ function buildPricing(): string {
     })
     .join('\n\n')
   const blogBlock = `${blogIntro}\n\n${blogTiers}`
+  const aiPricingLines = AI_WEBSITE_ASSISTANT.pricingVerified
+    ? [
+        `One-time implementation starts at ${AI_WEBSITE_ASSISTANT.setupDisplay}. Ongoing management starts at ${AI_WEBSITE_ASSISTANT.monthlyDisplay}.`,
+        `${DISCOUNTS.careClient.sentence} ${DISCOUNTS.careClient.conditions}`,
+        'Usage beyond the included allowance and third-party costs are billed separately and are stated in the written scope.',
+      ]
+    : [
+        `${AI_WEBSITE_ASSISTANT.unverifiedPricingLine} Do not quote a setup fee or a monthly price for it.`,
+      ]
   const chatbotIntro = [
-    'Vizantir offers AI Experience Integration: custom AI experiences built into the website and connected to approved business content, data, and workflows, not a generic widget.',
-    'Integration scope depends on the site, data sources, CRM requirements, lead flow, and use case. Custom integration is scoped separately.',
-    `Ongoing usage and management starts at ${formatUsd(CHATBOT_USAGE_FROM)}/month.`,
-    `One-time setup is ${CHATBOT_SETUP_FEE.display}. Care plan clients get ${DISCOUNTS.careClient.label} usage (${formatCareClientPrice(CHATBOT_USAGE_FROM)}/month).`,
-    'Conversation limits are plan detail sized during scoping, not a public product differentiator.',
-    'Do not present Starter, Standard, or Scale as separately sold public plans.',
+    `Vizantir offers the ${AI_WEBSITE_ASSISTANT.name}: an assistant built into the website and connected to approved business content, not a generic widget.`,
+    'Scope depends on the site, data sources, lead flow, and use case. Custom integration is scoped separately.',
+    ...aiPricingLines,
+    'It is the only AI service offered today. Do not describe lead qualification, workflow automation, or other AI services as available.',
+    'Do not present Starter, Standard, or Scale as separately sold public plans, and do not quote conversation limits.',
   ].join('\n')
-  const chatbotShared = `Every AI Experience Integration includes:\n${bullets(chatbotSharedIncludes)}`
-  const chatbotPlanDetail = chatbotPricing
-    .map((t) => t.conversations)
-    .join('; ')
-  const chatbotBlock = `${chatbotIntro}\n\n${chatbotShared}\n\nOne-time setup: ${CHATBOT_SETUP_FEE.display} \u2014 ${CHATBOT_SETUP_FEE.description}\n\nPlan detail only (not public products): ${chatbotPlanDetail}`
+  const chatbotShared = `Every ${AI_WEBSITE_ASSISTANT.name} includes:\n${bullets(chatbotSharedIncludes)}`
+  const chatbotBlock = `${chatbotIntro}\n\n${chatbotShared}`
   // budgetPositioning folds "a single landing page" into the smaller-project path, so it is
   // left out here; smallerProjects and landingPageSummary below say it once, separately.
   const faqBlock = Object.entries(pricingFAQs)
@@ -186,8 +188,8 @@ function buildPricing(): string {
   const smallerProjects =
     'Smaller projects: a one to three page site built from scratch, custom quoted. Not a landing page and not a repair of an existing site. The right path is to tell us about the project on the contact page.'
   const landingPageSummary = `Landing pages: ${landingPagePricing.map((t) => `${t.name} ${t.price}`).join(', ')}. Scoped conversion work tied to a campaign, offer, or traffic source, for businesses already running paid traffic. Separate from the smaller-project path.`
-  const existingSiteRate = `Existing Vizantir website clients get an existing-site page rate starting at ${EXISTING_SITE_PAGE_RATE_DISPLAY} for a single Campaign Landing Page-scope page on the existing stack. That rate applies in place of care preferred rates rather than on top of them.`
-  const body = `PROJECT PRICING (one-time builds):\n\n${projectProvenance.join('\n\n')}\n\n${tiers}\n\n${smallerProjects}\n\nWEBSITE CARE (optional monthly retainers):\n\nCare retainers are optional. A finished site belongs to the client. No retainer is required.\n\n${care}\n\nLANDING PAGES (one-time):\n\n${landingPageSummary}\n\n${landingPages}\n\n${existingSiteRate}\n\nSEARCH & CONTENT GROWTH (monthly, for Vizantir website and care clients):\n\n${blogBlock}\n\nAI EXPERIENCE INTEGRATION (scoped custom integration):\n\n${chatbotBlock}\n\n${faqBlock}`
+  const existingSiteRate = `Existing Vizantir website clients get an existing-site page rate of ${EXISTING_SITE_PAGE_RATE_DISPLAY} for a single Campaign Landing Page-scope page on the existing stack. That rate does not combine with other discounts.`
+  const body = `PROJECT PRICING (one-time builds):\n\n${projectProvenance.join('\n\n')}\n\n${tiers}\n\n${smallerProjects}\n\nWEBSITE CARE (optional monthly retainers):\n\nCare retainers are optional. A finished site belongs to the client. No retainer is required.\n\n${care}\n\nLANDING PAGES (one-time):\n\n${landingPageSummary}\n\n${landingPages}\n\n${existingSiteRate}\n\nSEARCH & CONTENT GROWTH (monthly, for Vizantir website and care clients):\n\n${blogBlock}\n\nAI WEBSITE ASSISTANT (scoped integration):\n\n${chatbotBlock}\n\n${faqBlock}`
   return section('PRICING', body)
 }
 

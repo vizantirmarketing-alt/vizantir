@@ -1,4 +1,4 @@
-import { projectPricing } from '@/data/pricing'
+import { CATALOG_PRICE_RANGE, projectPricing } from '@/data/pricing'
 import { lasVegasPricingFaqItems } from '@/data/industry-pricing-faqs'
 import { catalogPriceFields, faqSchema } from '@/lib/schema'
 import { founderId } from '@/lib/schema/ids'
@@ -23,7 +23,7 @@ function buildBusinessEntity() {
     url: SITE_URL,
     image: 'https://www.vizantir.com/og-image.png',
     telephone: '+17022890758',
-    priceRange: '$$$',
+    priceRange: CATALOG_PRICE_RANGE,
     description:
       'Custom Next.js web design studio based in Las Vegas, Nevada. Fixed-scope website projects for established businesses in Southern Nevada and nationwide.',
     address: {

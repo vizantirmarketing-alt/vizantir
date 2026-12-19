@@ -118,7 +118,7 @@ export const variants: Record<VariantSlug, LandingPageVariant> = {
       {
         question: 'How is this different from a website?',
         answer:
-          `A website answers 'what does this business do?' A landing page answers 'why should I take this specific action right now?' Different job, different scope, different price. Landing pages start at ${campaignFloor} and ship in ${campaignTier.timeline}. Full custom websites start at ${essentialsFloor} and take ${projectTimelineLadder}. If you need both, we often scope a Campaign Landing Page or Conversion System first so paid traffic has a conversion surface while the broader site is still in progress.`,
+          `A website answers 'what does this business do?' A landing page answers 'why should I take this specific action right now?' Different job, different scope, different price. Landing pages start at ${campaignFloor} and typically ship in ${campaignTier.timeline}. Full custom websites start at ${essentialsFloor} and take ${projectTimelineLadder}. If you need both, we often scope a Campaign Landing Page or Conversion System first so paid traffic has a conversion surface while the broader site is still in progress.`,
       },
       {
         question: 'Which tier should I pick?',
@@ -133,7 +133,7 @@ export const variants: Record<VariantSlug, LandingPageVariant> = {
       {
         question: 'Can I add a landing page to an existing Vizantir website?',
         answer:
-          `Yes. Existing Vizantir website clients get an existing-site page rate starting at ${EXISTING_SITE_PAGE_RATE_DISPLAY} because the design system, components, and brand infrastructure are already built. That rate covers a single Campaign Landing Page-scope page on the existing stack. Conversion System scope on an existing site is quoted from the standard tier price with credit for shared infrastructure where it applies. The existing-site rate applies in place of care plan preferred rates rather than on top of them.`,
+          `Yes. Existing Vizantir website clients get an existing-site page rate of ${EXISTING_SITE_PAGE_RATE_DISPLAY} because the design system, components, and brand infrastructure are already built. That rate covers a single Campaign Landing Page-scope page on the existing stack. Conversion System scope on an existing site is quoted from the standard tier price with credit for shared infrastructure where it applies. The existing-site rate does not combine with other discounts.`,
       },
       {
         question: 'Can you run the ad campaigns too?',
@@ -287,7 +287,7 @@ export const variants: Record<VariantSlug, LandingPageVariant> = {
       {
         question: 'How fast can you build a launch page?',
         answer:
-          `Campaign Landing Page ships in ${campaignTier.timeline}. Conversion System in ${systemTier.timeline}. If you have a launch date, we scope backward from it during the strategy session. Rush timelines are possible on Campaign Landing Page for a fee when the offer and copy are already locked. Example: a June 15 cohort open with copy approved by May 20 can still fit Conversion System scope if strategy happens the first week of May. Book a call to check availability against your date.`,
+          `Campaign Landing Page typically ships in ${campaignTier.timeline}. Conversion System in ${systemTier.timeline}. Both depend on content readiness and capacity. If you have a launch date, we scope backward from it during the strategy session. Rush timelines are possible on Campaign Landing Page for a fee when the offer and copy are already locked. Example: a June 15 cohort open with copy approved by May 20 can still fit Conversion System scope if strategy happens the first week of May. Book a call to check availability against your date.`,
       },
       {
         question: 'What if the product changes before launch?',

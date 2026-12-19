@@ -19,6 +19,7 @@ import {
   honeypotFilled,
   type ContactHandlerDeps,
 } from './contact-handler'
+import { CONTACT_BUDGETS, CONTACT_LANDING_PAGE_BUDGETS } from './contact-fields'
 import { saveContactSubmission, type ContactSubmissionRow } from './contact-submission'
 
 const CLEAN_MESSAGE = 'We are planning a new website for our bakery and would like a quote.'
@@ -102,7 +103,9 @@ function harness(options: HarnessOptions = {}) {
   return { deps, stored, notified, calls, limiter }
 }
 
-function post(fields: { website?: string; message?: string; email?: string } = {}) {
+function post(
+  fields: { website?: string; message?: string; email?: string; service?: string; budget?: string } = {},
+) {
   return new Request('https://vizantir.example/api/contact', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -111,8 +114,8 @@ function post(fields: { website?: string; message?: string; email?: string } = {
       email: fields.email ?? 'baker@fictional-bakery.example',
       phone: '',
       company: 'Fictional Bakery',
-      service: 'New Website',
-      budget: '',
+      service: fields.service ?? 'New Website',
+      budget: fields.budget ?? '',
       message: fields.message ?? CLEAN_MESSAGE,
       website: fields.website ?? '',
       startedAt: Date.now() - 12_000,
@@ -364,5 +367,51 @@ describe('the lead detail note for a disposable address', () => {
 
   it('has no em-dash', () => {
     assert.equal(/—/.test(autoSpamNote('spam', 0, 'honeypot') ?? ''), false)
+  })
+})
+
+describe('contact form: budget choices follow the pricing catalog', () => {
+  it('every website budget choice is accepted, stored as chosen, and notified', async () => {
+    for (const budget of CONTACT_BUDGETS) {
+      const { deps, stored, notified } = harness()
+      const reply = await handleContactPost(post({ budget }), deps)
+      assert.equal(reply.status, 200, budget)
+      assert.equal(stored[0]!.budget, budget)
+      assert.equal(notified.length, 1, budget)
+    }
+  })
+
+  it('a budget under the lowest starting price is a normal lead, not spam and not refused', async () => {
+    const { deps, stored, notified } = harness()
+    await handleContactPost(post({ budget: CONTACT_BUDGETS[0] }), deps)
+    assert.equal('status' in stored[0]!, false)
+    assert.equal(stored[0]!.is_suspect, false)
+    assert.equal(notified.length, 1)
+  })
+
+  it('every landing page budget choice is accepted for the Landing Page service', async () => {
+    for (const budget of CONTACT_LANDING_PAGE_BUDGETS) {
+      const { deps, stored } = harness()
+      const reply = await handleContactPost(post({ service: 'Landing Page', budget }), deps)
+      assert.equal(reply.status, 200, budget)
+      assert.equal(stored[0]!.budget, budget)
+    }
+  })
+
+  it('retired budget choices are refused and nothing is stored', async () => {
+    for (const budget of ['Under $15,000', '$15,000 – $30,000', '$3,500 – $8,000']) {
+      const { deps, stored, notified } = harness()
+      const reply = await handleContactPost(post({ budget }), deps)
+      assert.notEqual(reply.status, 200, budget)
+      assert.equal(stored.length, 0)
+      assert.equal(notified.length, 0)
+    }
+  })
+
+  it('a website budget band on the Landing Page service is refused', async () => {
+    const { deps, stored } = harness()
+    const reply = await handleContactPost(post({ service: 'Landing Page', budget: CONTACT_BUDGETS[2] }), deps)
+    assert.notEqual(reply.status, 200)
+    assert.equal(stored.length, 0)
   })
 })

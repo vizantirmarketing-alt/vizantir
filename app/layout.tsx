@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import { Inter, JetBrains_Mono } from 'next/font/google'
 import localFont from 'next/font/local'
 
+import { CATALOG_PRICE_RANGE } from '@/data/pricing'
 import { getOpeningHoursSpecification } from '@/data/contact'
 import { toLinkedServices } from '@/lib/linked-services'
 import { sanityFetch } from '@/lib/sanity/client'
@@ -79,7 +80,7 @@ async function BusinessJsonLd() {
     image: 'https://www.vizantir.com/og-image.png',
     telephone: '+17022890758',
     email: 'info@vizantir.com',
-    priceRange: '$$$',
+    priceRange: CATALOG_PRICE_RANGE,
     description:
       'Custom Next.js web design studio based in Las Vegas, Nevada. Fixed-scope website projects for established businesses in Southern Nevada and nationwide.',
     address: {
@@ -179,7 +180,7 @@ function getSettingsWithFallback(settings: SiteSettings | null): SiteSettings {
     siteUrl: process.env.NEXT_PUBLIC_SITE_URL || 'https://www.vizantir.com',
     siteName: 'Vizantir',
     defaultMetaTitle: 'Vizantir | Custom Website Design Studio in Las Vegas',
-    defaultMetaDescription: 'A Las Vegas studio that designs and builds custom websites for established businesses. No templates, no plugins. Built by hand in Next.js.',
+    defaultMetaDescription: 'A Las Vegas studio that designs and builds custom websites for established businesses. No templates, no page builders. Built in Next.js.',
     organizationDescription:
       'Custom Next.js web design studio based in Las Vegas, Nevada. Fixed-scope website projects for established businesses in Southern Nevada and nationwide.',
     hasPhysicalLocation: false,

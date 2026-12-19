@@ -5,12 +5,12 @@ import { AmbientHero } from '@/components/hero/AmbientHero'
 const ENGAGEMENT_ARC = [
   'Strategy: business goals, customer behavior, content structure, conversion paths, and technical requirements',
   'Custom design built from that strategy',
-  'Development on a hand-coded Next.js stack',
+  'Development on a custom Next.js stack',
   'Launch with the site ready to operate',
   'Ongoing growth and improvement after launch',
 ] as const
 
-const STACK_LINE = 'Development on a hand-coded Next.js stack'
+const STACK_LINE = 'Development on a custom Next.js stack'
 
 export default function ServicesHero() {
   return (
@@ -43,7 +43,7 @@ export default function ServicesHero() {
                       href="/nextjs-vs-wordpress"
                       className="link-ui font-medium text-cobalt-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0070F3]/40 focus-visible:ring-offset-2"
                     >
-                      hand-coded Next.js stack
+                      custom Next.js stack
                     </Link>
                   </>
                 ) : (

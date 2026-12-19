@@ -1,4 +1,4 @@
-import { getCareTier, PAYMENT_TERMS, projectTimelineLadder } from './pricing'
+import { getCareTier, PAYMENT_TERMS, projectTimelineSentence } from './pricing'
 
 export const howWeWorkProcess = [
   {
@@ -42,7 +42,7 @@ export const howWeWorkFaqs = [
   {
     question: 'How long does a project take?',
     answer:
-      `Depends on scope. Builds run ${projectTimelineLadder}. Timeline is defined after scoping.`,
+      `Depends on scope. ${projectTimelineSentence} The timeline is confirmed after scoping.`,
   },
   {
     question: 'What if I need to pause the project?',

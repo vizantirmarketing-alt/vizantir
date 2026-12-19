@@ -115,7 +115,7 @@ export const areWeAFitPageContent: AreWeAFitPageContent = {
         link: { label: 'WordPress site assembled from a template and plugins', href: '/nextjs-vs-wordpress' },
         after: '',
       },
-      'You need a full website live in two weeks',
+      'You need a full website live in under two weeks',
     ],
   },
   budgetSection: {

@@ -3,6 +3,7 @@ import {
   industryProjectCostAnswer,
   industryProjectTimelineAnswer,
   projectTimelineLadder,
+  projectTimelineSentence,
 } from './pricing'
 
 const projectTimelineRange = projectTimelineLadder
@@ -12,16 +13,16 @@ const careCeiling = getCareTier('growth-partner').price
 export const lasVegasPricingFaqs = {
   cost: industryProjectCostAnswer(
     'Las Vegas',
-    'That covers strategy, design, development, and a Sanity CMS so your team owns the content system. Fixed-scope pricing. No surprise invoices.',
+    'That covers strategy, design, and development, with a CMS where your publishing needs call for one. The written scope sets a fixed price before work starts. No surprise invoices.',
   ),
   localVsNational:
     "Out-of-town agencies don't know the difference between Summerlin and Henderson, don't understand how local search actually works for a Las Vegas business, and disappear after launch. Overseas freelancers build template sites that look like every other business in the valley. A local custom studio knows the market, builds the site right the first time, and stays reachable when you need us.",
   timeline:
-    `Projects take ${projectTimelineRange} from kickoff to launch, depending on scope and content readiness. We scope timelines in discovery.`,
+    `${projectTimelineSentence} We scope timelines in discovery.`,
   stackAndOwnership:
     'We build every site on Next.js with Sanity CMS. You own everything. The code, the content, the domain, the analytics. No proprietary lock-in, no monthly software rent for basic content edits. If you ever decide to move on, we hand off the repository cleanly.',
   postLaunch:
-    `We offer optional Website Care for ongoing improvement after launch. Monthly plans range from ${careFloor} to ${careCeiling}. Current details are on the Services page. Existing site clients also get an existing-site page rate on landing pages and new sections, which applies in place of care preferred rates rather than in addition to them.`,
+    `We offer optional Website Care for ongoing improvement after launch. Monthly plans range from ${careFloor} to ${careCeiling}. Current details are on the Services page. Existing site clients also get an existing-site page rate on landing pages and new sections, which does not combine with other discounts.`,
 } as const
 
 export const lasVegasPricingFaqItems = [
@@ -50,7 +51,7 @@ export const lasVegasPricingFaqItems = [
 export const commercialRealEstatePricingFaqs = {
   cost: industryProjectCostAnswer(
     'CRE',
-    'The investment covers strategy, design, development, and CMS so your team can manage listings and content without a developer.',
+    'That covers strategy, design, and development for a focused firm site. Listing management, property search, and data integrations are scoped and priced separately.',
   ),
   timeline: industryProjectTimelineAnswer(
     'commercial real estate projects',
@@ -85,7 +86,7 @@ export const commercialRealEstatePricingFaqItems = [
 export const hospitalityPricingFaqs = {
   cost: industryProjectCostAnswer(
     'restaurant',
-    'The investment covers strategy, design, development, and CMS integration so your team can update menus and events without a developer.',
+    'That covers strategy, design, and development for a focused site. Menu management, reservation integrations, and event systems are scoped and priced separately.',
   ),
   timeline: industryProjectTimelineAnswer(
     'hospitality projects',
@@ -120,7 +121,7 @@ export const hospitalityPricingFaqItems = [
 export const lawFirmPricingFaqs = {
   cost: industryProjectCostAnswer(
     'law firm',
-    'That covers strategy, design, development, and a CMS so your team can update content without a developer.',
+    'That covers strategy, design, and development for a focused firm site. Larger practice area libraries, intake integrations, and a CMS are scoped and priced by need.',
   ),
   timeline: industryProjectTimelineAnswer(
     'law firm projects',

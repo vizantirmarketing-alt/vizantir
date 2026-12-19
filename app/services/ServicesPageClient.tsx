@@ -16,8 +16,7 @@ import {
   carePricing,
   chatbotPricing,
   chatbotSharedIncludes,
-  CHATBOT_SETUP_FEE,
-  CHATBOT_USAGE_FROM,
+  AI_WEBSITE_ASSISTANT,
   DISCOUNTS,
   formatUsd,
   landingPagePricing,
@@ -52,11 +51,11 @@ const CONTENT_GROWTH = {
 const AI_EXPERIENCE = {
   heading: 'Built into the existing website and its data',
   intro:
-    'Custom AI experiences built into the website and connected to approved business content, data, and workflows, not a widget dropped on the page. Integration scope depends on the site, data sources, CRM requirements, lead flow, and use case.',
+    'An AI website assistant built into the site and connected to approved business content, not a widget dropped on the page. Scope depends on the site, data sources, lead flow, and use case.',
 } as const
 
 const AFTER_LAUNCH_TRANSITION =
-  'After launch, optional work is available: Website Care, search and content growth, campaign work, and AI experience integration.'
+  'After launch, optional work is available: Website Care, search and content growth, campaign work, and an AI website assistant.'
 
 const CONTENT_GROWTH_AVAILABILITY = 'Available for Vizantir website and care clients.'
 
@@ -339,22 +338,31 @@ function AiExperienceBlock() {
       <SectionDivider />
       <div className="grid gap-6 py-12 md:grid-cols-3 md:gap-12 md:py-16">
         <div>
-          <h3 className="text-balance text-xl font-bold text-foreground">Ongoing usage and management</h3>
-          <div className="mt-4 flex flex-wrap items-baseline gap-x-8 gap-y-4">
-            <div>
-              <p className="text-5xl font-bold leading-none tracking-[-0.04em] text-foreground md:text-[56px]">
-                {CHATBOT_SETUP_FEE.display}
-              </p>
-              <p className="mt-3 text-sm text-muted-foreground">one-time setup</p>
+          <h3 className="text-balance text-xl font-bold text-foreground">{AI_WEBSITE_ASSISTANT.name}</h3>
+          {AI_WEBSITE_ASSISTANT.pricingVerified ? (
+            <div className="mt-4 flex flex-wrap items-baseline gap-x-8 gap-y-4">
+              <div>
+                <p className="text-5xl font-bold leading-none tracking-[-0.04em] text-foreground md:text-[56px]">
+                  {AI_WEBSITE_ASSISTANT.setupDisplay}
+                </p>
+                <p className="mt-3 text-sm text-muted-foreground">one-time implementation</p>
+              </div>
+              <div>
+                <p className="text-5xl font-bold leading-none tracking-[-0.04em] text-foreground md:text-[56px]">
+                  {`${formatUsd(AI_WEBSITE_ASSISTANT.monthlyAmount)}+`}
+                  <span className="ml-1 text-base font-medium tracking-normal text-muted-foreground">/mo</span>
+                </p>
+                <p className="mt-3 text-sm text-muted-foreground">management</p>
+              </div>
             </div>
-            <div>
-              <p className="text-5xl font-bold leading-none tracking-[-0.04em] text-foreground md:text-[56px]">
-                {`from ${formatUsd(CHATBOT_USAGE_FROM)}`}
-                <span className="ml-1 text-base font-medium tracking-normal text-muted-foreground">/mo</span>
-              </p>
-            </div>
-          </div>
-          <p className="mt-3 text-pretty text-sm text-muted-foreground">{CARE_CLIENT_DISCOUNT}</p>
+          ) : (
+            <p className="mt-4 text-pretty text-base text-muted-foreground">
+              {AI_WEBSITE_ASSISTANT.unverifiedPricingLine}
+            </p>
+          )}
+          <p className="mt-3 text-pretty text-sm text-muted-foreground">
+            {CARE_CLIENT_DISCOUNT} {DISCOUNTS.careClient.conditions}
+          </p>
         </div>
         <div className="md:col-span-2">
           <p className="max-w-[48ch] text-pretty text-base leading-relaxed text-muted-foreground">
@@ -370,7 +378,9 @@ function AiExperienceBlock() {
               </li>
             ))}
           </ul>
-          <ConversationAllowances copy={conversationAllowanceCopy(chatbotPricing)} />
+          {AI_WEBSITE_ASSISTANT.pricingVerified ? (
+            <ConversationAllowances copy={conversationAllowanceCopy(chatbotPricing)} />
+          ) : null}
         </div>
       </div>
       <SectionDivider />
@@ -659,7 +669,7 @@ function OngoingCapabilities() {
         </SectionHeading>
         <ContentGrowthRows />
         <p className="mt-6 max-w-[55ch] text-pretty text-base leading-relaxed text-muted-foreground">
-          {CONTENT_GROWTH_AVAILABILITY} {CARE_CLIENT_DISCOUNT}
+          {CONTENT_GROWTH_AVAILABILITY} {CARE_CLIENT_DISCOUNT} {DISCOUNTS.careClient.conditions}
         </p>
       </PricingSection>
 
