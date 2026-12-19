@@ -50,9 +50,9 @@ export type PricingTier = {
   /** Derived from the amount. */
   price: string
   priceNumeric: number
-  /** "2–4 weeks", or null when the timeline is set per project. */
+  /** "2 to 4 weeks", or null when the timeline is set per project. */
   timelineWeeks: string | null
-  /** Derived card label: "Approx. 2–4 weeks" or "Custom timeline". */
+  /** Derived card label: "Approx. 2 to 4 weeks" or "Custom timeline". */
   timeline: string
   /** Days of post-launch defect support included. */
   supportDays: number
@@ -79,8 +79,8 @@ export type CareTier = {
 
 /** Plain-English notes for selected care benefits. Keys must match `includes` lines exactly. Used by the /services legend and chat knowledge. */
 export const careBenefitTooltips: Record<string, string> = {
-  'Hosting oversight and deployment support':
-    'We oversee the infrastructure your website runs on and handle deployment related issues so you do not have to manage the technical side yourself.',
+  'Hosting included, with oversight and deployment support':
+    'Hosting is part of the plan. We oversee the infrastructure your website runs on and handle deployment related issues so you do not have to manage the technical side yourself.',
   'Monthly website health report':
     'Each month we send a report covering uptime, dependency and security updates, Core Web Vitals from real visitor data, a traffic summary, and any broken links found.',
   'Performance, analytics, and Core Web Vitals review':
@@ -181,7 +181,7 @@ export const projectPricing: PricingTier[] = [
     slug: 'essentials',
     name: 'Essentials',
     amount: 6500,
-    timelineWeeks: '2–4 weeks',
+    timelineWeeks: '2 to 4 weeks',
     supportDays: 30,
     description:
       'A complete custom website for a focused presence: core pages, a clear contact path, and the technical foundation the business needs to operate online. For a business that needs its first serious site, or needs to replace one that stopped working.',
@@ -202,7 +202,7 @@ export const projectPricing: PricingTier[] = [
     slug: 'growth',
     name: 'Growth',
     amount: 12500,
-    timelineWeeks: '4–6 weeks',
+    timelineWeeks: '4 to 6 weeks',
     supportDays: 60,
     description:
       'The recommended engagement for established companies: service lines, richer content, conversion paths, and the integrations that support how leads actually move. For a company with several service lines and leads that need somewhere to go.',
@@ -256,7 +256,7 @@ export const carePricing: CareTier[] = [
     description:
       'Content changes, performance monitoring, and technical upkeep for a site that is live and needs to stay sharp.',
     includes: [
-      'Hosting oversight and deployment support',
+      'Hosting included, with oversight and deployment support',
       'Uptime and broken-link monitoring',
       'Performance monitoring',
       'Up to 1 hour per month of content changes',
@@ -308,7 +308,7 @@ export const landingPagePricing: LandingPageTier[] = [
     slug: 'campaign-landing-page',
     name: 'Campaign Landing Page',
     amount: 2000,
-    timeline: '2–3 weeks',
+    timeline: '2 to 3 weeks',
     supportDays: 14,
     tagline: 'One campaign. One offer. One job.',
     description:
@@ -331,7 +331,7 @@ export const landingPagePricing: LandingPageTier[] = [
     slug: 'conversion-system',
     name: 'Conversion System',
     amount: 5000,
-    timeline: '4–5 weeks',
+    timeline: '4 to 5 weeks',
     supportDays: 45,
     tagline: 'Built around the traffic source.',
     description:
@@ -545,7 +545,7 @@ export const projectPriceLadder = `${essentialsTier.price} for ${essentialsTier.
 const timedTiers = projectPricing.filter((tier) => tier.timelineWeeks !== null)
 const customTimelineTiers = projectPricing.filter((tier) => tier.timelineWeeks === null)
 
-/** "about 2–4 weeks (Essentials) or 4–6 weeks (Growth)". Reads inside a sentence. */
+/** "about 2 to 4 weeks (Essentials) or 4 to 6 weeks (Growth)". Reads inside a sentence. */
 export const projectTimelineLadder = `about ${timedTiers
   .map((tier) => `${tier.timelineWeeks} (${tier.name})`)
   .join(' or ')}`

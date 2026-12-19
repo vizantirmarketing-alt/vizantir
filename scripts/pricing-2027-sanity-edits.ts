@@ -94,7 +94,7 @@ export const DOCUMENT_EDITS: DocumentEdits[] = [
         at: { faq: '5ba8dd25b191' },
         find: 'Essentials projects take 6–8 weeks from kickoff. Growth projects run 8–12 weeks. Enterprise builds can stretch 12–16+ weeks depending on scope.',
         replace:
-          'Essentials projects take about 2–4 weeks from kickoff and Growth projects about 4–6 weeks, subject to scope, content readiness, and client approvals. Advanced Systems timelines are set in the written scope.',
+          'Essentials projects take about 2 to 4 weeks from kickoff and Growth projects about 4 to 6 weeks, subject to scope, content readiness, and client approvals. Advanced Systems timelines are set in the written scope.',
       },
     ],
   },
@@ -466,7 +466,7 @@ export const DOCUMENT_EDITS: DocumentEdits[] = [
         '92280bc48ee5',
         '92280bc48ee50',
         'A custom site takes 6–12 weeks depending on scope.',
-        "A custom site takes about 2–6 weeks at Vizantir's Essentials and Growth scopes, and longer for custom systems.",
+        "A custom site takes about 2 to 6 weeks at Vizantir's Essentials and Growth scopes, and longer for custom systems.",
       ),
     ],
   },
@@ -476,7 +476,7 @@ export const DOCUMENT_EDITS: DocumentEdits[] = [
     rev: 'f5MX8rydG2Vw867H5rJGQe',
     edits: [
       span('e56140683731', 'e561406837310', '$15,000–$60,000+ per site', '$6,500–$25,000+ per site'),
-      span('df7e62c8350e', 'df7e62c8350e0', '6–12 week delivery', '2–6 week delivery for marketing sites, longer for custom systems'),
+      span('df7e62c8350e', 'df7e62c8350e0', '6–12 week delivery', '2 to 6 week delivery for marketing sites, longer for custom systems'),
       span(
         '6e1749644527',
         '6e17496445270',
