@@ -3,6 +3,8 @@
 import { useEffect, useRef } from 'react'
 import * as THREE from 'three'
 
+import { createWebGLRenderer } from '@/lib/webgl'
+
 export default function LiquidMetalTorus() {
   const containerRef = useRef<HTMLDivElement>(null)
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null)
@@ -41,11 +43,12 @@ export default function LiquidMetalTorus() {
     cameraRef.current = camera
 
     // Renderer
-    const renderer = new THREE.WebGLRenderer({ 
-      alpha: true, 
+    const renderer = createWebGLRenderer({
+      alpha: true,
       antialias: true,
-      powerPreference: 'high-performance'
+      powerPreference: 'high-performance',
     })
+    if (!renderer) return
     renderer.setSize(container.clientWidth, container.clientHeight)
     renderer.setPixelRatio(getPixelRatio())
     renderer.toneMapping = THREE.ACESFilmicToneMapping

@@ -3,6 +3,8 @@
 import { useEffect, useRef } from 'react'
 import * as THREE from 'three'
 
+import { createWebGLRenderer } from '@/lib/webgl'
+
 export type AmbientVariant = 'plane' | 'contour' | 'helix' | 'strata' | 'polygons'
 
 interface AmbientHeroCanvasProps {
@@ -469,11 +471,12 @@ export default function AmbientHeroCanvas({ variant = 'plane' }: AmbientHeroCanv
     )
     camera.position.set(0, 0, cameraZ)
 
-    const renderer = new THREE.WebGLRenderer({
+    const renderer = createWebGLRenderer({
       alpha: true,
       antialias: true,
       powerPreference: 'high-performance',
     })
+    if (!renderer) return
     renderer.setSize(container.clientWidth, container.clientHeight)
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     container.appendChild(renderer.domElement)
