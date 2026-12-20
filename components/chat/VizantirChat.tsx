@@ -682,8 +682,8 @@ export function VizantirChat() {
           className={cn(
             'group bg-cobalt-gradient relative flex h-10 w-10 items-center justify-center rounded-xl font-sans text-base font-semibold text-white shadow-cobalt',
             isOpen && 'invisible',
-            showPill && 'md:w-[var(--chat-pill-width)]',
-            !isOpen && pastScroll && 'md:hover:w-[var(--chat-pill-width)] md:focus-visible:w-[var(--chat-pill-width)]',
+            showPill && 'lg:w-[var(--chat-pill-width)]',
+            !isOpen && pastScroll && 'lg:hover:w-[var(--chat-pill-width)] lg:focus-visible:w-[var(--chat-pill-width)]',
             footerInView ? 'pointer-events-none' : 'pointer-events-auto',
           )}
         >
@@ -694,8 +694,8 @@ export function VizantirChat() {
               'pointer-events-none absolute! top-1/2 left-1/2 w-max -translate-x-1/2 -translate-y-1/2 px-4 whitespace-nowrap',
               canAnimate && 'transition-opacity duration-200 ease-[ease] motion-reduce:transition-none',
               'opacity-0',
-              showPill && 'md:opacity-100',
-              !isOpen && pastScroll && 'md:group-hover:opacity-100 md:group-focus-visible:opacity-100',
+              showPill && 'lg:opacity-100',
+              !isOpen && pastScroll && 'lg:group-hover:opacity-100 lg:group-focus-visible:opacity-100',
             )}
           >
             {LAUNCHER_LABEL}
@@ -707,8 +707,8 @@ export function VizantirChat() {
               'absolute! top-1/2 left-1/2 size-[18px] -translate-x-1/2 -translate-y-1/2',
               canAnimate && 'transition-opacity duration-200 ease-[ease] motion-reduce:transition-none',
               'opacity-100',
-              showPill && 'md:opacity-0',
-              !isOpen && pastScroll && 'md:group-hover:opacity-0 md:group-focus-visible:opacity-0',
+              showPill && 'lg:opacity-0',
+              !isOpen && pastScroll && 'lg:group-hover:opacity-0 lg:group-focus-visible:opacity-0',
             )}
           />
         </button>
