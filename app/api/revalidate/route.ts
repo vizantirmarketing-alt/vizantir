@@ -29,6 +29,10 @@ function tagsForType(type: unknown): string[] {
     return ['faq']
   }
 
+  if (type === 'page') {
+    return ['page']
+  }
+
   return ['post']
 }
 
