@@ -38,7 +38,7 @@ export const CORE_STACK: Technology[] = [
       'Deploys instantly via Vercel. Content updates and code changes go live in under a minute.',
     ],
     businessOutcome:
-      "A Next.js site loads in under a second on most connections. Search engines reward that with better rankings. Visitors reward it by sticking around. Your team rewards it by having a site that doesn't require an emergency phone call every time WordPress pushes a security update. Next.js isn't a feature. It's the foundation that lets every other decision in the project compound.",
+      "A well-built Next.js site gives us the tools to make pages load fast, which helps search visibility and keeps visitors around. It is not a ranking guarantee. Your team gets a site that doesn't require an emergency phone call every time WordPress pushes a security update. Next.js isn't a feature. It's the foundation that lets every other decision in the project compound.",
   },
   {
     slug: 'sanity',
@@ -48,7 +48,7 @@ export const CORE_STACK: Technology[] = [
     description:
       'Vizantir integrates Sanity CMS into custom Next.js builds, giving operators a clean editor without WordPress overhead.',
     intro:
-      'Sanity is the content management system we pair with every Next.js build. It separates editorial from engineering: your team edits text, images, and structured content in a clean interface, while the frontend stays fast, custom, and free of plugin risk.',
+      'Sanity is the content management system we pair with Next.js builds that need one. It separates editorial from engineering: your team edits text, images, and structured content in a clean interface, while the frontend stays fast, custom, and free of plugin risk.',
     whyWeUseIt: [
       'Editors get a focused workspace built around your content model instead of a 90-extension WordPress dashboard.',
       'Structured content fields prevent inconsistent formatting across pages.',
@@ -193,17 +193,17 @@ export const SPECIALIZED_TOOLS: Technology[] = [
     keyword: 'Cloudflare CDN and security',
     tagline: 'The network layer protecting and accelerating your site.',
     description:
-      'Vizantir uses Cloudflare for DNS, DDoS protection, bot mitigation, and edge caching, paired with Vercel hosting for the strongest possible network setup.',
+      'Vizantir uses Cloudflare for DNS, DDoS protection, bot mitigation, and edge caching, paired with Vercel hosting.',
     intro:
-      'Cloudflare sits in front of every Vizantir build that needs serious DNS, security, and edge network capabilities. We pair it with Vercel hosting. Cloudflare handles DNS, DDoS protection, bot filtering, and global CDN caching, while Vercel handles application hosting. The combination is the strongest network setup available to a modern website.',
+      'Cloudflare sits in front of every Vizantir build that needs serious DNS, security, and edge network capabilities. We pair it with Vercel hosting. Cloudflare handles DNS, DDoS protection, bot filtering, and global CDN caching, while Vercel handles application hosting. The combination covers the network layer and the application layer with tools built for each.',
     whyWeUseIt: [
-      'Best-in-class DDoS protection. Your site stays online during attack volumes that would take down typical hosting.',
+      'DDoS protection at the network edge, which absorbs attack traffic before it reaches your hosting.',
       'Bot management filters out scrapers and credential-stuffing attempts before they reach your site.',
       'Global edge network with hundreds of locations means low-latency responses worldwide.',
       'DNS management with sub-second propagation and detailed analytics on every query.',
     ],
     businessOutcome:
-      "Most sites don't think about network-layer security until something goes wrong, like a DDoS, a credential-stuffing attack, or a sudden traffic spike. By then it's too late. Cloudflare in front of your site means these problems are handled before they ever reach your application. You don't notice it working, which is exactly the point.",
+      "Most sites don't think about network-layer security until something goes wrong, like a DDoS, a credential-stuffing attack, or a sudden traffic spike. By then it's too late. Cloudflare in front of your site means most of these problems are filtered before they reach your application. You don't notice it working, which is exactly the point.",
   },
   {
     slug: 'gsap',

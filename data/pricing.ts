@@ -666,6 +666,13 @@ export function formatCareClientPrice(priceMin: number): string {
 const DEPOSIT_PERCENT = 50
 const BALANCE_PERCENT = 100 - DEPOSIT_PERCENT
 
+/**
+ * Where care plans end and search plans begin. Shown on the services page and
+ * given to the chatbot, so the two never describe the split differently.
+ */
+export const CARE_SEARCH_BOUNDARY =
+  'Care plans cover technical upkeep, monitoring, and the monthly change allowance, including technical SEO fixes that monitoring turns up. Search plans cover keyword research, content, and optimization work.'
+
 export const PAYMENT_TERMS = {
   depositPercent: DEPOSIT_PERCENT,
   balancePercent: BALANCE_PERCENT,

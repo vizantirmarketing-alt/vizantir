@@ -17,6 +17,7 @@ import {
   chatbotPricing,
   chatbotSharedIncludes,
   AI_WEBSITE_ASSISTANT,
+  CARE_SEARCH_BOUNDARY,
   DISCOUNTS,
   formatUsd,
   landingPagePricing,
@@ -670,6 +671,9 @@ function OngoingCapabilities() {
         <ContentGrowthRows />
         <p className="mt-6 max-w-[55ch] text-pretty text-base leading-relaxed text-muted-foreground">
           {CONTENT_GROWTH_AVAILABILITY} {CARE_CLIENT_DISCOUNT} {DISCOUNTS.careClient.conditions}
+        </p>
+        <p className="mt-3 max-w-[55ch] text-pretty text-base leading-relaxed text-muted-foreground">
+          {CARE_SEARCH_BOUNDARY}
         </p>
       </PricingSection>
 
