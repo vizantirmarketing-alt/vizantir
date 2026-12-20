@@ -16,7 +16,7 @@ const relatedServices = [
   },
   {
     title: 'Website Care',
-    description: 'Ongoing care, updates, and preferred rates after your site or landing page launches.',
+    description: 'Ongoing care and updates after your site or landing page launches.',
     href: '/services/website-care',
   },
   {
