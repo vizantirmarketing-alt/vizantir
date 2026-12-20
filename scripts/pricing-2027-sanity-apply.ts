@@ -32,12 +32,14 @@ import { config as loadEnv } from 'dotenv'
 import { DOCUMENT_EDITS as PRICING_EDITS, type DocumentEdits, type EditTarget, type SanityEdit } from './pricing-2027-sanity-edits'
 import { DOCUMENT_EDITS as FAQ_EM_DASH_EDITS } from './faq-em-dash-sanity-edits'
 import { DOCUMENT_EDITS as REVIEW_PASS_EDITS } from './review-pass-sanity-edits'
+import { DOCUMENT_EDITS as VENDOR_PRICES_EDITS } from './vendor-prices-sanity-edits'
 
 /** Edit sets this script can run. Pick one with --edits <name>; pricing is the default. */
 const EDIT_SETS: Record<string, { edits: DocumentEdits[]; backupPrefix: string }> = {
   pricing: { edits: PRICING_EDITS, backupPrefix: 'pricing-2027-apply' },
   'faq-em-dash': { edits: FAQ_EM_DASH_EDITS, backupPrefix: 'faq-em-dash-apply' },
   'review-pass': { edits: REVIEW_PASS_EDITS, backupPrefix: 'review-pass-apply' },
+  'vendor-prices': { edits: VENDOR_PRICES_EDITS, backupPrefix: 'vendor-prices-apply' },
 }
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
