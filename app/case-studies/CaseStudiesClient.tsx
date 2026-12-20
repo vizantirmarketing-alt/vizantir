@@ -112,7 +112,7 @@ function CaseStudyIndexRow({
     >
       <Link
         href={`/case-studies/${study.slug}`}
-        className="group relative grid grid-cols-[112px_1fr] items-center gap-6 border-b py-7 transition-[padding] duration-[400ms] ease-[cubic-bezier(.16,.84,.34,1)] md:grid-cols-[300px_1fr_auto] md:gap-10 lg:hover:pl-5"
+        className="group relative grid grid-cols-[112px_1fr] items-center gap-6 border-b py-7 transition-[padding] duration-[400ms] ease-[cubic-bezier(.16,.84,.34,1)] md:grid-cols-[240px_1fr] md:gap-8 lg:grid-cols-[300px_1fr_auto] lg:gap-10 lg:hover:pl-5"
         style={{ borderColor: colors.rule }}
       >
         <span
@@ -129,14 +129,14 @@ function CaseStudyIndexRow({
           <ProjectShot
             study={study}
             className="h-auto w-full transition-transform duration-500 group-hover:scale-[1.03]"
-            sizes="(min-width: 768px) 300px, 112px"
+            sizes="(min-width: 1024px) 300px, (min-width: 768px) 240px, 112px"
             priority={index < 3}
           />
         </div>
 
         <div className="min-w-0">
           <h2
-            className="mb-2 font-bold leading-[1.1] tracking-[-0.025em] transition-colors duration-200 group-hover:text-cobalt-text md:text-[2.35rem]"
+            className="mb-2 font-bold leading-[1.1] tracking-[-0.025em] transition-colors duration-200 group-hover:text-cobalt-text md:text-3xl lg:text-[2.35rem]"
             style={{ color: colors.text }}
           >
             {study.title}
@@ -158,7 +158,7 @@ function CaseStudyIndexRow({
             </span>
           ) : null}
           <span
-            className="mt-3 inline-block text-xs uppercase tracking-[0.16em] md:hidden"
+            className="mt-3 inline-block text-xs uppercase tracking-[0.16em] lg:hidden"
             style={{ color: colors.textMuted }}
           >
             {study.industry}
@@ -166,7 +166,7 @@ function CaseStudyIndexRow({
         </div>
 
         {/* Sector swaps to CTA on hover */}
-        <div className="relative hidden h-6 w-[168px] md:block">
+        <div className="relative hidden h-6 w-[168px] lg:block">
           <span
             className="absolute right-0 top-0 whitespace-nowrap text-sm transition-all duration-300 group-hover:translate-x-2.5 group-hover:opacity-0"
             style={{ color: colors.textMuted }}

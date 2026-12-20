@@ -67,7 +67,7 @@ export function PricingCards({
         </p>
       ) : null}
 
-      <div className="mb-10 grid items-stretch gap-[var(--stack)] md:grid-cols-3 lg:grid-cols-3">
+      <div className="mb-10 grid items-stretch gap-[var(--stack)] lg:grid-cols-3">
         {projectPricing.map((tier) => (
           <Card
             key={tier.slug}
