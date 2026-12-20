@@ -18,6 +18,7 @@ export const RETIRED_PRICING_RULES: PricingRule[] = [
   { name: 'retired offer name', pattern: /\b(Launch|Scale|Flagship|Enterprise) (tier|package|plan|build)s?\b|\bfor Enterprise\b/ },
   { name: 'retired minimum', pattern: /under \$15|\$15,?000 minimum|minimum (of )?\$15/i },
   { name: 'typed discount', pattern: /\b(10|15|20)% (off|preferred rate|discount)\b/ },
+  { name: 'retired preferred rates', pattern: /\bpreferred rates?\b/i },
   { name: 'typed payment terms', pattern: /\b50% (deposit|down|on completion|upfront)\b/ },
 ]
 
