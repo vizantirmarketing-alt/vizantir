@@ -8,14 +8,13 @@ import {
 } from '@/lib/sanity/queries'
 import { siteSettingsQuery } from '@/lib/sanity/queries'
 import { aboutPageContent } from '@/data/about'
+import { AUTOMATE_SECTION } from '@/data/positioning'
 import {
   projectPricing,
   careBenefitTooltips,
   carePricing,
   landingPagePricing,
   publicBlogPricing,
-  chatbotSharedIncludes,
-  AI_WEBSITE_ASSISTANT,
   CARE_SEARCH_BOUNDARY,
   DISCOUNTS,
   getSearchPlan,
@@ -162,24 +161,12 @@ function buildPricing(): string {
     })
     .join('\n\n')
   const blogBlock = `${blogIntro}\n\n${blogTiers}`
-  const aiPricingLines = AI_WEBSITE_ASSISTANT.pricingVerified
-    ? [
-        `One-time implementation starts at ${AI_WEBSITE_ASSISTANT.setupDisplay}. Ongoing management starts at ${AI_WEBSITE_ASSISTANT.monthlyDisplay}.`,
-        `${DISCOUNTS.careClient.sentence} ${DISCOUNTS.careClient.conditions}`,
-        'Usage beyond the included allowance and third-party costs are billed separately and are stated in the written scope.',
-      ]
-    : [
-        `${AI_WEBSITE_ASSISTANT.unverifiedPricingLine} Do not quote a setup fee or a monthly price for it.`,
-      ]
-  const chatbotIntro = [
-    `Vizantir offers the ${AI_WEBSITE_ASSISTANT.name}: an assistant built into the website and connected to approved business content, not a generic widget.`,
-    'Scope depends on the site, data sources, lead flow, and use case. Custom integration is scoped separately.',
-    ...aiPricingLines,
-    'It is the only AI service offered today. Do not describe lead qualification, workflow automation, or other AI services as available.',
-    'Do not present Starter, Standard, or Scale as separately sold public plans, and do not quote conversation limits.',
+  // The AI Website Assistant is unreleased (data/pricing.ts). The chat never offers or
+  // prices it, or any other AI product. Automation is a discovery conversation only.
+  const automationBlock = [
+    `${AUTOMATE_SECTION.body.join(' ')}`,
+    'Vizantir does not sell or price an AI product today. Do not offer, describe or quote an AI website assistant, AI chatbot product, AI lead qualification, workflow automation package or any other AI service. If someone asks, say automation work is discussed on a strategy call and scoped in writing.',
   ].join('\n')
-  const chatbotShared = `Every ${AI_WEBSITE_ASSISTANT.name} includes:\n${bullets(chatbotSharedIncludes)}`
-  const chatbotBlock = `${chatbotIntro}\n\n${chatbotShared}`
   // budgetPositioning folds "a single landing page" into the smaller-project path, so it is
   // left out here; smallerProjects and landingPageSummary below say it once, separately.
   const faqBlock = Object.entries(pricingFAQs)
@@ -191,7 +178,7 @@ function buildPricing(): string {
   const careSearchBoundary = `Care versus search: ${CARE_SEARCH_BOUNDARY}`
   const landingPageSummary = `Landing pages: ${landingPagePricing.map((t) => `${t.name} ${t.price}`).join(', ')}. Scoped conversion work tied to a campaign, offer, or traffic source, for businesses already running paid traffic. Separate from the smaller-project path.`
   const existingSiteRate = `Existing Vizantir website clients get an existing-site page rate of ${EXISTING_SITE_PAGE_RATE_DISPLAY} for a single Campaign Landing Page-scope page on the existing stack. That rate does not combine with other discounts.`
-  const body = `PROJECT PRICING (one-time builds):\n\n${projectProvenance.join('\n\n')}\n\n${tiers}\n\n${smallerProjects}\n\nWEBSITE CARE (optional monthly retainers):\n\nCare retainers are optional. A finished site belongs to the client. No retainer is required.\n\n${care}\n\nLANDING PAGES (one-time):\n\n${landingPageSummary}\n\n${landingPages}\n\n${existingSiteRate}\n\nSEARCH & CONTENT GROWTH (monthly, for Vizantir website and care clients):\n\n${blogBlock}\n\n${careSearchBoundary}\n\nAI WEBSITE ASSISTANT (scoped integration):\n\n${chatbotBlock}\n\n${faqBlock}`
+  const body = `PROJECT PRICING (one-time builds):\n\n${projectProvenance.join('\n\n')}\n\n${tiers}\n\n${smallerProjects}\n\nWEBSITE CARE (optional monthly retainers):\n\nCare retainers are optional. A finished site belongs to the client. No retainer is required.\n\n${care}\n\nLANDING PAGES (one-time):\n\n${landingPageSummary}\n\n${landingPages}\n\n${existingSiteRate}\n\nSEARCH & CONTENT GROWTH (monthly, for Vizantir website and care clients):\n\n${blogBlock}\n\n${careSearchBoundary}\n\nAUTOMATION (discovery only):\n\n${automationBlock}\n\n${faqBlock}`
   return section('PRICING', body)
 }
 

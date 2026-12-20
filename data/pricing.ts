@@ -637,6 +637,11 @@ export const DISCOUNTS = {
     label: '15% off',
     appliesTo: ['search.essential', 'search.growth', 'ai.website'],
     sentence: 'Care plan clients get 15% off search plans and recurring AI management fees.',
+    /**
+     * Wording for public pages and the site chat while the AI Website Assistant is
+     * unreleased. Same policy as `sentence`; it only leaves out the hidden offer.
+     */
+    publicSentence: 'Care plan clients get 15% off search plans.',
     conditions:
       'One discount per engagement. Discounts do not apply to third-party costs, usage fees, or implementation.',
   },

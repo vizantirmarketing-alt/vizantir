@@ -1,5 +1,6 @@
 'use client'
 
+import { STUDIO_DESCRIPTOR } from "@/data/positioning"
 import Link from "next/link"
 import Image from "next/image"
 import { HomeLogoLink } from "@/components/ui/HomeLogoLink"
@@ -49,7 +50,7 @@ const Footer = ({ serviceLinks }: { serviceLinks: FooterServiceLink[] }) => {
             <p 
               className="mb-4 text-muted-foreground"
             >
-              Premium website design studio for established businesses.
+              {STUDIO_DESCRIPTOR} for established businesses.
             </p>
             <div className="flex gap-4">
               <a 
@@ -99,10 +100,12 @@ const Footer = ({ serviceLinks }: { serviceLinks: FooterServiceLink[] }) => {
             <ul className="space-y-2">
               {[
                 { name: 'Services', href: '/services' },
+                { name: 'Our Work', href: '/case-studies' },
+                { name: 'How We Work', href: '/how-we-work' },
+                { name: 'Are We a Fit?', href: '/are-we-a-fit' },
+                { name: 'About Us', href: '/about' },
                 { name: 'Industries', href: '/industries' },
                 { name: 'Technology', href: '/technology' },
-                { name: 'About Us', href: '/about' },
-                { name: 'Our Work', href: '/case-studies' },
                 { name: 'Get Started', href: '/get-started' },
               ].map((link) => (
                 <li key={link.href}>
