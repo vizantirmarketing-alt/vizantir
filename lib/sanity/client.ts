@@ -36,7 +36,11 @@ export async function sanityFetch<T>(
   options: FetchOptions = {}
 ): Promise<T> {
   const { tags = [], revalidate = 3600, fresh = false } = options
-  const selectedClient = fresh ? freshClient : client
+  // A tagged fetch is re-run by the revalidation webhook seconds after a write.
+  // Sanity's API CDN can still hold the previous version at that moment, and the
+  // old result would then be cached for the full revalidate window. Tagged
+  // fetches read the live API instead; Next caches the result either way.
+  const selectedClient = fresh || tags.length > 0 ? freshClient : client
 
   return selectedClient.fetch<T>(query, params, {
     next: {
