@@ -22,10 +22,13 @@ export type EditTarget =
   | { seo: 'metaTitle' | 'metaDescription' }
   | { block: string; span: string }
   | { faq: string }
+  /** Any plain-text field, addressed as name, [_key=="k"] and [index] segments. */
+  | { path: string }
 
 export type SanityEdit = { at: EditTarget; find: string; replace: string }
 
-export type DocumentEdits = { id: string; label: string; rev: string; edits: SanityEdit[] }
+/** rev: null skips the written-against check; exact-once matching and the apply-time revision pin still hold. */
+export type DocumentEdits = { id: string; label: string; rev: string | null; edits: SanityEdit[] }
 
 const span = (block: string, key: string, find: string, replace: string): SanityEdit => ({
   at: { block, span: key },

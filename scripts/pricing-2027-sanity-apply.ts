@@ -31,11 +31,13 @@ import { config as loadEnv } from 'dotenv'
 
 import { DOCUMENT_EDITS as PRICING_EDITS, type DocumentEdits, type EditTarget, type SanityEdit } from './pricing-2027-sanity-edits'
 import { DOCUMENT_EDITS as FAQ_EM_DASH_EDITS } from './faq-em-dash-sanity-edits'
+import { DOCUMENT_EDITS as REVIEW_PASS_EDITS } from './review-pass-sanity-edits'
 
 /** Edit sets this script can run. Pick one with --edits <name>; pricing is the default. */
 const EDIT_SETS: Record<string, { edits: DocumentEdits[]; backupPrefix: string }> = {
   pricing: { edits: PRICING_EDITS, backupPrefix: 'pricing-2027-apply' },
   'faq-em-dash': { edits: FAQ_EM_DASH_EDITS, backupPrefix: 'faq-em-dash-apply' },
+  'review-pass': { edits: REVIEW_PASS_EDITS, backupPrefix: 'review-pass-apply' },
 }
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -73,6 +75,16 @@ function resolve(doc: Doc, at: EditTarget): Resolved {
     return typeof value === 'string'
       ? { path: `faqs[_key=="${at.faq}"].answer`, value }
       : { error: `faq ${at.faq} has no plain text answer` }
+  }
+  if ('path' in at) {
+    let current: unknown = doc
+    for (const segment of at.path.match(/[A-Za-z0-9_]+|\[_key=="[^"]+"\]|\[\d+\]/g) ?? []) {
+      if (segment.startsWith('[_key')) current = byKey(current, segment.slice(8, -2))
+      else if (segment.startsWith('[')) current = Array.isArray(current) ? current[Number(segment.slice(1, -1))] : undefined
+      else current = (current as Record<string, unknown> | undefined)?.[segment]
+      if (current === undefined || current === null) break
+    }
+    return typeof current === 'string' ? { path: at.path, value: current } : { error: `${at.path} is not plain text` }
   }
   const child = byKey(byKey(doc.body, at.block)?.children, at.span)
   return typeof child?.text === 'string'
@@ -171,7 +183,7 @@ async function main() {
       problemCount += 1
       continue
     }
-    if (published._rev !== entry.rev) {
+    if (entry.rev !== null && published._rev !== entry.rev) {
       console.log(`  PROBLEM: changed since the edits were written (rev ${published._rev}, expected ${entry.rev})`)
       problemCount += 1
     }
