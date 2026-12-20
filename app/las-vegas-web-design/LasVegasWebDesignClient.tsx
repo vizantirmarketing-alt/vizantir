@@ -116,11 +116,11 @@ const realClients = [
     href: '/case-studies/pink-salt-salon',
   },
   {
-    name: 'Meridian Row',
-    context: 'Retail & dining development · Las Vegas',
+    name: 'Evolve Dance Center',
+    context: 'Dance studio · Las Vegas',
     description:
-      'A fast, clean site for a premium Las Vegas retail and dining development. Built to present the project clearly and attract serious tenants, not look like every other CRE brochure site in the valley.',
-    href: '/case-studies/meridian-row',
+      'Moved a Las Vegas dance studio off Wix onto Next.js and Sanity. Faster pages, real titles and descriptions for search, and schedules the staff update themselves. The domain moved and their email never went down.',
+    href: '/case-studies/evolve-dance-center',
   },
 ] as const
 

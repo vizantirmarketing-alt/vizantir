@@ -15,7 +15,7 @@ export const getStartedSteps = [
     number: '02',
     title: 'Custom Proposal',
     description:
-      'You get a written scope: what\'s in, what\'s out, a fixed price, and a clear timeline. No vague "starting at" numbers.',
+      'You get a written scope: what\'s in, what\'s out, a fixed price, and a clear timeline. The tier prices are starting points, and the written scope sets the price you actually pay.',
   },
   {
     number: '03',

@@ -20,7 +20,7 @@ export const lasVegasPricingFaqs = {
   timeline:
     `${projectTimelineSentence} We scope timelines in discovery.`,
   stackAndOwnership:
-    'We build every site on Next.js with Sanity CMS. You own everything. The code, the content, the domain, the analytics. No proprietary lock-in, no monthly software rent for basic content edits. If you ever decide to move on, we hand off the repository cleanly.',
+    'We build every site on Next.js, with Sanity CMS where your team publishes its own content. You own everything. The code, the content, the domain, the analytics. No proprietary lock-in, no monthly software rent for basic content edits. If you ever decide to move on, we hand off the repository cleanly.',
   postLaunch:
     `We offer optional Website Care for ongoing improvement after launch. Monthly plans range from ${careFloor} to ${careCeiling}. Current details are on the Services page. Existing site clients also get an existing-site page rate on landing pages and new sections, which does not combine with other discounts.`,
 } as const
@@ -59,7 +59,7 @@ export const commercialRealEstatePricingFaqs = {
     projectTimelineRange,
   ),
   listingsCms:
-    'We build every CRE site on Sanity so your team can publish listings, update statuses, add photography, and manage market reports without waiting on a developer. Listings render fast, filter cleanly, and route inquiries to the right broker automatically.',
+    'When a CRE site carries listings, we build them in Sanity so your team can publish listings, update statuses, add photography, and manage market reports without waiting on a developer. Listings render fast, filter cleanly, and route inquiries to the right broker automatically.',
   brokerTeamPages:
     'Broker bios are built as first-class pages with Person schema, headshots, credentials, and direct inquiry routing, so contacts reach the right person the first time. Your team can update bios, add new hires, and manage credentials through the CMS.',
 } as const
@@ -96,7 +96,7 @@ export const hospitalityPricingFaqs = {
   bookingIntegrations:
     'OpenTable, Resy, SevenRooms, Tock, direct booking widgets, and hotel PMS platforms. We can also build a custom reservation flow if your venue requires it. The right choice depends on your operational setup. We sort that out during discovery.',
   menuUpdates:
-    'Yes. We build every hospitality site on Sanity CMS so your team can update menus, add specials, publish events, and manage gallery content without waiting on a developer. Seasonal changes take minutes, not project fees.',
+    'Yes. If your team will update menus, specials, events, and the gallery, we set the site up on Sanity CMS so they can do it without waiting on a developer. Seasonal changes take minutes, not project fees.',
 } as const
 
 export const hospitalityPricingFaqItems = [

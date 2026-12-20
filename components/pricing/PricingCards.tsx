@@ -73,6 +73,7 @@ export function PricingCards({
             key={tier.slug}
             variant="plain"
             featured={tier.featured}
+            badge={tier.featured ? 'Recommended' : undefined}
             className={cn(
               'rounded-2xl',
               tier.featured
