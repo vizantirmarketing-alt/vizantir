@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef, useSyncExternalStore, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
@@ -27,15 +27,11 @@ type NavbarProps = {
   minimal?: boolean;
 };
 
-const subscribeNoop = () => () => {};
-const getMountedClient = () => true;
-const getMountedServer = () => false;
 
 const Navbar = ({ minimal }: NavbarProps) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const navRef = useRef<HTMLElement>(null);
-  const mounted = useSyncExternalStore(subscribeNoop, getMountedClient, getMountedServer);
   const pathname = usePathname();
   const isMinimal = minimal ?? MINIMAL_NAV_PATHS.has(pathname);
 
@@ -153,18 +149,14 @@ const Navbar = ({ minimal }: NavbarProps) => {
         <div className="container mx-auto px-gutter">
           <div className="flex items-center justify-between">
             <HomeLogoLink className="flex items-center cursor-pointer">
-              {!mounted ? (
-                <div className="h-5 md:h-7 w-24" />
-              ) : (
-                <Image 
-                  src="/logo/logo-light.svg" 
-                  alt="Vizantir Logo" 
-                  width={140}
-                  height={28}
-                  priority
-                  className="h-5 md:h-7 w-auto transition-opacity duration-300"
-                />
-              )}
+              <Image
+                src="/logo/logo-light.svg"
+                alt="Vizantir Logo"
+                width={140}
+                height={28}
+                priority
+                className="h-5 md:h-7 w-auto transition-opacity duration-300"
+              />
             </HomeLogoLink>
 
             {/* Desktop Navigation — hidden in minimal mode */}

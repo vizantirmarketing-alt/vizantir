@@ -33,7 +33,7 @@ const WhatHappensNext = dynamic(() => import('@/components/homepage/WhatHappensN
 const HOME_URL = 'https://www.vizantir.com'
 const HOME_TITLE = 'Custom Web Design in Las Vegas | Vizantir'
 const HOME_DESCRIPTION =
-  'We build custom websites for established businesses that care how they\'re perceived. Hand-built in Next.js by a Las Vegas studio, for clients nationwide.'
+  'We build custom websites for established businesses that care how they\'re perceived. Designed and built in Next.js by a Las Vegas studio, for clients nationwide.'
 const ROOT_OG_IMAGES = [
   {
     url: 'https://www.vizantir.com/og-image.png',
