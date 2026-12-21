@@ -11,6 +11,8 @@ export interface AmbientHeroProps {
   children?: ReactNode
   /** Shorter desktop hero (~60vh) so the following section peeks above the fold. Mobile stays padding-based. */
   compact?: boolean
+  /** Extra classes on the pattern layer only (for example a mask). Omitted, the layer renders as before. */
+  patternClassName?: string
 }
 
 const AmbientHeroCanvas = lazy(() => import('./AmbientHeroCanvas'))
@@ -25,6 +27,7 @@ export function AmbientHero({
   variant = 'plane',
   children,
   compact = false,
+  patternClassName,
 }: AmbientHeroProps) {
   const [showCanvas, setShowCanvas] = useState(false)
 
@@ -54,7 +57,7 @@ export function AmbientHero({
                 : variant === 'contour'
                   ? 'opacity-[0.75]'
                   : 'opacity-[0.55]'
-        }`}
+        }${patternClassName ? ` ${patternClassName}` : ''}`}
         aria-hidden
       >
         {showCanvas ? (
