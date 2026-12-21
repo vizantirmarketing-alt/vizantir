@@ -57,11 +57,21 @@ export function PackageRows() {
                     {value.bestFor}
                   </p>
 
-                  <div className="mt-8 grid gap-x-8 gap-y-6 md:grid-cols-2">
-                    {value.groups.map((group) => (
-                      <div key={group.title}>
-                        <h4 className="mb-2 text-sm font-semibold text-foreground">{group.title}</h4>
-                        <ul className="space-y-2">
+                  {value.lead ? <p className="mt-8 text-base font-medium text-foreground">{value.lead}</p> : null}
+
+                  <div className={cn('grid gap-x-8 gap-y-6 md:grid-cols-2', value.lead ? 'mt-4' : 'mt-8')}>
+                    {value.groups.map((group, index) => (
+                      // An untitled group is a single list across the full scope area, two columns from md.
+                      <div key={group.title ?? index} className={group.title ? undefined : 'md:col-span-2'}>
+                        {group.title ? (
+                          <h4 className="mb-2 text-sm font-semibold text-foreground">{group.title}</h4>
+                        ) : null}
+                        <ul
+                          className={cn(
+                            'space-y-2',
+                            !group.title && 'md:grid md:grid-cols-2 md:gap-x-8 md:gap-y-2 md:space-y-0',
+                          )}
+                        >
                           {group.items.map((item) => (
                             <li
                               key={item}

@@ -32,9 +32,18 @@ type NavbarProps = {
 const Navbar = ({ minimal }: NavbarProps) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  // Desktop Services panel. Lifted here so the bar turns solid with the panel.
+  const [servicesOpen, setServicesOpen] = useState(false);
   const navRef = useRef<HTMLElement>(null);
   const pathname = usePathname();
   const isMinimal = minimal ?? MINIMAL_NAV_PATHS.has(pathname);
+
+  // Close the Services panel after navigating. Adjusting state during render, not in an effect.
+  const [lastPathname, setLastPathname] = useState(pathname);
+  if (pathname !== lastPathname) {
+    setLastPathname(pathname);
+    setServicesOpen(false);
+  }
 
   useEffect(() => {
     const handleScroll = () => {
@@ -77,6 +86,7 @@ const Navbar = ({ minimal }: NavbarProps) => {
     const media = window.matchMedia("(min-width: 1280px)");
     const closeOnDesktop = () => {
       if (media.matches) setMenuOpen(false);
+      else setServicesOpen(false);
     };
     media.addEventListener("change", closeOnDesktop);
     return () => media.removeEventListener("change", closeOnDesktop);
@@ -87,6 +97,9 @@ const Navbar = ({ minimal }: NavbarProps) => {
   // Close mobile menu when switching into minimal mode
   if (isMinimal && menuOpen) {
     setMenuOpen(false);
+  }
+  if (isMinimal && servicesOpen) {
+    setServicesOpen(false);
   }
 
   const handleStrategyCallClick = (location: string) => {
@@ -126,16 +139,19 @@ const Navbar = ({ minimal }: NavbarProps) => {
         ref={navRef}
         className="fixed top-0 left-0 right-0 z-50 transition-[background-color,padding,box-shadow,border-color] duration-500"
         style={{
-          // Opaque while the mobile menu is open so overlay content scrolls under a solid bar.
-          background: menuOpen
+          // Opaque while the mobile menu is open so overlay content scrolls under a solid bar,
+          // and while the desktop Services panel is open so bar and panel read as one surface.
+          background: menuOpen || servicesOpen
             ? 'var(--background)'
             : isScrolled
               ? 'rgba(250, 249, 245, 0.18)'
               : 'transparent',
           backdropFilter: isScrolled ? 'blur(20px) saturate(180%)' : 'none',
           WebkitBackdropFilter: isScrolled ? 'blur(20px) saturate(180%)' : 'none',
-          borderBottom: isScrolled ? '1px solid rgba(0, 0, 0, 0.03)' : 'none',
-          boxShadow: isScrolled ? '0 4px 24px rgba(0, 0, 0, 0.04)' : 'none',
+          // The panel draws its own hairline and shadow, so the bar drops its own while it is open.
+          borderBottom: isScrolled && !servicesOpen ? '1px solid rgba(0, 0, 0, 0.03)' : 'none',
+          boxShadow: isScrolled && !servicesOpen ? '0 4px 24px rgba(0, 0, 0, 0.04)' : 'none',
+          transitionDuration: servicesOpen ? '180ms' : undefined,
           paddingTop: isScrolled ? '0.75rem' : '1.25rem',
           paddingBottom: isScrolled ? '0.75rem' : '1.25rem',
         }}
@@ -160,7 +176,13 @@ const Navbar = ({ minimal }: NavbarProps) => {
                 {mainNavLinks.map((link) => {
                   const active = isNavLinkActive(link, pathname);
                   return link.children ? (
-                    <NavMenu key={link.path} link={link} active={active} pathname={pathname} />
+                    <NavMenu
+                      key={link.path}
+                      link={link}
+                      active={active}
+                      open={servicesOpen}
+                      onOpenChange={setServicesOpen}
+                    />
                   ) : (
                     <Link
                       key={link.path}

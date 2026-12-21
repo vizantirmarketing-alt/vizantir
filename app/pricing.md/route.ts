@@ -11,9 +11,16 @@ function buildPricingMarkdown(): string {
     .filter((tier) => tier.status === "live")
     .map((tier) => {
       const value = getPackageValue(tier.id);
-      const groups = value.groups
-        .map((group) => `  - ${group.title}\n${group.items.map((item) => `    - ${item}`).join("\n")}`)
-        .join("\n");
+      // The lead (for example "Everything in Essentials, plus:") comes first. An untitled
+      // group's items sit at the group level instead of under a title line.
+      const groups = [
+        ...(value.lead ? [`  - ${value.lead}`] : []),
+        ...value.groups.map((group) =>
+          group.title
+            ? `  - ${group.title}\n${group.items.map((item) => `    - ${item}`).join("\n")}`
+            : listItems(group.items),
+        ),
+      ].join("\n");
       return `### ${tier.name}: ${value.subtitle}
 
 - Price: ${tier.price}

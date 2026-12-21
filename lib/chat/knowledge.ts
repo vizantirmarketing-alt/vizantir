@@ -128,7 +128,11 @@ function buildPricing(): string {
     .filter((t) => t.status === 'live')
     .map((t) => {
       const value = getPackageValue(t.id)
-      const groups = value.groups.map((g) => `${g.title}:\n${bullets(g.items)}`).join('\n')
+      // The lead line comes first; an untitled group's items are listed without a heading.
+      const groups = [
+        ...(value.lead ? [value.lead] : []),
+        ...value.groups.map((g) => (g.title ? `${g.title}:\n${bullets(g.items)}` : bullets(g.items))),
+      ].join('\n')
       return [
         `### ${t.name}: ${t.price} (${value.subtitle})`,
         `Timeline: ${t.timeline}`,

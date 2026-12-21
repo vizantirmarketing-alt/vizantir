@@ -30,6 +30,10 @@ export type ServicePillar = {
   navLine: string
   /** Short business framing for the pillar section intro. */
   summary: string
+  /** Links in the desktop Services panel preview for this pillar. */
+  navLinks: readonly { label: string; href: string }[]
+  /** Call to action label in the desktop Services panel. */
+  cta: string
 }
 
 export const servicePillars: readonly ServicePillar[] = [
@@ -40,6 +44,15 @@ export const servicePillars: readonly ServicePillar[] = [
     navLine: 'Websites, web applications and the systems behind them',
     summary:
       'A custom website engineered on Next.js, so the same foundation can take on integrations, portals and business applications when the business needs them.',
+    navLinks: [
+      { label: 'Website Strategy', href: '/services/website-strategy' },
+      { label: 'Web Design', href: '/services/web-design' },
+      { label: 'Web Development', href: '/services/web-development' },
+      { label: 'Website Refreshes', href: '/services/website-refreshes' },
+      { label: 'CMS Integrations', href: '/services/cms-integrations' },
+      { label: 'Compare packages', href: '/services#compare' },
+    ],
+    cta: 'Explore Build',
   },
   {
     id: 'grow',
@@ -48,6 +61,12 @@ export const servicePillars: readonly ServicePillar[] = [
     navLine: 'Search, conversion and ongoing improvement',
     summary:
       'Search visibility, landing pages, measurement and steady improvement after launch, with the work and the numbers kept in front of you.',
+    navLinks: [
+      { label: 'Website Care', href: '/services/website-care' },
+      { label: 'Search plans', href: '/services#grow' },
+      { label: 'Landing Pages', href: '/landing-pages' },
+    ],
+    cta: 'Explore Grow',
   },
   {
     id: 'automate',
@@ -56,6 +75,11 @@ export const servicePillars: readonly ServicePillar[] = [
     navLine: 'Finding the work your tools could be doing',
     summary:
       'A practical look at where your team loses time, and what can be connected or automated with the tools you already use.',
+    navLinks: [
+      { label: 'Where automation helps', href: '/services#automate' },
+      { label: 'How we work', href: '/how-we-work' },
+    ],
+    cta: 'Explore Automate',
   },
 ] as const
 
@@ -74,7 +98,8 @@ export const AUTOMATE_SECTION = {
 } as const
 
 export type PackageValueGroup = {
-  title: string
+  /** Omitted for a single list that needs no heading; it then spans the full scope area. */
+  title?: string
   items: readonly string[]
 }
 
@@ -84,6 +109,8 @@ export type PackageValue = {
   subtitle: string
   framing: string
   bestFor: string
+  /** One line above the groups, for a tier that builds on the one before it. */
+  lead?: string
   groups: readonly PackageValueGroup[]
   /** Material boundaries the written proposal discloses. */
   boundaries: readonly string[]
@@ -165,39 +192,32 @@ export const packageValue: readonly PackageValue[] = [
       'A broader website connected to the tools that capture and manage customer demand, so more of what happens after a visit can be seen and acted on.',
     bestFor:
       'Established businesses with several services, locations or customer types, and a CRM, booking platform or other tool that leads need to reach.',
+    lead: 'Everything in Essentials, plus:',
     groups: [
       {
-        title: 'Strategy',
+        title: 'Strategy and search',
         items: [
           'Deeper customer segmentation and competitor review',
           'Expanded customer acquisition and content architecture',
           'Prioritized service and location pages',
+          'Deeper page intent mapping across more pages',
         ],
       },
       {
-        title: 'Design and engineering',
+        title: 'Pages and content',
         items: [
           'Up to 20 professionally designed pages',
           'Up to 6 distinct layout types',
-          '2 consolidated review rounds',
-          'CMS where the site needs one',
           'Copywriting and content production as defined in the written scope',
         ],
       },
       {
-        title: 'Leads and integration',
+        title: 'Leads, measurement and handoff',
         items: [
           'Up to 2 primary inquiry flows',
           'One standard integration with one bounded workflow, when included in the written scope',
           'Up to 5 relevant conversion events',
-        ],
-      },
-      {
-        title: 'Measurement and handoff',
-        items: [
-          'Business Impact Report and post-launch review',
           'Expanded documentation and training',
-          'Defect support after launch',
         ],
       },
     ],
@@ -212,9 +232,9 @@ export const packageValue: readonly PackageValue[] = [
     framing:
       'A system engineered around the way your business operates, beyond what a marketing website is built to do.',
     bestFor: 'Organizations whose site has to run part of the business, not only market it.',
+    lead: 'Every project is scoped in writing around the system you need. It can include:',
     groups: [
       {
-        title: 'Capabilities scoped per project',
         items: [
           'Custom web applications',
           'Customer and employee portals',
