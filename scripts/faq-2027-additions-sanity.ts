@@ -1,5 +1,5 @@
 /**
- * Adds the five 2027 FAQ documents drafted in docs/2027/faq-additions.md.
+ * Adds the four 2027 FAQ documents drafted in docs/2027/faq-additions.md.
  *
  * Dry run (default):  pnpm exec tsx scripts/faq-2027-additions-sanity.ts
  * Write:              pnpm exec tsx scripts/faq-2027-additions-sanity.ts --apply
@@ -8,7 +8,7 @@
  *   already sit around each sort position. It writes nothing.
  * - Documents have fixed IDs. If any of them already exists, nothing is written,
  *   even with --apply, so a second run can never duplicate or overwrite one.
- * - --apply creates all five in one transaction. Either all are created or none.
+ * - --apply creates all four in one transaction. Either all are created or none.
  *
  * Published documents go live as soon as they are written. Run --apply as part
  * of the release, together with the code deploy.
@@ -36,11 +36,11 @@ type NewFaq = {
 export const NEW_FAQS: NewFaq[] = [
   {
     _id: 'faq-12-what-does-essentials-include',
-    placement: 'both',
+    placement: 'faqPage',
     sortOrder: 12,
     question: 'What does the Essentials package actually include?',
     answer:
-      'Strategy, design and engineering, search setup, inquiry handling and measurement. That means discovery and a review of your competitors and customers, up to 8 custom designed pages built on Next.js, core copywriting from information you supply within a word allowance, technical and on-page SEO, one inquiry flow with spam protection and automatic acknowledgment, analytics with up to 3 conversion events, and a review about 30 days after launch. The full list, and what is scoped separately, is on the Services page.',
+      'A complete custom website for a business with clear services: discovery and strategy, up to 8 custom designed pages built on Next.js, core copywriting within a word allowance, technical and on-page SEO, one inquiry flow with spam protection, analytics with up to 3 conversion events, and a review about 30 days after launch. The Services page has the full list and what is scoped separately.',
   },
   {
     _id: 'faq-52-what-is-the-business-impact-report',
@@ -48,15 +48,7 @@ export const NEW_FAQS: NewFaq[] = [
     sortOrder: 52,
     question: 'What is the Business Impact Report?',
     answer:
-      "A short report delivered at a review about 30 days after an Essentials or Growth project launches. It covers what was built, what is being measured, what the early data shows and what to work on over the next 90 days. If there isn't enough data yet to say something useful, it says so. It is one included review, not ongoing reporting.",
-  },
-  {
-    _id: 'faq-54-is-ongoing-reporting-included',
-    placement: 'faqPage',
-    sortOrder: 54,
-    question: 'Is ongoing reporting included after launch?',
-    answer:
-      'The project includes analytics setup and the 30-day review. Ongoing monthly reporting and improvement are part of Website Care, which is optional.',
+      "A short report delivered at a review about 30 days after an Essentials or Growth project launches. It covers what was built, what is being measured, what the early data shows and what to work on over the next 90 days. If there isn't enough data yet to say something useful, it says so. It is one included review, not ongoing reporting. Ongoing monthly reporting and improvement are part of Website Care, which is optional.",
   },
   {
     _id: 'faq-56-do-you-build-ai-tools-or-automation',
@@ -64,7 +56,7 @@ export const NEW_FAQS: NewFaq[] = [
     sortOrder: 56,
     question: 'Do you build AI tools or automation?',
     answer:
-      "We look at automation as part of every Essentials and Growth project: where your team loses time, and what could be connected with the tools you already use. Anything worth building is scoped in writing and tested before it goes live. We don't sell a packaged AI product.",
+      "Yes, when it's worth building. Every Essentials and Growth project includes a short automation assessment: where your team loses time and what could be connected with the tools you already use. Larger automation and AI features are scoped in writing, tested before they go live, and usually sit inside Advanced Systems. We don't sell a packaged AI product.",
   },
   {
     _id: 'faq-58-can-you-guarantee-results',
