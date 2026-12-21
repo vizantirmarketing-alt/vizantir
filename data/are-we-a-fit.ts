@@ -99,6 +99,7 @@ export const areWeAFitPageContent: AreWeAFitPageContent = {
       'How your business presents itself affects what you can charge and who says yes',
       'You want a site built around how your business actually works, not a template with your logo on it',
       "You expect the site to do a job, and you'll judge it on whether it did",
+      'Your team loses hours to work that should be connected, like inquiries copied between tools or follow ups that depend on someone remembering',
       `You're ready to invest ${essentialsProjectTier.price} or more in a custom build`,
     ],
   },
@@ -109,7 +110,7 @@ export const areWeAFitPageContent: AreWeAFitPageContent = {
       "Price is your main filter and you're looking for the lowest number in Las Vegas",
       'You want hourly billing, unlimited revisions, or open-ended scope',
       'You want to make the design decisions and hire someone to execute them',
-      "You need marketing services. We build websites. We don't run your ads or manage your social",
+      "You need marketing services. We build websites and the systems around them. We don't run your ads or manage your social",
       {
         before: 'You want a ',
         link: { label: 'WordPress site assembled from a template and plugins', href: '/nextjs-vs-wordpress' },

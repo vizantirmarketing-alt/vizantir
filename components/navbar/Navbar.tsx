@@ -44,44 +44,32 @@ const Navbar = ({ minimal }: NavbarProps) => {
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
-  // iOS WebKit keeps a stale fixed-position origin after the viewport changes shape.
+  // iOS WebKit can keep a stale fixed-position origin after the viewport changes shape
+  // (rotation, keyboard). Forcing a reflow and pinning top to 0 clears it. This runs
+  // only on real shape changes: it never listens to visualViewport scroll, never calls
+  // scrollTo and never writes visualViewport.offsetTop, because during momentum
+  // scrolling and scroll-to-top those values are transient and dragged the bar down
+  // the page.
   useEffect(() => {
-    if (typeof window === "undefined") return;
-
-    let outerFrame = 0;
-    let innerFrame = 0;
+    let frame = 0;
 
     const settleFixedBar = () => {
-      cancelAnimationFrame(outerFrame);
-      cancelAnimationFrame(innerFrame);
-      outerFrame = requestAnimationFrame(() => {
-        innerFrame = requestAnimationFrame(() => {
-          if (typeof window === "undefined") return;
-          const bar = navRef.current;
-          if (!bar) return;
-          void bar.offsetHeight;
-          window.scrollTo(0, window.scrollY);
-          const offsetTop = window.visualViewport?.offsetTop ?? 0;
-          bar.style.top = offsetTop !== 0 ? `${offsetTop}px` : "0px";
-        });
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const bar = navRef.current;
+        if (!bar) return;
+        void bar.offsetHeight;
+        bar.style.top = "0px";
       });
     };
 
     window.addEventListener("orientationchange", settleFixedBar);
-    const viewport = window.visualViewport;
-    if (viewport) {
-      viewport.addEventListener("resize", settleFixedBar);
-      viewport.addEventListener("scroll", settleFixedBar);
-    }
+    window.visualViewport?.addEventListener("resize", settleFixedBar);
 
     return () => {
-      cancelAnimationFrame(outerFrame);
-      cancelAnimationFrame(innerFrame);
+      cancelAnimationFrame(frame);
       window.removeEventListener("orientationchange", settleFixedBar);
-      if (viewport) {
-        viewport.removeEventListener("resize", settleFixedBar);
-        viewport.removeEventListener("scroll", settleFixedBar);
-      }
+      window.visualViewport?.removeEventListener("resize", settleFixedBar);
     };
   }, []);
 
@@ -136,7 +124,7 @@ const Navbar = ({ minimal }: NavbarProps) => {
 
       <nav
         ref={navRef}
-        className="fixed top-0 left-0 right-0 z-50 transition-all duration-500"
+        className="fixed top-0 left-0 right-0 z-50 transition-[background-color,padding,box-shadow,border-color] duration-500"
         style={{
           // Opaque while the mobile menu is open so overlay content scrolls under a solid bar.
           background: menuOpen
@@ -162,6 +150,7 @@ const Navbar = ({ minimal }: NavbarProps) => {
                 height={28}
                 priority
                 className="h-5 md:h-7 w-auto transition-opacity duration-300"
+                style={{ width: 'auto' }}
               />
             </HomeLogoLink>
 

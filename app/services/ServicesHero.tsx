@@ -1,59 +1,28 @@
 import Link from 'next/link'
 
 import { AmbientHero } from '@/components/hero/AmbientHero'
-
-const ENGAGEMENT_ARC = [
-  'Strategy: business goals, customer behavior, content structure, conversion paths, and technical requirements',
-  'Custom design built from that strategy',
-  'Development on a custom Next.js stack',
-  'Launch with the site ready to operate',
-  'Ongoing growth and improvement after launch',
-] as const
-
-const STACK_LINE = 'Development on a custom Next.js stack'
+import { SERVICES_HUB, servicePillars } from '@/data/positioning'
 
 export default function ServicesHero() {
   return (
-    <AmbientHero
-      variant="contour"
-      compact
-      headline="Strategy-led websites for established businesses"
-      subhead="We figure out what the site needs to do before we design a single page: the business goals, how customers actually behave, the content structure, the conversion paths, and the technical requirements that follow."
-    >
-      <div className="mt-8 max-w-xl md:mt-8">
-        <p className="mb-3 text-xs font-medium uppercase tracking-[0.25em] text-cobalt-text">
-          The engagement
-        </p>
-
-        <ul className="mb-0 list-none space-y-2 p-0 m-0">
-          {ENGAGEMENT_ARC.map((line) => (
-            <li
-              key={line}
-              className="flex items-start gap-2.5 text-base leading-relaxed text-muted-foreground"
-            >
-              <span
-                className="mt-2 h-1 w-1 shrink-0 rounded-full bg-cobalt-accent"
-                aria-hidden
-              />
-              <span>
-                {line === STACK_LINE ? (
-                  <>
-                    Development on a{' '}
-                    <Link
-                      href="/nextjs-vs-wordpress"
-                      className="link-ui font-medium text-cobalt-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0070F3]/40 focus-visible:ring-offset-2"
-                    >
-                      custom Next.js stack
-                    </Link>
-                  </>
-                ) : (
-                  line
-                )}
-              </span>
+    <AmbientHero variant="contour" compact headline={SERVICES_HUB.heading} subhead={SERVICES_HUB.subhead}>
+      <nav aria-label="Service areas" className="mt-8 max-w-xl">
+        <ul className="m-0 list-none divide-y divide-border border-y border-border p-0">
+          {servicePillars.map((pillar) => (
+            <li key={pillar.id}>
+              <Link
+                href={pillar.href}
+                className="group flex items-baseline justify-between gap-4 py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0070F3]/40 focus-visible:ring-offset-2"
+              >
+                <span className="font-semibold text-foreground transition-colors group-hover:text-cobalt-text">
+                  {pillar.name}
+                </span>
+                <span className="text-right text-sm text-muted-foreground">{pillar.navLine}</span>
+              </Link>
             </li>
           ))}
         </ul>
-      </div>
+      </nav>
     </AmbientHero>
   )
 }

@@ -18,12 +18,14 @@ import {
   DISCOUNTS,
   formatUsd,
   landingPagePricing,
-  projectPricing,
   publicBlogPricing,
   type BlogTier,
 } from '@/data/pricing'
 import { serviceHref } from '@/lib/service-href'
 import { AUTOMATE_SECTION } from '@/data/positioning'
+import { PackageRows } from '@/components/services/PackageRows'
+import { PackageComparison } from '@/components/services/PackageComparison'
+import { FirstYearExample } from '@/components/services/FirstYearExample'
 import { cn } from '@/lib/utils'
 
 const CARE_REFRAME = {
@@ -291,63 +293,6 @@ function CareTermsLegend() {
   )
 }
 
-function ProjectPricingRows() {
-  return (
-    <div>
-      {projectPricing.map((tier) => (
-        <div key={tier.slug}>
-          <SectionDivider />
-          <div className="grid gap-6 py-12 md:grid-cols-3 md:gap-12 md:py-16">
-            <div>
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <h3 className="text-balance text-xl font-bold text-foreground">{tier.name}</h3>
-                {tier.featured ? <span className="text-sm font-medium text-muted-foreground">Recommended</span> : null}
-              </div>
-              <p
-                className={cn(
-                  'mt-4 text-5xl font-bold leading-none tracking-[-0.04em] md:text-[56px]',
-                  tier.featured ? 'text-cobalt-text' : 'text-foreground',
-                )}
-              >
-                {tier.price}
-              </p>
-              <p className="mt-3 text-pretty text-sm text-muted-foreground">{tier.timeline}</p>
-            </div>
-            <div className="md:col-span-2">
-              <p className="max-w-[48ch] text-pretty text-base leading-relaxed text-muted-foreground">
-                {tier.description}
-              </p>
-              <ul className="mt-6 grid gap-x-8 gap-y-3 md:grid-cols-2">
-                {tier.includes.map((line) => (
-                  <li
-                    key={line}
-                    className="relative text-pretty pl-4 text-sm text-foreground/80 before:absolute before:left-0 before:content-['–']"
-                  >
-                    {line}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        </div>
-      ))}
-      <SectionDivider />
-      <div className="mt-[var(--cta-gap)] flex justify-center">
-        <Button
-          asChild
-          variant="default"
-          className="group rounded-xl bg-cobalt-gradient px-8 py-4 text-base font-semibold text-white shadow-cobalt"
-        >
-          <Link href="/contact" onClick={() => trackBookStrategyCall('services')}>
-            Book a Strategy Call
-            <ArrowRight className="ml-2 h-4 w-4 transition-transform group-hover:translate-x-1" />
-          </Link>
-        </Button>
-      </div>
-    </div>
-  )
-}
-
 const WebIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="w-6 h-6">
     <rect x="3" y="4" width="18" height="14" rx="2" />
@@ -512,12 +457,28 @@ function ProjectPricingSection() {
             >
               from first call to launch
             </Link>
-            . Growth is the engagement most established businesses need.
+            . Growth is the recommended engagement for established businesses with several services and a tool
+            that leads need to reach.
           </p>
         </SectionHeading>
         <ProjectProvenance className="mx-auto mb-4" />
-        <ProjectPricingRows />
-        <p className="mx-auto mt-6 max-w-[48ch] text-pretty text-center text-sm text-muted-foreground">
+        <PackageRows />
+        <div className="mt-[var(--cta-gap)] flex justify-center">
+          <Button
+            asChild
+            variant="default"
+            className="group rounded-xl bg-cobalt-gradient px-8 py-4 text-base font-semibold text-white shadow-cobalt"
+          >
+            <Link href="/contact" onClick={() => trackBookStrategyCall('services')}>
+              Book a Strategy Call
+              <ArrowRight className="ml-2 h-4 w-4 transition-transform group-hover:translate-x-1" />
+            </Link>
+          </Button>
+        </div>
+        <div className="mt-16">
+          <PackageComparison />
+        </div>
+        <p className="mx-auto mt-10 max-w-[48ch] text-pretty text-center text-sm text-muted-foreground">
           {careFooterText}
         </p>
       </PricingSection>
@@ -602,6 +563,7 @@ function OngoingCapabilities() {
         <p className="mt-3 max-w-[55ch] text-pretty text-base leading-relaxed text-muted-foreground">
           {CARE_SEARCH_BOUNDARY}
         </p>
+        <FirstYearExample />
       </PricingSection>
 
       <PricingSection delay={0.1} compact id="landing-pages" className="scroll-mt-32">
@@ -612,8 +574,6 @@ function OngoingCapabilities() {
         </SectionHeading>
         <LandingPageRows />
       </PricingSection>
-
-      <AutomateSection />
     </>
   )
 }
@@ -639,6 +599,14 @@ export default function ServicesPageClient({ services }: ServicesPageClientProps
 
       <SectionDivider />
 
+      <OngoingCapabilities />
+
+      <SectionDivider />
+
+      <AutomateSection />
+
+      <SectionDivider />
+
       <Section id="services"
         className="relative bg-background px-6 transition-colors duration-500 md:px-12 lg:px-20">
         <div className="mx-auto max-w-5xl">
@@ -648,10 +616,10 @@ export default function ServicesPageClient({ services }: ServicesPageClientProps
             viewport={{ once: true }}
             transition={{ duration: 0.6 }}
           >
-            <SectionHeading heading="What the engagement covers">
+            <SectionHeading heading="The services behind every project">
               <p className="mx-auto mt-3 max-w-[55ch] text-pretty text-base leading-relaxed text-muted-foreground">
-                Strategy, design, development, launch, and ongoing growth. One website project, not a menu of
-                disconnected offerings.
+                Each of these has its own page if you want the detail. In practice they come together inside one
+                project, not as a menu of separate purchases.
               </p>
             </SectionHeading>
           </motion.div>
@@ -725,10 +693,6 @@ export default function ServicesPageClient({ services }: ServicesPageClientProps
           </div>
         </div>
       </Section>
-
-      <SectionDivider />
-
-      <OngoingCapabilities />
 
       <SectionDivider />
 

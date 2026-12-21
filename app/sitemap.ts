@@ -23,7 +23,7 @@ export const revalidate = 3600
  */
 const STATIC_PAGE_DATES: Record<string, string> = {
   '': '2026-12-19',
-  '/about': '2026-08-15',
+  '/about': '2026-12-19',
   '/contact': '2026-12-19',
   '/services': '2026-12-19',
   '/blog': '2026-09-05',

@@ -1,0 +1,62 @@
+# Proposed FAQ additions (Sanity, not yet applied)
+
+The homepage and /faq questions are Sanity documents (`faq` type), so these go
+through the usual Sanity process: backup, dry run diff, owner approval, then
+write. Nothing here has been written to Sanity. Prices are not typed in any
+answer; where an answer needs one, the published catalog states it on the
+linked page.
+
+Existing FAQ answers are protected (Section 0.1) and are not edited. These are
+new documents only.
+
+## 1. What does the Essentials package actually include?
+
+Strategy, design and engineering, search setup, inquiry handling and
+measurement. That means discovery and a review of your competitors and
+customers, up to 8 custom designed pages built on Next.js, core copywriting
+from information you supply within a word allowance, technical and on-page SEO,
+one inquiry flow with spam protection and automatic acknowledgment, analytics
+with up to 3 conversion events, and a review about 30 days after launch. The
+full list, and what is scoped separately, is on the services page.
+
+Placement: /faq. Homepage: yes.
+
+## 2. What is the Business Impact Report?
+
+A short report delivered at a review about 30 days after an Essentials or
+Growth project launches. It covers what was built, what is being measured,
+what the early data shows and what to work on over the next 90 days. If there
+isn't enough data yet to say something useful, it says so. It is one included
+review, not ongoing reporting.
+
+Placement: /faq. Homepage: no.
+
+## 3. Is ongoing reporting included after launch?
+
+The project includes analytics setup and the 30-day review. Ongoing monthly
+reporting and improvement are part of Website Care, which is optional.
+
+Placement: /faq. Homepage: no.
+
+## 4. Do you build AI tools or automation?
+
+We look at automation as part of every Essentials and Growth project: where
+your team loses time, and what could be connected with the tools you already
+use. Anything worth building is scoped in writing and tested before it goes
+live. We don't sell a packaged AI product.
+
+Placement: /faq. Homepage: yes.
+
+## 5. Can you guarantee more leads or better rankings?
+
+No. Nobody honestly can. We build the foundation properly, set up measurement
+so you can see what's happening, and tell you what the data shows. The
+strategy call is where we look at what a project would need to do to pay for
+itself in your business.
+
+Placement: /faq. Homepage: yes.
+
+## Open item
+
+- The Essentials copywriting word allowance is still an owner item. Answer 1
+  says "within a word allowance" without a number until it is set.

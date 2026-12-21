@@ -31,6 +31,12 @@ export const howWeWorkProcess = [
     description:
       'Final review, remaining balance, and we go live. You get a finished product, not 70% of one.',
   },
+  {
+    number: '06',
+    title: 'Review',
+    description:
+      'About 30 days after launch we go through the Business Impact Report together: what was built, what is being measured, what the early data shows and what to work on over the next 90 days. Included with Essentials and Growth.',
+  },
 ] as const
 
 export const howWeWorkFaqs = [
@@ -57,7 +63,7 @@ export const howWeWorkFaqs = [
   {
     question: 'What happens after launch?',
     answer:
-      `Launch support is included. After launch, Website Care is optional ongoing work: content, conversion, search, and related improvements. Monthly plans range from ${getCareTier('essential-care').price} to ${getCareTier('growth-partner').price}; see the Services page.`,
+      `Launch support is included, and Essentials and Growth projects include a review about 30 days after launch with a Business Impact Report. After that, Website Care is optional ongoing work: content, conversion, search, and related improvements. Monthly plans range from ${getCareTier('essential-care').price} to ${getCareTier('growth-partner').price}; see the Services page.`,
   },
 ] as const
 
@@ -101,6 +107,7 @@ export const howWeWorkIncludes = [
   'Milestone updates throughout',
   'Mobile-responsive design',
   'Technical SEO setup',
+  'Analytics and conversion tracking setup',
   'Launch support',
 ] as const
 
@@ -109,7 +116,7 @@ export const howWeWorkExcludesHeading = 'Not Included (Unless Scoped)'
 export const howWeWorkExcludes = [
   'Unlimited revisions',
   'Website Care (optional ongoing work after launch; see the Services page)',
-  'Content writing',
+  'Content writing beyond the allowance in the written scope',
   'Stock photography',
-  'Hosting fees',
+  'Hosting fees, unless you are on a care plan',
 ] as const

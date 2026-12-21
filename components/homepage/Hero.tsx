@@ -5,6 +5,7 @@ import { useState, useEffect, lazy, Suspense } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { trackBookStrategyCall, trackCTAClick } from '@/lib/analytics';
+import { homepageHero } from '@/data/homepage';
 
 // Lazy load the heavy 3D component
 const LiquidMetalTorus = lazy(() => import('./LiquidMetalTorus'));
@@ -165,22 +166,18 @@ const Hero = () => {
           <h1 
             className="sm:text-6xl md:text-7xl lg:text-[5.5rem] font-bold leading-[0.95] tracking-[-0.02em] mb-8 transition-colors duration-500 text-foreground" style={{ textShadow: '0 2px 10px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.15)' }}
           >
+            {/* One balanced line run: the headline is too long for a forced two-line split. */}
             <span
-              className="block text-3xl sm:text-4xl md:text-5xl lg:text-[2.75rem] font-semibold leading-[1.08] tracking-[-0.02em] text-muted-foreground" style={{ textShadow: 'none' }}
+              className="block text-balance text-3xl sm:text-4xl md:text-5xl lg:text-[2.75rem] font-semibold leading-[1.08] tracking-[-0.02em] text-muted-foreground" style={{ textShadow: 'none' }}
             >
-              We build custom websites{' '}
-            </span>
-            <span
-              className="block text-3xl sm:text-4xl md:text-5xl lg:text-[2.75rem] font-semibold leading-[1.08] tracking-[-0.02em] mt-1 text-muted-foreground" style={{ textShadow: 'none' }}
-            >
-              for brands that have outgrown theirs
+              {homepageHero.headline}
             </span>
           </h1>
 
           <p
             className="text-lg md:text-xl leading-relaxed mb-[var(--cta-gap)] max-w-lg transition-colors duration-500 text-muted-foreground"
           >
-            Vizantir is a Las Vegas design studio. Sites that make people stop and say, who did this? Every one is designed and built for the business on Next.js, with no templates and no page builders. And every one is built to rank from the day it goes live.
+            {homepageHero.supporting}
           </p>
 
           <div className="flex flex-col gap-[var(--btn-stack)] sm:flex-row sm:items-center sm:gap-4">

@@ -230,3 +230,107 @@ export function getPackageValue(offerId: PackageValue['offerId']): PackageValue 
   if (!value) throw new Error(`Missing package value for ${offerId}`)
   return value
 }
+
+/** /services hero. The pillar jump links come from servicePillars. */
+export const SERVICES_HUB = {
+  heading: 'Build a stronger digital foundation. Grow it. Connect it.',
+  subhead:
+    'We recommend work based on what the business needs. That might be a better website, steady improvement after launch, or the right connections between the tools you already use.',
+} as const
+
+export type ComparisonStatus = 'Included' | 'Expanded' | 'Scoped separately' | 'Not included'
+
+export type ComparisonCell = {
+  status: ComparisonStatus
+  detail: string
+}
+
+export type ComparisonRow = {
+  area: string
+  cells: Record<PackageValue['offerId'], ComparisonCell>
+}
+
+/**
+ * Package comparison on /services#compare. Support windows are filled in from
+ * data/pricing.ts by the component; the "{support}" token marks where.
+ */
+export const packageComparison: readonly ComparisonRow[] = [
+  {
+    area: 'Strategy',
+    cells: {
+      'website.essentials': { status: 'Included', detail: 'Discovery, competitor and customer analysis, content strategy' },
+      'website.growth': { status: 'Expanded', detail: 'Deeper segmentation and content architecture' },
+      'website.advanced': { status: 'Scoped separately', detail: 'Discovery sized to the system, paid where needed' },
+    },
+  },
+  {
+    area: 'Pages and design',
+    cells: {
+      'website.essentials': { status: 'Included', detail: 'Up to 8 pages and 4 layout types' },
+      'website.growth': { status: 'Expanded', detail: 'Up to 20 pages and 6 layout types' },
+      'website.advanced': { status: 'Scoped separately', detail: 'Set in the written scope' },
+    },
+  },
+  {
+    area: 'Search foundation',
+    cells: {
+      'website.essentials': {
+        status: 'Included',
+        detail: 'Keyword mapping, technical and on-page SEO, structured data',
+      },
+      'website.growth': { status: 'Expanded', detail: 'Deeper page intent mapping across more pages' },
+      'website.advanced': { status: 'Included', detail: 'Built into the system architecture' },
+    },
+  },
+  {
+    area: 'Inquiry handling',
+    cells: {
+      'website.essentials': { status: 'Included', detail: 'One inquiry flow with acknowledgment and notification' },
+      'website.growth': { status: 'Expanded', detail: 'Up to 2 inquiry flows' },
+      'website.advanced': { status: 'Scoped separately', detail: 'Designed around the workflow' },
+    },
+  },
+  {
+    area: 'Integrations',
+    cells: {
+      'website.essentials': { status: 'Not included', detail: 'Automation opportunities are assessed, not built' },
+      'website.growth': { status: 'Included', detail: 'One standard integration with one bounded workflow' },
+      'website.advanced': { status: 'Scoped separately', detail: 'Custom and multiple integrations' },
+    },
+  },
+  {
+    area: 'Measurement',
+    cells: {
+      'website.essentials': {
+        status: 'Included',
+        detail: 'Analytics, up to 3 conversion events, Business Impact Report',
+      },
+      'website.growth': { status: 'Expanded', detail: 'Up to 5 conversion events, Business Impact Report' },
+      'website.advanced': { status: 'Scoped separately', detail: 'Defined with the system' },
+    },
+  },
+  {
+    area: 'Handoff and support',
+    cells: {
+      'website.essentials': { status: 'Included', detail: 'Documentation, training, {support}' },
+      'website.growth': { status: 'Expanded', detail: 'Expanded documentation and training, {support}' },
+      'website.advanced': { status: 'Included', detail: 'Operational handoff, {support}' },
+    },
+  },
+] as const
+
+export const PACKAGE_COMPARISON_COPY = {
+  heading: 'Compare the packages',
+  intro:
+    'Every project includes custom design, Next.js development, technical SEO, analytics and full ownership of the finished site. Here is where the packages differ.',
+  footnote:
+    'Analytics setup and the Business Impact Report are part of the project. Ongoing monthly reporting and improvement belong to Website Care.',
+  scopeSummary: 'Full scope and what is scoped separately',
+} as const
+
+/** First-year illustration under the Grow plans. Amounts are computed from data/pricing.ts. */
+export const FIRST_YEAR_EXAMPLE_COPY = {
+  heading: 'What a first year can look like',
+  disclaimer:
+    'Illustrations, not required bundles. Neither plan is mandatory. Care plans include hosting; without one, you pay Vercel directly for hosting. Ad spend and third-party tools are separate.',
+} as const

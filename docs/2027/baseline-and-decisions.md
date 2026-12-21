@@ -46,8 +46,6 @@ Remediation to decide before production publication (owner, with qualified revie
 1. Disclose PostHog in `/privacy` and `/cookies`, or stop loading it. Minimum fix.
 2. Decide whether a consent control is required for the audiences served (session recording
    tools draw the most scrutiny). Installing one is separate approved work.
-3. The investment calculator (Phase 2) sends nothing to any analytics tool and works with all
-   of them blocked.
 
 ## Approved decisions (owner, December 19, 2026)
 
@@ -83,10 +81,8 @@ These supplement the master plan. They are not reopened in later phases.
    attribution or guaranteed outcomes. Ongoing reporting belongs to managed services.
 9. **Contact intake.** Problem-based choices mapped onto existing server values. Historical
    leads, Intel, Turnstile, spam protection and the handler stay compatible.
-10. **Investment calculator.** Defaults: $1,000 contribution per additional customer, 25%
-    close rate, 12 months, all editable and labelled as examples. Package prices from
-    `data/pricing.ts`. Hosting never counted twice when care is chosen. Local only; nothing
-    stored, sent or tracked.
+10. **Investment calculator.** Withdrawn by the owner on December 20, 2026, after review of the
+    built version. No calculator page, homepage example or links.
 11. **AI Website Assistant.** Removed from every public surface, internal record kept. Automate
     describes workflow discovery and verified engineering only.
 12. **Analytics and privacy.** Document the finding above. No new consent platform or tracking
