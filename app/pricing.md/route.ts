@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { CARE_SEARCH_BOUNDARY, carePricing, DISCOUNTS, landingPagePricing, projectPricing, publicBlogPricing } from "@/data/pricing";
+import { CARE_SEARCH_BOUNDARY, carePricing, DISCOUNTS, formatCareClientPrice, landingPagePricing, projectPricing, publicBlogPricing } from "@/data/pricing";
 import { getPackageValue } from "@/data/positioning";
 
 function listItems(items: readonly string[]): string {
@@ -32,6 +32,7 @@ ${listItems(value.boundaries)}`;
       (tier) => `### ${tier.name}
 
 - Price: ${tier.price}
+- Care client price: ${formatCareClientPrice(tier.priceMin)}/month
 - Includes:
 ${listItems(tier.includes)}`,
     )

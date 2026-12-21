@@ -49,9 +49,21 @@ async function buildRobotsTxt(): Promise<string> {
     'CCBot',
   ]
 
+  // A crawler that matches a named group ignores the * group, so every group
+  // repeats the same private paths.
+  const privateDisallows = [
+    'Disallow: /api/',
+    'Disallow: /admin/',
+    'Disallow: /studio/',
+    'Disallow: /intel/',
+    'Disallow: /r/',
+    'Disallow: /schema-debug/',
+  ]
+
   const aiCrawlerBlocks = aiCrawlers.flatMap((agent) => [
     `User-Agent: ${agent}`,
     'Allow: /',
+    ...privateDisallows,
     '',
   ])
 
@@ -60,11 +72,7 @@ async function buildRobotsTxt(): Promise<string> {
     '',
     'User-Agent: *',
     'Allow: /',
-    'Disallow: /api/',
-    'Disallow: /admin/',
-    'Disallow: /studio/',
-    'Disallow: /intel/',
-    'Disallow: /r/',
+    ...privateDisallows,
     '',
     ...aiCrawlerBlocks,
     `Sitemap: ${siteUrl}/sitemap.xml`,

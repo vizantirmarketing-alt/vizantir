@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import {
+  DISCOUNTS,
+  formatCareClientPrice,
   formatUsd,
   getCareTier,
   getLandingPageTier,
@@ -115,7 +117,9 @@ Essentials and Growth include a Business Impact Report and a review about 30 day
 - ${growthPartnerTier.name}: ${growthPartnerTier.price}. ${growthPartnerTier.description}
 
 ### Search plans (optional, monthly)
-${publicBlogPricing.map((tier) => `- ${tier.name}: ${tier.price}. ${tier.tagline}`).join("\n")}
+${publicBlogPricing.map((tier) => `- ${tier.name}: ${tier.price}. Care client price: ${formatCareClientPrice(tier.priceMin)}/month. ${tier.tagline}`).join("\n")}
+
+${DISCOUNTS.careClient.publicSentence}
 
 ### Landing pages
 - ${campaignLandingPage.name}: ${campaignLandingPage.price}. ${campaignLandingPage.description}
