@@ -1,25 +1,14 @@
 import { FIRST_YEAR_EXAMPLE_COPY } from '@/data/positioning'
-import { DISCOUNTS, formatUsd, getCareTier, getProjectTier, getSearchPlan } from '@/data/pricing'
+import { careClientPriceCents, formatUsd, formatUsdCents as formatCents, getCareTier, getProjectTier, getSearchPlan } from '@/data/pricing'
 
 const essentials = getProjectTier('essentials')
 const websiteCare = getCareTier('website-care')
 const searchEssentials = getSearchPlan('blog-ongoing')
 const MONTHS = 12
 
-/** "$14,300" for whole dollars, "$552.50" otherwise. */
-function formatCents(cents: number): string {
-  const whole = cents % 100 === 0
-  return (cents / 100).toLocaleString('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: whole ? 0 : 2,
-    maximumFractionDigits: whole ? 0 : 2,
-  })
-}
-
 // Computed in cents from the catalog. The search discount is the published care-client
 // rate, applied to the search plan only, never to the care plan or the project.
-const discountedSearchMonthlyCents = Math.round(searchEssentials.priceMin * 100 * (1 - DISCOUNTS.careClient.rate))
+const discountedSearchMonthlyCents = careClientPriceCents(searchEssentials.priceMin)
 const careOnlyTotalCents = (essentials.priceNumeric + websiteCare.priceMin * MONTHS) * 100
 const careAndSearchTotalCents =
   essentials.priceNumeric * 100 + (websiteCare.priceMin * 100 + discountedSearchMonthlyCents) * MONTHS

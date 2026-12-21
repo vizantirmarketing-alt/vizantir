@@ -112,9 +112,9 @@ export const areWeAFitPageContent: AreWeAFitPageContent = {
       'You want to make the design decisions and hire someone to execute them',
       "You need marketing services. We build websites and the systems around them. We don't run your ads or manage your social",
       {
-        before: 'You want a ',
-        link: { label: 'WordPress site assembled from a template and plugins', href: '/nextjs-vs-wordpress' },
-        after: '',
+        before: 'You want your site ',
+        link: { label: 'built on WordPress', href: '/nextjs-vs-wordpress' },
+        after: '. We build on Next.js',
       },
       'You need a full website live in under two weeks',
     ],
