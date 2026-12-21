@@ -42,7 +42,7 @@ const STATIC_PAGE_DATES: Record<string, string> = {
   '/nextjs-vs-wordpress': '2026-12-19',
   '/are-we-a-fit': '2026-12-19',
   '/get-started': '2026-12-19',
-  '/industries': '2026-12-19',
+  '/industries': '2026-12-20',
   '/technology': '2026-12-19',
   '/llms.txt': '2026-12-19',
   '/sitemap-page': '2026-09-06',

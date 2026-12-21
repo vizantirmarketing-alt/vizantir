@@ -12,6 +12,13 @@
 
 export const STUDIO_DESCRIPTOR = 'Digital growth and AI engineering'
 
+/**
+ * The one organization description for JSON-LD, the site settings fallback and the
+ * machine-readable files. Keeps Las Vegas, Next.js and the service area for local search.
+ */
+export const ORGANIZATION_DESCRIPTION =
+  'Las Vegas studio that designs and engineers custom Next.js websites and the business systems around them, with fixed-scope projects for established businesses in Southern Nevada and nationwide.'
+
 export type PillarId = 'build' | 'grow' | 'automate'
 
 export type ServicePillar = {

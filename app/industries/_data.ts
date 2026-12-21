@@ -48,3 +48,45 @@ export const SECONDARY_INDUSTRIES: string[] = [
   'Studios & Creative Spaces',
   'Boutique Agencies',
 ]
+
+export type IndustryNeed = {
+  need: string
+  detail: string
+  link: { label: string; href: string }
+}
+
+/**
+ * What businesses in these sectors usually ask for, mapped to where it lives on
+ * /services. Describes scope only; no outcome claims.
+ */
+export const INDUSTRY_NEEDS: IndustryNeed[] = [
+  {
+    need: 'Being found by people nearby',
+    detail:
+      'Local search structure, page mapping and a Google Business Profile review are part of every Essentials and Growth project.',
+    link: { label: 'Package scope', href: '/services#compare' },
+  },
+  {
+    need: 'Inquiries that reach the right person',
+    detail:
+      'Every project includes an inquiry flow with spam protection, an automatic acknowledgment and a notification to your team. Growth adds a second flow.',
+    link: { label: 'Compare packages', href: '/services#compare' },
+  },
+  {
+    need: 'Bookings or leads that land in the tool you already use',
+    detail:
+      'Growth includes one standard integration, such as a CRM or booking platform, with one bounded workflow agreed in writing.',
+    link: { label: 'Growth package', href: '/services#build' },
+  },
+  {
+    need: 'Menus, listings or schedules your staff can update',
+    detail: 'A content management system where the site needs one, with documentation and training at handoff.',
+    link: { label: 'CMS integrations', href: '/services/cms-integrations' },
+  },
+  {
+    need: 'Less manual work behind the website',
+    detail:
+      'Essentials and Growth include an automation opportunity assessment. Anything worth building is scoped and tested on its own.',
+    link: { label: 'Where automation helps', href: '/services#automate' },
+  },
+]

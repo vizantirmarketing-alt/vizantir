@@ -34,6 +34,7 @@ import { DOCUMENT_EDITS as FAQ_EM_DASH_EDITS } from './faq-em-dash-sanity-edits'
 import { DOCUMENT_EDITS as REVIEW_PASS_EDITS } from './review-pass-sanity-edits'
 import { DOCUMENT_EDITS as VENDOR_PRICES_EDITS } from './vendor-prices-sanity-edits'
 import { DOCUMENT_EDITS as CASE_STUDY_COPY_EDITS } from './case-study-copy-sanity-edits'
+import { DOCUMENT_EDITS as POSITIONING_2027_EDITS } from './positioning-2027-sanity-edits'
 
 /** Edit sets this script can run. Pick one with --edits <name>; pricing is the default. */
 const EDIT_SETS: Record<string, { edits: DocumentEdits[]; backupPrefix: string }> = {
@@ -42,6 +43,7 @@ const EDIT_SETS: Record<string, { edits: DocumentEdits[]; backupPrefix: string }
   'review-pass': { edits: REVIEW_PASS_EDITS, backupPrefix: 'review-pass-apply' },
   'vendor-prices': { edits: VENDOR_PRICES_EDITS, backupPrefix: 'vendor-prices-apply' },
   'case-study-copy': { edits: CASE_STUDY_COPY_EDITS, backupPrefix: 'case-study-copy-apply' },
+  'positioning-2027': { edits: POSITIONING_2027_EDITS, backupPrefix: 'positioning-2027-apply' },
 }
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')

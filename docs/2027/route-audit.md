@@ -38,3 +38,22 @@ on an owner item).
 | `/faq` and homepage FAQ | PLANNED (3) | Sanity documents. Drafted in `docs/2027/faq-additions.md` for dry run and approval. |
 | `/services/website-care`, `/landing-pages` (+2) | PRESERVE | Sanity and existing pages already present current scope; the new value framing is on `/services`. Revisit in Phase 3 only if the Sanity edit set needs it. |
 | Navbar logo | CHANGED | `width: auto` style silences the dev aspect-ratio warning; still server rendered. |
+
+## Phase 3
+
+| Route or surface | Phase 3 | Notes |
+|---|---|---|
+| Organization description (layout JSON-LD x3, Las Vegas schema, chat knowledge, llms.txt) | CHANGED | One `ORGANIZATION_DESCRIPTION` in `data/positioning.ts`. Keeps Las Vegas, Next.js and the service area. |
+| `/llms.txt` | CHANGED | New descriptor, Build/Grow/Automate service areas, no AI product statement, package subtitles with support days, search plans, six-step process, 30-day review. WordPress jab removed from the intro. |
+| `/llms-full.txt`, `/api/chat` knowledge | CHANGED | Studio overview lists the service areas and the separately scoped growth path. Project tiers carry subtitle, support days, best for, the approved value groups (under Includes, so the concierge's copy-verbatim rule still applies) and what is scoped separately. Business Impact Report line. Concierge identity updated. AI offer still excluded. |
+| `/pricing.md` | CHANGED | Package value groups, support days, scoped-separately lists, search plans and the care-client rule. |
+| `/industries` | CHANGED | "What these businesses usually need" section mapping common needs to package scope and `/services` anchors. Existing industry links kept. Lastmod 2026-12-20. |
+| `/las-vegas-web-design`, `/website-redesign-las-vegas` | CHANGED (shared cards only) | `PricingCards` shows package subtitles, a link to `/services#compare` and the 30-day review in its footer. Page copy unchanged. |
+| `/hospitality-web-design`, `/law-firm-web-design`, `/commercial-real-estate-web-design` | PRESERVE | Minimal-navigation landing pages; no pricing cards. No new positioning need. |
+| `/case-studies` | CHANGED | Filter groups projects by business problem (`data/case-study-challenges.ts`) instead of industry. Rows, statuses, client and studio split and Essence of Watches unchanged. |
+| `/case-studies/[slug]` | PRESERVE | Historical facts kept. Template restructure would need new Sanity fields; not justified without verified results to show. |
+| `/landing-pages` (+2) | PRESERVE | Scope and prices already current; Grow section on `/services` carries the value framing. |
+| Sanity FAQ | PLANNED (release) | Five new documents and two answer edits, dry run only: `scripts/faq-2027-additions-sanity.ts`, `--edits positioning-2027`. |
+| Sanity services, case studies | PRESERVE | Checked live: no "$553", "AI" or "agency". WordPress mentions are protected completed text. |
+| `docs/2027/business-impact-report-template.md` | NEW | Capture stages, sections, metric ledger, number rules and a placeholder-only sample. |
+| `/r/[token]`, `/intel/*`, `/schema-debug/*`, `/analytir`, `/play`, `/blog` | PRESERVE | |

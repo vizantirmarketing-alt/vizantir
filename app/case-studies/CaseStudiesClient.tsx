@@ -10,6 +10,7 @@ import { ArrowRight, ChevronDown } from 'lucide-react'
 
 import { trackCTAClick } from '@/lib/analytics'
 import type { CaseStudyListItem } from '@/lib/sanity/types'
+import { challengeFilters, challengeForSlug } from '@/data/case-study-challenges'
 
 interface CaseStudiesClientProps {
   caseStudies: CaseStudyListItem[]
@@ -203,17 +204,16 @@ const CaseStudiesClient = ({ caseStudies }: CaseStudiesClientProps) => {
     [],
   )
 
-  const categories = useMemo(() => {
-    const industryList = caseStudies
-      .map((cs) => cs.industry)
-      .filter((industry): industry is string => Boolean(industry))
-    return ['All', ...Array.from(new Set(industryList))]
-  }, [caseStudies])
+  // Filters group projects by the business problem they addressed, not by industry.
+  const categories = useMemo(
+    () => ['All', ...challengeFilters(caseStudies.map((cs) => cs.slug))],
+    [caseStudies],
+  )
 
   const filteredStudies =
     selectedCategory === 'All'
       ? caseStudies
-      : caseStudies.filter((cs) => cs.industry === selectedCategory)
+      : caseStudies.filter((cs) => challengeForSlug(cs.slug) === selectedCategory)
 
   const clientStudies = filteredStudies.filter((cs) => !isStudioProject(cs.projectType))
   const studioStudies = filteredStudies.filter((cs) => isStudioProject(cs.projectType))
@@ -250,7 +250,7 @@ const CaseStudiesClient = ({ caseStudies }: CaseStudiesClientProps) => {
           >
             <div className="relative md:hidden">
               <select
-                aria-label="Filter by category"
+                aria-label="Filter by business problem"
                 value={selectedCategory}
                 onChange={(event) => setSelectedCategory(event.target.value)}
                 className="w-full cursor-pointer appearance-none bg-transparent pr-7 text-sm outline-none"
@@ -263,7 +263,7 @@ const CaseStudiesClient = ({ caseStudies }: CaseStudiesClientProps) => {
                   const count =
                     category === 'All'
                       ? caseStudies.length
-                      : caseStudies.filter((cs) => cs.industry === category).length
+                      : caseStudies.filter((cs) => challengeForSlug(cs.slug) === category).length
                   return (
                     <option key={category} value={category} style={{ color: colors.text }}>
                       {category} ({count})

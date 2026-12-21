@@ -7,7 +7,7 @@ import { ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { JsonLd } from '@/components/seo/JsonLd'
 import { breadcrumbSchema, graphSchema, webPageSchema } from '@/lib/schema'
-import { PRIMARY_VERTICALS, SECONDARY_INDUSTRIES } from './_data'
+import { INDUSTRY_NEEDS, PRIMARY_VERTICALS, SECONDARY_INDUSTRIES } from './_data'
 
 const SITE_URL = 'https://www.vizantir.com'
 const PAGE_URL = `${SITE_URL}/industries`
@@ -96,6 +96,35 @@ export default function IndustriesHubPage() {
                   </Card>
                 ))}
               </div>
+            </div>
+
+            <div className="mb-20 md:mb-28">
+              <div className="max-w-3xl mx-auto text-center mb-[var(--heading-gap)]">
+                <h2 className="md:text-3xl font-bold text-foreground mb-4">What these businesses usually need</h2>
+                <p className="text-base md:text-lg text-body leading-relaxed">
+                  Different sectors, similar problems. Here is where each one is handled.
+                </p>
+              </div>
+              <ul className="max-w-4xl mx-auto border-t border-border">
+                {INDUSTRY_NEEDS.map((item) => (
+                  <li
+                    key={item.need}
+                    className="grid gap-2 border-b border-border py-[var(--list-item-y)] md:grid-cols-3 md:gap-10"
+                  >
+                    <h3 className="text-lg font-bold text-foreground">{item.need}</h3>
+                    <div className="md:col-span-2">
+                      <p className="text-base text-body leading-relaxed">{item.detail}</p>
+                      <Link
+                        href={item.link.href}
+                        className="link-ui mt-2 inline-flex items-center gap-1 text-sm font-semibold text-cobalt-text"
+                      >
+                        {item.link.label}
+                        <ArrowRight className="h-4 w-4" aria-hidden />
+                      </Link>
+                    </div>
+                  </li>
+                ))}
+              </ul>
             </div>
 
             <div className="mb-20 md:mb-28">

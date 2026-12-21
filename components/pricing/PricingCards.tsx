@@ -6,6 +6,7 @@ import { ArrowRight, CheckCircle2 } from 'lucide-react'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/button'
 import { carePricing, projectPricing } from '@/data/pricing'
+import { getPackageValue } from '@/data/positioning'
 import { cn } from '@/lib/utils'
 
 export interface PricingCardsProps {
@@ -27,7 +28,7 @@ const [essentialCare, websiteCare, growthCare] = carePricing
 
 const DEFAULT_CTA_HREF = '/contact'
 
-const careFooterText = `After launch, an optional care retainer is available, starting at ${essentialCare.price} for ${essentialCare.name}, ${websiteCare.price} for ${websiteCare.name}, and ${growthCare.price} for ${growthCare.name}.`
+const careFooterText = `Essentials and Growth include a Business Impact Report and a review about 30 days after launch. After that, an optional care retainer is available, starting at ${essentialCare.price} for ${essentialCare.name}, ${websiteCare.price} for ${websiteCare.name}, and ${growthCare.price} for ${growthCare.name}.`
 
 export function PricingCards({
   heading,
@@ -68,7 +69,7 @@ export function PricingCards({
       ) : null}
 
       <div className="mb-10 grid items-stretch gap-[var(--stack)] lg:grid-cols-3">
-        {projectPricing.map((tier) => (
+        {projectPricing.filter((tier) => tier.status === 'live').map((tier) => (
           <Card
             key={tier.slug}
             variant="plain"
@@ -82,6 +83,7 @@ export function PricingCards({
             )}
           >
             <h3 className="mb-1 text-balance text-xl font-bold text-foreground">{tier.name}</h3>
+            <p className="mb-3 text-pretty text-sm text-muted-foreground">{getPackageValue(tier.id).subtitle}</p>
             <p className="mb-1 text-3xl font-black text-cobalt-text">{tier.price}</p>
             <p className="mb-4 text-pretty text-sm text-muted-foreground">{tier.timeline}</p>
             <p className="mb-6 text-pretty text-base md:text-sm leading-normal md:leading-relaxed text-muted-foreground">{tier.description}</p>
@@ -121,6 +123,12 @@ export function PricingCards({
           </Card>
         ))}
       </div>
+
+      <p className={cn('mb-6 text-sm', isStart ? '' : 'text-center')}>
+        <Link href="/services#compare" className="link-ui font-medium text-cobalt-text">
+          Full scope of each package and what is scoped separately
+        </Link>
+      </p>
 
       {showCareFooter ? (
         <p className="mx-auto max-w-2xl text-center text-sm text-muted-foreground">

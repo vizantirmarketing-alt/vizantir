@@ -21,6 +21,7 @@ import { GoogleAnalytics } from '@/components/analytics/GoogleAnalytics'
 import { ClarityScript } from '@/components/analytics/ClarityScript'
 
 import './globals.css'
+import { ORGANIZATION_DESCRIPTION } from '@/data/positioning'
 
 // Load Satoshi font family
 const satoshi = localFont({
@@ -82,7 +83,7 @@ async function BusinessJsonLd() {
     email: 'info@vizantir.com',
     priceRange: CATALOG_PRICE_RANGE,
     description:
-      'Custom Next.js web design studio based in Las Vegas, Nevada. Fixed-scope website projects for established businesses in Southern Nevada and nationwide.',
+      ORGANIZATION_DESCRIPTION,
     address: {
       '@type': 'PostalAddress',
       addressLocality: 'Las Vegas',
@@ -154,7 +155,7 @@ function WebSiteJsonLd() {
     url: 'https://www.vizantir.com',
     name: 'Vizantir Design Studio',
     description:
-      'Custom Next.js web design studio based in Las Vegas, Nevada. Fixed-scope website projects for established businesses in Southern Nevada and nationwide.',
+      ORGANIZATION_DESCRIPTION,
     publisher: {
       '@id': 'https://www.vizantir.com/#business',
     },
@@ -182,7 +183,7 @@ function getSettingsWithFallback(settings: SiteSettings | null): SiteSettings {
     defaultMetaTitle: 'Vizantir | Custom Website Design Studio in Las Vegas',
     defaultMetaDescription: 'A Las Vegas studio that designs and builds custom websites for established businesses. No templates, no page builders. Built in Next.js.',
     organizationDescription:
-      'Custom Next.js web design studio based in Las Vegas, Nevada. Fixed-scope website projects for established businesses in Southern Nevada and nationwide.',
+      ORGANIZATION_DESCRIPTION,
     hasPhysicalLocation: false,
   }
 }

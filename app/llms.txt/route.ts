@@ -5,7 +5,10 @@ import {
   getLandingPageTier,
   getProjectTier,
   PAYMENT_TERMS,
+  publicBlogPricing,
 } from "@/data/pricing";
+import { ORGANIZATION_DESCRIPTION, getPackageValue, servicePillars } from "@/data/positioning";
+import { howWeWorkProcess } from "@/data/how-we-work";
 import { sanityFetch } from "@/lib/sanity/client";
 import { chatAllCaseStudiesQuery } from "@/lib/sanity/queries";
 
@@ -70,11 +73,16 @@ const campaignLandingPageFloor = formatUsd(campaignLandingPageTier.priceMin);
 function buildContent(launchedSites: string): string {
   return `# Vizantir
 
-> Premium custom website design and development studio based in Las Vegas, Nevada, serving clients nationwide. Vizantir builds bespoke, high-performance Next.js websites for established businesses that have outgrown their current site.
+> ${ORGANIZATION_DESCRIPTION}
 
-Vizantir is a design and development studio founded by an operator with 25 years of business ownership and more than ten years building websites. Every project is custom: no templates, no plugin-heavy WordPress builds, no page builders. Sites are built on Next.js for speed, search visibility, and long-term maintainability, with Sanity CMS so a client's team can update content without a developer. Clients work directly with the person shaping the project. Fixed scope, fixed pricing, milestone check-ins. Remote-first, serving Las Vegas, including Henderson, Summerlin, and Paradise, as well as businesses across the U.S.
+Vizantir is a design and engineering studio founded by an operator with 25 years of business ownership and more than ten years building websites. Every project is custom: no templates and no page builders. Sites are built on Next.js, a framework for web applications as well as websites, so the same foundation can take on integrations, portals and business applications later. Those additions are scoped and priced separately. Sanity CMS lets a client's team update content without a developer. Clients work directly with the person shaping the project. Fixed scope, fixed pricing, milestone check-ins. Remote-first, serving Las Vegas, including Henderson, Summerlin, and Paradise, as well as businesses across the U.S.
 
 Complete site knowledge: [llms-full.txt](https://www.vizantir.com/llms-full.txt)
+
+## Service areas
+${servicePillars.map((p) => `- [${p.name}](https://www.vizantir.com${p.href}): ${p.summary}`).join("\n")}
+
+Vizantir does not sell a packaged AI product. Automation work starts with a conversation on a strategy call and is scoped in writing.
 
 ## Services
 - [Website Strategy](https://www.vizantir.com/services/website-strategy): Mapping what the site needs to do before design begins: who it's for, what they care about, what makes them reach out.
@@ -92,21 +100,30 @@ Established businesses where trust and presentation affect revenue: beauty and w
 Custom website projects. Not the cheapest option in the Las Vegas market, by design.
 
 ### Website projects
-- ${essentialsProjectTier.name}: ${essentialsProjectTier.price}, ${essentialsProjectTier.timeline}. ${essentialsProjectTier.description}
-- ${growthProjectTier.name}: ${growthProjectTier.price}, ${growthProjectTier.timeline}. ${growthProjectTier.description}
-- ${enterpriseProjectTier.name}: ${enterpriseProjectTier.price}, ${enterpriseProjectTier.timeline}. ${enterpriseProjectTier.description}
+${[essentialsProjectTier, growthProjectTier, enterpriseProjectTier]
+  .map((tier) => {
+    const value = getPackageValue(tier.id);
+    return `- ${tier.name} (${value.subtitle}): ${tier.price}, ${tier.timeline}, ${tier.supportDays} days of defect support. ${value.framing}`;
+  })
+  .join("\n")}
+
+Essentials and Growth include a Business Impact Report and a review about 30 days after launch. Full package scope and what is scoped separately: https://www.vizantir.com/services#compare
 
 ### Website Care (optional, monthly)
 - ${essentialCareTier.name}: ${essentialCareTier.price}. ${essentialCareTier.description}
 - ${websiteCareTier.name}: ${websiteCareTier.price}. ${websiteCareTier.description}
 - ${growthPartnerTier.name}: ${growthPartnerTier.price}. ${growthPartnerTier.description}
 
+### Search plans (optional, monthly)
+${publicBlogPricing.map((tier) => `- ${tier.name}: ${tier.price}. ${tier.tagline}`).join("\n")}
+
 ### Landing pages
 - ${campaignLandingPage.name}: ${campaignLandingPage.price}. ${campaignLandingPage.description}
 - ${conversionSystem.name}: ${conversionSystem.price}. ${conversionSystem.description}
 
 ## How we work
-A five-step process with defined scope and fixed pricing: Discovery (goals, timeline, fit), Proposal (a clear scope document with what's included, price, and timeline), ${PAYMENT_TERMS.depositLabel} to begin, Build (design and development with milestone check-ins), and Launch (final review, remaining balance, go live). No hourly billing. Finished products, not hours.
+Defined scope and fixed pricing, ${PAYMENT_TERMS.depositLabel} to begin. No hourly billing.
+${howWeWorkProcess.map((step) => `${step.number}. ${step.title}: ${step.description}`).join("\n")}
 
 ## Launched sites
 Live sites built by the studio.
@@ -116,8 +133,8 @@ The full portfolio is at https://www.vizantir.com/case-studies.
 
 ## Key pages
 - [Home](https://www.vizantir.com/)
-- [About](https://www.vizantir.com/about): A studio for brands that have outgrown their website.
-- [Services](https://www.vizantir.com/services): What we build.
+- [About](https://www.vizantir.com/about): The studio, the founder and what we build on.
+- [Services](https://www.vizantir.com/services): Build, Grow and Automate, with package scope and pricing.
 - [Our Work](https://www.vizantir.com/case-studies): Websites we have launched.
 - [How We Work](https://www.vizantir.com/how-we-work): From first call to launch, no surprises.
 - [Are We a Fit?](https://www.vizantir.com/are-we-a-fit): Honest criteria before booking a Strategy Call.
