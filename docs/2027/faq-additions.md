@@ -64,11 +64,11 @@ Placement: both (sort 56).
 ## 5. Can you guarantee more leads or better rankings?
 
 No. Nobody honestly can. We build the foundation properly, set up measurement
-so you can see what's happening, and tell you what the data shows. The
+so you can see what's happening, and tell you what the data shows. A
 strategy call is where we look at what a project would need to do to pay for
 itself in your business.
 
-Placement: both (sort 58).
+Placement: FAQ page (sort 58).
 
 ## Open item
 

@@ -68,7 +68,7 @@ export const NEW_FAQS: NewFaq[] = [
   },
   {
     _id: 'faq-58-can-you-guarantee-results',
-    placement: 'both',
+    placement: 'faqPage',
     sortOrder: 58,
     question: 'Can you guarantee more leads or better rankings?',
     answer:
