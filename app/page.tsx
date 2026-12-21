@@ -11,7 +11,9 @@ import { homepageAnswerBlock } from '@/data/homepage'
 import { AnswerBlock } from '@/components/homepage/AnswerBlock'
 import { PricingOverview } from '@/components/homepage/PricingOverview'
 import { SearchReadiness } from '@/components/homepage/SearchReadiness'
-import { ServiceIndex } from '@/components/homepage/ServiceIndex'
+import { PillarsSection } from '@/components/homepage/PillarsSection'
+import { BuiltForMore } from '@/components/homepage/BuiltForMore'
+import { AfterLaunch } from '@/components/homepage/AfterLaunch'
 import { FromTheBlog, type HomepageBlogPost } from '@/components/homepage/FromTheBlog'
 import Hero from '@/components/homepage/Hero'
 import Marquee from '@/components/homepage/Marquee'
@@ -114,9 +116,14 @@ export default async function Home() {
       <JsonLd id="ld-home" data={pageGraph} />
       <Hero />
       <AnswerBlock body={homepageAnswerBlock.body} />
+      <PillarsSection services={toLinkedServices(services ?? [])} />
+      <BuiltForMore />
+      <SectionDivider />
+      <ResultsThatSpeak caseStudies={orderedCaseStudies} />
+      <InProgress />
       <PricingOverview />
+      <AfterLaunch />
       <SearchReadiness />
-      <ServiceIndex services={toLinkedServices(services ?? [])} />
       <Marquee />
       <EditorialStatement />
       <AboutStory />
@@ -125,8 +132,6 @@ export default async function Home() {
       <OperatorStatement />
       <WhyVizantir />
       <SectionDivider />
-      <ResultsThatSpeak caseStudies={orderedCaseStudies} />
-      <InProgress />
       <AnalytirSection />
       <FAQSection faqs={faqs} />
       <FromTheBlog posts={(posts ?? []).slice(0, 3)} />

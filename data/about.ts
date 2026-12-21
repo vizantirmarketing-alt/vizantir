@@ -65,7 +65,7 @@ export interface AboutPageContent {
 export const aboutPageContent: AboutPageContent = {
   hero: {
     heading: 'A studio for brands that have outgrown their website',
-    body: 'Vizantir is a design and development studio based in Las Vegas. We build websites for brands whose business has moved past what their current site can carry.',
+    body: 'Vizantir is a design and engineering studio based in Las Vegas. We build websites, and the business systems around them, for companies that have moved past what their current site can carry.',
   },
   intro: {
     examples: [
@@ -83,7 +83,7 @@ export const aboutPageContent: AboutPageContent = {
       paragraphs: [
         'Vizantir is new. The experience behind it is not.',
         'The studio was founded on more than a decade of hands-on web development, from custom WordPress themes to modern websites and applications built with Next.js, TypeScript, and Sanity.',
-        'That background matters. We know why WordPress became the default, and we know where it starts to fall short for brands that care about speed, security, and design.',
+        'That background matters. We know why WordPress became the default, and we know why we chose to build on Next.js instead.',
         "Most agencies only know one side of that story. We've built on both.",
       ],
     },
@@ -93,7 +93,8 @@ export const aboutPageContent: AboutPageContent = {
       paragraphs: [
         'Every Vizantir site is built on Next.js, TypeScript, Sanity, and Vercel.',
         'No page builders. No bloated plugin stacks. No fragile setup that needs constant patching just to stay stable.',
-        "The result is a site that loads faster than most WordPress sites, is harder to compromise, and is easier for your team to update day-to-day. We put as much thought into the editing experience as we do the visitor experience, because the people maintaining your site shouldn't dread logging in.",
+        "The result is a fast, well-structured site that your team can update day to day. We put as much thought into the editing experience as we do the visitor experience, because the people maintaining your site shouldn't dread logging in.",
+        'Next.js is also a framework for building web applications. That means the same site can grow into integrations, customer portals or internal tools when the business needs them, with each addition scoped on its own.',
       ],
     },
     {

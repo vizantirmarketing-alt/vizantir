@@ -35,4 +35,10 @@ export const getStartedSteps = [
     description:
       'Final review, remaining balance, then we go live. You get a finished product, not a half-built site and a wish list for "phase two."',
   },
+  {
+    number: '06',
+    title: 'Review',
+    description:
+      'About 30 days after launch you get a Business Impact Report and a review of what the early data shows, with recommendations for the next 90 days. Included with Essentials and Growth.',
+  },
 ] as const

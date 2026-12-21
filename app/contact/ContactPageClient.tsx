@@ -15,10 +15,14 @@ import {
 } from '@/lib/forms/attribution'
 import {
   CONTACT_BUDGETS,
+  CONTACT_INTENTS,
   CONTACT_LANDING_PAGE_BUDGETS,
-  CONTACT_SERVICES,
+  serviceForIntent,
 } from '@/lib/forms/contact-fields'
 import { contactDetails } from '@/data/contact'
+
+/** Ongoing monthly work. The budget bands are one-time project amounts, so the field is hidden for it. */
+const MONTHLY_SERVICE = 'Website Care / Retainer'
 
 function scrollAndFocus(el: HTMLElement | null) {
   if (!el) return
@@ -39,6 +43,8 @@ export default function ContactPageClient() {
     message: ''
   })
 
+  // The visible choice. formData.service holds the API value it maps to.
+  const [intent, setIntent] = useState('')
   const [websiteHoneypot, setWebsiteHoneypot] = useState('')
   const [startedAt] = useState(() => Date.now())
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null)
@@ -67,14 +73,16 @@ export default function ContactPageClient() {
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target
 
-    if (name === 'service') {
+    if (name === 'intent') {
+      setIntent(value)
       const previousService = formData.service
-      const nextService = value
+      const nextService = serviceForIntent(value)
       const wasLandingPage = previousService === 'Landing Page'
       const isLandingPage = nextService === 'Landing Page'
       // Clear budget only when crossing the Landing Page boundary (Cases A/B).
-      // Same-scale transitions keep the selection (Cases C/D).
-      const shouldClearBudget = wasLandingPage !== isLandingPage
+      // Same-scale transitions keep the selection (Cases C/D). Monthly work has
+      // no project budget, so choosing it clears any band already picked.
+      const shouldClearBudget = wasLandingPage !== isLandingPage || nextService === MONTHLY_SERVICE
 
       setFormData({
         ...formData,
@@ -386,24 +394,27 @@ export default function ContactPageClient() {
                   </div>
                   <div className="grid md:grid-cols-2 gap-6">
                     <div>
-                      <label className="block text-sm font-medium mb-2 text-body">Service Interested In *</label>
+                      <label htmlFor="contact-intent" className="block text-sm font-medium mb-2 text-body">What do you need help with? *</label>
                       <select
-                        name="service"
+                        id="contact-intent"
+                        name="intent"
                         required
-                        value={formData.service}
+                        value={intent}
                         onChange={handleChange}
                         className="w-full px-4 py-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-cobalt-focus transition-all appearance-none cursor-pointer text-foreground"
                         style={inputStyle}
                       >
-                        <option value="">Select a service</option>
-                        {CONTACT_SERVICES.map((service, index) => (
-                          <option key={index} value={service}>{service}</option>
+                        <option value="">Choose the closest fit</option>
+                        {CONTACT_INTENTS.map((option) => (
+                          <option key={option.key} value={option.key}>{option.label}</option>
                         ))}
                       </select>
                     </div>
+                    {formData.service !== MONTHLY_SERVICE ? (
                     <div>
-                      <label className="block text-sm font-medium mb-2 text-body">Project Budget</label>
+                      <label htmlFor="contact-budget" className="block text-sm font-medium mb-2 text-body">Project Budget</label>
                       <select
+                        id="contact-budget"
                         name="budget"
                         value={formData.budget}
                         onChange={handleChange}
@@ -416,6 +427,7 @@ export default function ContactPageClient() {
                         ))}
                       </select>
                     </div>
+                    ) : null}
                   </div>
                   <div>
                     <label className="block text-sm font-medium mb-2 text-body">Tell Us About Your Project *</label>

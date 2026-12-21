@@ -30,6 +30,15 @@ export function formatUsd(amount: number): string {
   return `$${amount.toLocaleString('en-US')}`
 }
 
+/** "$14,300" for whole dollars, "$552.50" otherwise. Takes integer cents. */
+export function formatUsdCents(cents: number): string {
+  const whole = cents % 100 === 0
+  return `$${(cents / 100).toLocaleString('en-US', {
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: whole ? 0 : 2,
+  })}`
+}
+
 export function formatOfferPrice(
   amount: number,
   style: PriceStyle = 'plain',
@@ -637,6 +646,11 @@ export const DISCOUNTS = {
     label: '15% off',
     appliesTo: ['search.essential', 'search.growth', 'ai.website'],
     sentence: 'Care plan clients get 15% off search plans and recurring AI management fees.',
+    /**
+     * Wording for public pages and the site chat while the AI Website Assistant is
+     * unreleased. Same policy as `sentence`; it only leaves out the hidden offer.
+     */
+    publicSentence: 'Care plan clients get 15% off search plans.',
     conditions:
       'One discount per engagement. Discounts do not apply to third-party costs, usage fees, or implementation.',
   },
@@ -658,8 +672,13 @@ export const DISCOUNTS = {
 export const EXISTING_SITE_PAGE_RATE = DISCOUNTS.existingSitePage.amount
 export const EXISTING_SITE_PAGE_RATE_DISPLAY = formatUsd(EXISTING_SITE_PAGE_RATE)
 
+/** Care-client search price, exact to the cent (650 becomes $552.50, what is actually billed). */
+export function careClientPriceCents(priceMin: number): number {
+  return Math.round(priceMin * 100 * (1 - DISCOUNTS.careClient.rate))
+}
+
 export function formatCareClientPrice(priceMin: number): string {
-  return formatUsd(Math.round(priceMin * (1 - DISCOUNTS.careClient.rate)))
+  return formatUsdCents(careClientPriceCents(priceMin))
 }
 
 /** Payment schedule for project work. Terms, process pages and llms.txt read this. */

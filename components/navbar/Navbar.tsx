@@ -6,9 +6,10 @@ import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { HomeLogoLink } from "@/components/ui/HomeLogoLink";
 import { trackBookStrategyCall } from "@/lib/analytics";
-import { mainNavLinks } from "@/data/navigation";
+import { isNavLinkActive, mainNavLinks } from "@/data/navigation";
 import { MenuButton } from "@/components/navbar/MenuButton";
 import { NavOverlay } from "@/components/navbar/NavOverlay";
+import { NavMenu } from "@/components/navbar/NavMenu";
 
 /** Paths that use logo + CTA only (no menu links). */
 const MINIMAL_NAV_PATHS = new Set([
@@ -43,44 +44,32 @@ const Navbar = ({ minimal }: NavbarProps) => {
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
-  // iOS WebKit keeps a stale fixed-position origin after the viewport changes shape.
+  // iOS WebKit can keep a stale fixed-position origin after the viewport changes shape
+  // (rotation, keyboard). Forcing a reflow and pinning top to 0 clears it. This runs
+  // only on real shape changes: it never listens to visualViewport scroll, never calls
+  // scrollTo and never writes visualViewport.offsetTop, because during momentum
+  // scrolling and scroll-to-top those values are transient and dragged the bar down
+  // the page.
   useEffect(() => {
-    if (typeof window === "undefined") return;
-
-    let outerFrame = 0;
-    let innerFrame = 0;
+    let frame = 0;
 
     const settleFixedBar = () => {
-      cancelAnimationFrame(outerFrame);
-      cancelAnimationFrame(innerFrame);
-      outerFrame = requestAnimationFrame(() => {
-        innerFrame = requestAnimationFrame(() => {
-          if (typeof window === "undefined") return;
-          const bar = navRef.current;
-          if (!bar) return;
-          void bar.offsetHeight;
-          window.scrollTo(0, window.scrollY);
-          const offsetTop = window.visualViewport?.offsetTop ?? 0;
-          bar.style.top = offsetTop !== 0 ? `${offsetTop}px` : "0px";
-        });
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const bar = navRef.current;
+        if (!bar) return;
+        void bar.offsetHeight;
+        bar.style.top = "0px";
       });
     };
 
     window.addEventListener("orientationchange", settleFixedBar);
-    const viewport = window.visualViewport;
-    if (viewport) {
-      viewport.addEventListener("resize", settleFixedBar);
-      viewport.addEventListener("scroll", settleFixedBar);
-    }
+    window.visualViewport?.addEventListener("resize", settleFixedBar);
 
     return () => {
-      cancelAnimationFrame(outerFrame);
-      cancelAnimationFrame(innerFrame);
+      cancelAnimationFrame(frame);
       window.removeEventListener("orientationchange", settleFixedBar);
-      if (viewport) {
-        viewport.removeEventListener("resize", settleFixedBar);
-        viewport.removeEventListener("scroll", settleFixedBar);
-      }
+      window.visualViewport?.removeEventListener("resize", settleFixedBar);
     };
   }, []);
 
@@ -135,9 +124,14 @@ const Navbar = ({ minimal }: NavbarProps) => {
 
       <nav
         ref={navRef}
-        className="fixed top-0 left-0 right-0 z-50 transition-all duration-500"
+        className="fixed top-0 left-0 right-0 z-50 transition-[background-color,padding,box-shadow,border-color] duration-500"
         style={{
-          background: isScrolled ? 'rgba(250, 249, 245, 0.18)' : 'transparent',
+          // Opaque while the mobile menu is open so overlay content scrolls under a solid bar.
+          background: menuOpen
+            ? 'var(--background)'
+            : isScrolled
+              ? 'rgba(250, 249, 245, 0.18)'
+              : 'transparent',
           backdropFilter: isScrolled ? 'blur(20px) saturate(180%)' : 'none',
           WebkitBackdropFilter: isScrolled ? 'blur(20px) saturate(180%)' : 'none',
           borderBottom: isScrolled ? '1px solid rgba(0, 0, 0, 0.03)' : 'none',
@@ -156,28 +150,34 @@ const Navbar = ({ minimal }: NavbarProps) => {
                 height={28}
                 priority
                 className="h-5 md:h-7 w-auto transition-opacity duration-300"
+                style={{ width: 'auto' }}
               />
             </HomeLogoLink>
 
             {/* Desktop Navigation — hidden in minimal mode */}
             {!isMinimal && (
               <div className="hidden xl:flex items-center gap-8">
-                {mainNavLinks.map((link) => (
-                  <Link
-                    key={link.path}
-                    href={link.path}
-                    title={link.description}
-                    className="link-lift relative text-sm font-semibold text-foreground"
-                    style={{
-                      color: pathname === link.path ? 'var(--cobalt-text)' : undefined,
-                    }}
-                  >
-                    {link.name}
-                    {pathname === link.path && (
-                      <span className="absolute -bottom-1 left-0 w-full h-0.5 bg-primary rounded-full" />
-                    )}
-                  </Link>
-                ))}
+                {mainNavLinks.map((link) => {
+                  const active = isNavLinkActive(link, pathname);
+                  return link.children ? (
+                    <NavMenu key={link.path} link={link} active={active} pathname={pathname} />
+                  ) : (
+                    <Link
+                      key={link.path}
+                      href={link.path}
+                      title={link.description}
+                      className="link-lift relative text-sm font-semibold text-foreground"
+                      style={{
+                        color: active ? 'var(--cobalt-text)' : undefined,
+                      }}
+                    >
+                      {link.name}
+                      {active && (
+                        <span className="absolute -bottom-1 left-0 w-full h-0.5 bg-primary rounded-full" />
+                      )}
+                    </Link>
+                  );
+                })}
               </div>
             )}
 

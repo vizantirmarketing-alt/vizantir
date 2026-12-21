@@ -14,19 +14,18 @@ import { ProjectProvenance } from '@/components/pricing/ProjectProvenance'
 import {
   careBenefitTooltips,
   carePricing,
-  chatbotPricing,
-  chatbotSharedIncludes,
-  AI_WEBSITE_ASSISTANT,
   CARE_SEARCH_BOUNDARY,
   DISCOUNTS,
   formatUsd,
   landingPagePricing,
-  projectPricing,
   publicBlogPricing,
   type BlogTier,
-  type ChatbotTier,
 } from '@/data/pricing'
 import { serviceHref } from '@/lib/service-href'
+import { AUTOMATE_SECTION } from '@/data/positioning'
+import { PackageRows } from '@/components/services/PackageRows'
+import { PackageComparison } from '@/components/services/PackageComparison'
+import { FirstYearExample } from '@/components/services/FirstYearExample'
 import { cn } from '@/lib/utils'
 
 const CARE_REFRAME = {
@@ -49,14 +48,8 @@ const CONTENT_GROWTH = {
     'Search and content growth work: opportunity research, service page expansion, location content where it applies, editorial content, internal linking, structured data, content updates, search visibility, and AI search visibility, all published directly into the site. Plans below describe the engagement, not a quantity of posts for sale.',
 } as const
 
-const AI_EXPERIENCE = {
-  heading: 'Built into the existing website and its data',
-  intro:
-    'An AI website assistant built into the site and connected to approved business content, not a widget dropped on the page. Scope depends on the site, data sources, lead flow, and use case.',
-} as const
-
 const AFTER_LAUNCH_TRANSITION =
-  'After launch, optional work is available: Website Care, search and content growth, campaign work, and an AI website assistant.'
+  'After launch, optional work is available: Website Care, search and content growth, and campaign work.'
 
 const CONTENT_GROWTH_AVAILABILITY = 'Available for Vizantir website and care clients.'
 
@@ -71,7 +64,7 @@ const SMALLER_PROJECTS = {
   cta: 'Tell us about the project',
 } as const
 
-const CARE_CLIENT_DISCOUNT = DISCOUNTS.careClient.sentence
+const CARE_CLIENT_DISCOUNT = DISCOUNTS.careClient.publicSentence
 
 const [essentialCare, websiteCare, growthCare] = carePricing
 const careFooterText = `After launch, an optional care retainer is available, starting at ${essentialCare.price} for ${essentialCare.name}, ${websiteCare.price} for ${websiteCare.name}, and ${growthCare.price} for ${growthCare.name}.`
@@ -264,39 +257,6 @@ function LandingPageRows() {
   )
 }
 
-function conversationAllowanceCopy(tiers: readonly ChatbotTier[]): string {
-  const counts = tiers
-    .map((tier) => tier.conversations.match(/[\d,]+/)?.[0])
-    .filter((value): value is string => Boolean(value))
-  if (counts.length === 0) {
-    return 'Usage is metered. Allowances are sized during scoping.'
-  }
-  const listed = counts.length === 1 ? counts[0] : `${counts.slice(0, -1).join(', ')}, or ${counts[counts.length - 1]}`
-  return `Usage is metered. Allowances are sized during scoping, currently up to ${listed} conversations per month depending on the integration.`
-}
-
-function ConversationAllowances({ copy }: { copy: string }) {
-  const [open, setOpen] = useState(false)
-
-  return (
-    <div className="mt-4">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls="ai-conversation-allowances"
-        onClick={() => setOpen((prev) => !prev)}
-        className="flex w-full items-center justify-between gap-4 py-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0070F3]/40 focus-visible:ring-offset-2"
-      >
-        <span className="text-sm font-medium text-foreground">Conversation allowances</span>
-        <AccordionIndicator isOpen={open} className="h-4 w-4 text-cobalt-text" />
-      </button>
-      <p id="ai-conversation-allowances" hidden={!open} className="mt-3 text-pretty text-[13px] text-muted-foreground">
-        {copy}
-      </p>
-    </div>
-  )
-}
-
 function CareTermsLegend() {
   const [open, setOpen] = useState(false)
 
@@ -328,119 +288,6 @@ function CareTermsLegend() {
             </dl>
           </div>
         ))}
-      </div>
-    </div>
-  )
-}
-
-function AiExperienceBlock() {
-  return (
-    <article>
-      <SectionDivider />
-      <div className="grid gap-6 py-12 md:grid-cols-3 md:gap-12 md:py-16">
-        <div>
-          <h3 className="text-balance text-xl font-bold text-foreground">{AI_WEBSITE_ASSISTANT.name}</h3>
-          {AI_WEBSITE_ASSISTANT.pricingVerified ? (
-            <div className="mt-4 flex flex-wrap items-baseline gap-x-8 gap-y-4">
-              <div>
-                <p className="text-5xl font-bold leading-none tracking-[-0.04em] text-foreground md:text-[56px]">
-                  {AI_WEBSITE_ASSISTANT.setupDisplay}
-                </p>
-                <p className="mt-3 text-sm text-muted-foreground">one-time implementation</p>
-              </div>
-              <div>
-                <p className="text-5xl font-bold leading-none tracking-[-0.04em] text-foreground md:text-[56px]">
-                  {`${formatUsd(AI_WEBSITE_ASSISTANT.monthlyAmount)}+`}
-                  <span className="ml-1 text-base font-medium tracking-normal text-muted-foreground">/mo</span>
-                </p>
-                <p className="mt-3 text-sm text-muted-foreground">management</p>
-              </div>
-            </div>
-          ) : (
-            <p className="mt-4 text-pretty text-base text-muted-foreground">
-              {AI_WEBSITE_ASSISTANT.unverifiedPricingLine}
-            </p>
-          )}
-          <p className="mt-3 text-pretty text-sm text-muted-foreground">
-            {CARE_CLIENT_DISCOUNT} {DISCOUNTS.careClient.conditions}
-          </p>
-        </div>
-        <div className="md:col-span-2">
-          <p className="max-w-[48ch] text-pretty text-base leading-relaxed text-muted-foreground">
-            Custom integration is scoped separately.
-          </p>
-          <ul className="mt-6 grid gap-x-8 gap-y-3 md:grid-cols-2">
-            {chatbotSharedIncludes.map((line) => (
-              <li
-                key={line}
-                className="relative text-pretty pl-4 text-sm text-foreground/80 before:absolute before:left-0 before:content-['–']"
-              >
-                {line}
-              </li>
-            ))}
-          </ul>
-          {AI_WEBSITE_ASSISTANT.pricingVerified ? (
-            <ConversationAllowances copy={conversationAllowanceCopy(chatbotPricing)} />
-          ) : null}
-        </div>
-      </div>
-      <SectionDivider />
-    </article>
-  )
-}
-
-function ProjectPricingRows() {
-  return (
-    <div>
-      {projectPricing.map((tier) => (
-        <div key={tier.slug}>
-          <SectionDivider />
-          <div className="grid gap-6 py-12 md:grid-cols-3 md:gap-12 md:py-16">
-            <div>
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <h3 className="text-balance text-xl font-bold text-foreground">{tier.name}</h3>
-                {tier.featured ? <span className="text-sm font-medium text-muted-foreground">Recommended</span> : null}
-              </div>
-              <p
-                className={cn(
-                  'mt-4 text-5xl font-bold leading-none tracking-[-0.04em] md:text-[56px]',
-                  tier.featured ? 'text-cobalt-text' : 'text-foreground',
-                )}
-              >
-                {tier.price}
-              </p>
-              <p className="mt-3 text-pretty text-sm text-muted-foreground">{tier.timeline}</p>
-            </div>
-            <div className="md:col-span-2">
-              <p className="max-w-[48ch] text-pretty text-base leading-relaxed text-muted-foreground">
-                {tier.description}
-              </p>
-              <ul className="mt-6 grid gap-x-8 gap-y-3 md:grid-cols-2">
-                {tier.includes.map((line) => (
-                  <li
-                    key={line}
-                    className="relative text-pretty pl-4 text-sm text-foreground/80 before:absolute before:left-0 before:content-['–']"
-                  >
-                    {line}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        </div>
-      ))}
-      <SectionDivider />
-      <div className="mt-[var(--cta-gap)] flex justify-center">
-        <Button
-          asChild
-          variant="default"
-          className="group rounded-xl bg-cobalt-gradient px-8 py-4 text-base font-semibold text-white shadow-cobalt"
-        >
-          <Link href="/contact" onClick={() => trackBookStrategyCall('services')}>
-            Book a Strategy Call
-            <ArrowRight className="ml-2 h-4 w-4 transition-transform group-hover:translate-x-1" />
-          </Link>
-        </Button>
       </div>
     </div>
   )
@@ -600,7 +447,7 @@ function PricingSection({
 function ProjectPricingSection() {
   return (
     <>
-      <PricingSection>
+      <PricingSection id="build" className="scroll-mt-32">
         <SectionHeading heading="Fixed scope. Fixed price. One engagement.">
           <p className="mx-auto mt-3 max-w-[55ch] text-pretty text-base leading-relaxed text-muted-foreground">
             Strategy, custom design, development, and launch priced as a complete website project,{' '}
@@ -610,12 +457,28 @@ function ProjectPricingSection() {
             >
               from first call to launch
             </Link>
-            . Growth is the engagement most established businesses need.
+            . Growth is the recommended engagement for established businesses with several services and a tool
+            that leads need to reach.
           </p>
         </SectionHeading>
         <ProjectProvenance className="mx-auto mb-4" />
-        <ProjectPricingRows />
-        <p className="mx-auto mt-6 max-w-[48ch] text-pretty text-center text-sm text-muted-foreground">
+        <PackageRows />
+        <div className="mt-[var(--cta-gap)] flex justify-center">
+          <Button
+            asChild
+            variant="default"
+            className="group rounded-xl bg-cobalt-gradient px-8 py-4 text-base font-semibold text-white shadow-cobalt"
+          >
+            <Link href="/contact" onClick={() => trackBookStrategyCall('services')}>
+              Book a Strategy Call
+              <ArrowRight className="ml-2 h-4 w-4 transition-transform group-hover:translate-x-1" />
+            </Link>
+          </Button>
+        </div>
+        <div className="mt-16">
+          <PackageComparison />
+        </div>
+        <p className="mx-auto mt-10 max-w-[48ch] text-pretty text-center text-sm text-muted-foreground">
           {careFooterText}
         </p>
       </PricingSection>
@@ -644,10 +507,35 @@ function ProjectPricingSection() {
   )
 }
 
+/** Automate is discovery only in this release. No AI product or price is shown. */
+function AutomateSection() {
+  return (
+    <PricingSection delay={0.15} compact id="automate" className="scroll-mt-32">
+      <SectionHeading compact heading={AUTOMATE_SECTION.heading} />
+      <div className="mx-auto max-w-[55ch] space-y-[var(--para-gap)] text-pretty text-base leading-relaxed text-muted-foreground">
+        {AUTOMATE_SECTION.body.map((paragraph) => (
+          <p key={paragraph}>{paragraph}</p>
+        ))}
+      </div>
+      <div className="mt-[var(--cta-gap)] text-center">
+        <Button
+          asChild
+          variant="default"
+          className="rounded-xl bg-cobalt-gradient px-6 py-3 text-sm font-semibold text-white shadow-cobalt"
+        >
+          <Link href="/contact" onClick={() => trackBookStrategyCall('services_automate')}>
+            {AUTOMATE_SECTION.cta}
+          </Link>
+        </Button>
+      </div>
+    </PricingSection>
+  )
+}
+
 function OngoingCapabilities() {
   return (
     <>
-      <PricingSection compact>
+      <PricingSection compact id="grow" className="scroll-mt-32">
         <p className="mx-auto mb-10 max-w-[55ch] text-center text-pretty text-base leading-relaxed text-muted-foreground">
           {AFTER_LAUNCH_TRANSITION}
         </p>
@@ -675,6 +563,7 @@ function OngoingCapabilities() {
         <p className="mt-3 max-w-[55ch] text-pretty text-base leading-relaxed text-muted-foreground">
           {CARE_SEARCH_BOUNDARY}
         </p>
+        <FirstYearExample />
       </PricingSection>
 
       <PricingSection delay={0.1} compact id="landing-pages" className="scroll-mt-32">
@@ -684,15 +573,6 @@ function OngoingCapabilities() {
           </p>
         </SectionHeading>
         <LandingPageRows />
-      </PricingSection>
-
-      <PricingSection delay={0.15} compact>
-        <SectionHeading compact heading={AI_EXPERIENCE.heading}>
-          <p className="mx-auto mt-3 max-w-[55ch] text-pretty text-base leading-relaxed text-muted-foreground">
-            {AI_EXPERIENCE.intro}
-          </p>
-        </SectionHeading>
-        <AiExperienceBlock />
       </PricingSection>
     </>
   )
@@ -719,6 +599,14 @@ export default function ServicesPageClient({ services }: ServicesPageClientProps
 
       <SectionDivider />
 
+      <OngoingCapabilities />
+
+      <SectionDivider />
+
+      <AutomateSection />
+
+      <SectionDivider />
+
       <Section id="services"
         className="relative bg-background px-6 transition-colors duration-500 md:px-12 lg:px-20">
         <div className="mx-auto max-w-5xl">
@@ -728,10 +616,10 @@ export default function ServicesPageClient({ services }: ServicesPageClientProps
             viewport={{ once: true }}
             transition={{ duration: 0.6 }}
           >
-            <SectionHeading heading="What the engagement covers">
+            <SectionHeading heading="The services behind every project">
               <p className="mx-auto mt-3 max-w-[55ch] text-pretty text-base leading-relaxed text-muted-foreground">
-                Strategy, design, development, launch, and ongoing growth. One website project, not a menu of
-                disconnected offerings.
+                Each of these has its own page if you want the detail. In practice they come together inside one
+                project, not as a menu of separate purchases.
               </p>
             </SectionHeading>
           </motion.div>
@@ -805,10 +693,6 @@ export default function ServicesPageClient({ services }: ServicesPageClientProps
           </div>
         </div>
       </Section>
-
-      <SectionDivider />
-
-      <OngoingCapabilities />
 
       <SectionDivider />
 

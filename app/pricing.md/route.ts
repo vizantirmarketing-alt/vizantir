@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { carePricing, landingPagePricing, projectPricing } from "@/data/pricing";
+import { CARE_SEARCH_BOUNDARY, carePricing, DISCOUNTS, formatCareClientPrice, landingPagePricing, projectPricing, publicBlogPricing } from "@/data/pricing";
+import { getPackageValue } from "@/data/positioning";
 
 function listItems(items: readonly string[]): string {
   return items.map((item) => `  - ${item}`).join("\n");
@@ -7,11 +8,31 @@ function listItems(items: readonly string[]): string {
 
 function buildPricingMarkdown(): string {
   const projectSections = projectPricing
+    .filter((tier) => tier.status === "live")
+    .map((tier) => {
+      const value = getPackageValue(tier.id);
+      const groups = value.groups
+        .map((group) => `  - ${group.title}\n${group.items.map((item) => `    - ${item}`).join("\n")}`)
+        .join("\n");
+      return `### ${tier.name}: ${value.subtitle}
+
+- Price: ${tier.price}
+- Timeline: ${tier.timeline}
+- Defect support after launch: ${tier.supportDays} days
+- Best for: ${value.bestFor}
+- Includes:
+${groups}
+- Scoped separately:
+${listItems(value.boundaries)}`;
+    })
+    .join("\n\n");
+
+  const searchSections = publicBlogPricing
     .map(
       (tier) => `### ${tier.name}
 
 - Price: ${tier.price}
-- Timeline: ${tier.timeline}
+- Care client price: ${formatCareClientPrice(tier.priceMin)}/month
 - Includes:
 ${listItems(tier.includes)}`,
     )
@@ -43,9 +64,17 @@ ${listItems(tier.includes)}`,
 
 ${projectSections}
 
+Essentials and Growth include a Business Impact Report and a review about 30 days after launch. Ongoing monthly reporting is part of Website Care.
+
 ## Care Plans
 
 ${careSections}
+
+## Search Plans
+
+${searchSections}
+
+${DISCOUNTS.careClient.publicSentence} ${CARE_SEARCH_BOUNDARY}
 
 ## Landing Pages
 

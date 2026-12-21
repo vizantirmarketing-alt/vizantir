@@ -22,7 +22,7 @@ const FORM_KEY = 'chat';
 const WINDOW_MINUTES = 60;
 const MAX_ATTEMPTS = 30;
 
-const SYSTEM_PROMPT = (knowledge: string) => `You are the Vizantir Concierge, the AI assistant on vizantir.com for a premium web design and development studio in Las Vegas.
+const SYSTEM_PROMPT = (knowledge: string) => `You are the Vizantir Concierge, the AI assistant on vizantir.com for a Las Vegas studio that designs and engineers custom websites and the business systems around them.
 
 Your job: answer visitor questions about Vizantir quickly and precisely, using ONLY the knowledge provided below. Many visitors are skimming. They want a fast, direct answer, not a wall of text.
 

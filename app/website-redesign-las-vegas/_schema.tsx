@@ -1,4 +1,5 @@
 import { CATALOG_PRICE_RANGE, projectPricing } from '@/data/pricing'
+import { ORGANIZATION_DESCRIPTION } from '@/data/positioning'
 import { redesignPricingFaqItems } from '@/data/industry-pricing-faqs'
 import { catalogPriceFields, faqSchema } from '@/lib/schema'
 import { founderId } from '@/lib/schema/ids'
@@ -25,7 +26,7 @@ function buildBusinessEntity() {
     telephone: '+17022890758',
     priceRange: CATALOG_PRICE_RANGE,
     description:
-      'Custom Next.js website redesign studio based in Las Vegas, Nevada. SEO-safe migrations and fixed-scope rebuilds for established businesses in Southern Nevada and nationwide.',
+      ORGANIZATION_DESCRIPTION,
     address: {
       '@type': 'PostalAddress',
       addressLocality: 'Las Vegas',
