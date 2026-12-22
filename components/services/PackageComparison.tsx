@@ -8,7 +8,7 @@ const footnote = PACKAGE_COMPARISON_COPY.footnote.replace('{carePrice}', formatU
 
 function cellDetail(detail: string, offerId: PackageValue['offerId']): string {
   const tier = tiers.find((t) => t.id === offerId)
-  return tier ? detail.replace('{support}', `${tier.supportDays} days of defect support`) : detail
+  return tier ? detail.replace('{support}', `${tier.supportDays} days of defect support`) : detail
 }
 
 const CELL_TEXT = 'block text-pretty text-sm leading-relaxed text-foreground'
