@@ -46,7 +46,7 @@ const STATIC_PAGE_DATES: Record<string, string> = {
   '/technology': '2026-12-19',
   '/llms.txt': '2026-12-19',
   '/sitemap-page': '2026-09-06',
-  '/privacy': '2026-12-20',
+  '/privacy': '2026-12-22',
 }
 
 type StaticRoute = {

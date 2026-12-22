@@ -1,3 +1,5 @@
+import { isPrivatePath, publicReferrer } from '@/lib/analytics/private-routes';
+
 export const ATTRIBUTION_STORAGE_KEY = 'vizantir:attribution';
 
 export const ATTRIBUTION_FIELD_MAX = {
@@ -143,8 +145,15 @@ export function resolveRequestOrigin(req: Request): string {
   }
 }
 
+/**
+ * Records how the visitor arrived (first public page, referrer, campaign tags) once
+ * per tab, in session storage. Nothing is captured or stored while the current page
+ * is private (lib/analytics/private-routes.ts), so a visit that starts on a private
+ * route records its first public page instead. A referrer that is a private page on
+ * this site is not recorded.
+ */
 export function captureClientAttribution(): ClientAttribution {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || isPrivatePath(window.location.pathname)) {
     return EMPTY_ATTRIBUTION;
   }
 
@@ -210,7 +219,7 @@ function captureFromWindow(): ClientAttribution {
       ATTRIBUTION_FIELD_MAX.landing_page
     ),
     referrer: clip(
-      emptyToNull(document.referrer),
+      emptyToNull(publicReferrer(document.referrer, window.location.origin)),
       ATTRIBUTION_FIELD_MAX.referrer
     ),
     utm_source: clip(

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { publicReferrer } from './google'
+import { publicReferrer } from './private-routes'
 
 const ORIGIN = 'https://www.vizantir.com'
 

@@ -24,7 +24,7 @@ export default function CookiePolicy() {
       title: "What Are Cookies?",
       subsections: [
         {
-          content: "Cookies are small text files that are placed on your device when you visit a website. They help websites remember your preferences, improve your browsing experience, and provide analytics about website usage."
+          content: "Cookies are small text files that are placed on your device when you visit a website. Websites can also keep similar information in your browser's local storage, which stays until you clear it, or session storage, which is removed when you close the tab. This policy covers all three."
         }
       ]
     },
@@ -32,12 +32,10 @@ export default function CookiePolicy() {
       title: "Types of Cookies We Use",
       subsections: [
         {
-          subtitle: "1. Essential Cookies",
-          content: "These cookies are necessary for our website to function properly and cannot be disabled:",
+          subtitle: "1. Signed-in Areas",
+          content: "The public website does not need any cookies to work. Cookies are only required in signed-in areas:",
           list: [
-            "Session Cookies: Maintain your session while browsing",
-            "Security Cookies: Protect against fraudulent activity",
-            "Load Balancing: Ensure optimal website performance"
+            "Signed-in areas: Vizantir's internal dashboard and content editor use their own sign-in and preference cookies and browser storage. They are set only for people who sign in there, never on the public website"
           ]
         },
         {
@@ -46,34 +44,23 @@ export default function CookiePolicy() {
           list: [
             "Vercel Analytics: Aggregate traffic and web vitals metrics",
             "Google Analytics 4: Cookies that count visits and show which pages are viewed and how visitors found the site",
-            "Microsoft Clarity: Cookies that support session recordings and heatmaps of clicks, scrolling, and mouse movement",
-            "PostHog: The ph_[project key]_posthog cookie holds a random visitor identifier and a session identifier that resets after 30 minutes of inactivity, and lasts 1 year from your last visit. A local storage entry with the same name keeps PostHog's other settings, such as the referring site and campaign tags, until you clear it. Two session storage entries, ph_[project key]_window_id and ph_[project key]_primary_window_exists, tell browser tabs apart and are removed when you close the tab",
-            "Page Load Times: Monitors website performance",
-            "Error Tracking: Identifies and fixes technical issues"
+            "Microsoft Clarity: Cookies that support session recordings and heatmaps of clicks, scrolling, and mouse movement. Clarity also keeps a _cltk session storage entry and sets a third-party CLID cookie on www.clarity.ms",
+            "PostHog: The ph_[project key]_posthog cookie holds a random visitor identifier and a session identifier that resets after 30 minutes of inactivity, and lasts 1 year from your last visit. A local storage entry with the same name keeps PostHog's other settings, such as the referring site and campaign tags, until you clear it. Four session storage entries, ph_[project key]_window_id, ph_[project key]_primary_window_exists, ph_[project key]_posthog and ph_[project key]_session_registered_properties, tell browser tabs apart and hold the current session's settings, and are removed when you close the tab"
           ]
         },
         {
-          subtitle: "3. Functionality Cookies",
-          content: "These cookies enhance your browsing experience:",
+          subtitle: "3. Functionality Storage",
+          content: "These keep features working the way you left them:",
           list: [
-            "Preference Settings: Remember your language and regional preferences",
-            "Form Data: Save information you've entered in contact forms",
-            "Chat Features: Enable live chat functionality"
+            "Game settings: If you play the games on the site, the vizantir.arcade.v1 local storage entry keeps your sound setting, best scores, last game played and difficulty on your device until you clear it",
+            "Game hints: Session storage entries (vizantir.arcade.intro, vizantir.arcade.opened, and on touch screens vizantir.arcade.paddle-drag and vizantir.arcade.stack-gesture) remember that you have already seen an intro or hint during this visit, and are removed when you close the tab"
           ]
         },
         {
-          subtitle: "4. Marketing and Advertising Cookies",
-          content: "These cookies are used for marketing purposes:",
+          subtitle: "4. Lead Source",
+          content: "We do not use advertising cookies. One session storage entry helps us understand where inquiries come from:",
           list: [
-            "Lead Tracking: Monitor conversion and lead generation"
-          ]
-        },
-        {
-          subtitle: "5. Social Media Cookies",
-          content: "These cookies enable social media features:",
-          list: [
-            "Social Sharing: Allow sharing content on social platforms",
-            "Embedded Content: Display social media feeds or posts"
+            "Lead Source: The vizantir:attribution session storage entry remembers the page you first landed on, the referring site and any campaign tags during your visit, so a contact form submission can show how you found us. It is removed when you close the tab"
           ]
         }
       ]
@@ -89,14 +76,6 @@ export default function CookiePolicy() {
             "Microsoft Clarity: Session recordings and heatmaps provided by Microsoft",
             "PostHog: Product analytics and heatmaps provided by PostHog, processed in the United States"
           ]
-        },
-        {
-          subtitle: "Communication Tools",
-          list: [
-            "Live Chat Software: Customer support tools",
-            "Email Marketing: Newsletter and email tracking",
-            "CRM Integration: Customer relationship management"
-          ]
         }
       ]
     },
@@ -104,15 +83,14 @@ export default function CookiePolicy() {
       title: "How We Use Cookies",
       subsections: [
         {
-          content: "We use cookies to:",
+          content: "We use cookies and browser storage to:",
           list: [
-            "Ensure our website functions properly",
             "Analyze website traffic and user behavior",
             "Improve user experience and website performance",
-            "Deliver personalized content and advertisements",
             "Measure the effectiveness of our marketing campaigns",
-            "Provide customer support through chat features",
-            "Remember your preferences and settings"
+            "See how visitors who contact us found the site",
+            "Remember your game settings and scores",
+            "Keep you signed in to signed-in areas"
           ]
         }
       ]
@@ -121,17 +99,21 @@ export default function CookiePolicy() {
       title: "Cookie Duration",
       subsections: [
         {
-          subtitle: "Session Cookies",
-          content: "Temporary cookies that expire when you close your browser."
+          subtitle: "Session Storage",
+          content: "Removed when you close the tab: vizantir:attribution, the game hint entries, PostHog's tab and session entries, and Clarity's _cltk."
         },
         {
           subtitle: "Persistent Cookies",
-          content: "Remain on your device for a set period or until manually deleted:",
+          content: "Remain on your device for a set period or until you delete them:",
           list: [
-            "Short-term: 24 hours to 30 days",
-            "Medium-term: 30 days to 1 year",
-            "Long-term: 1-2 years (primarily for analytics and preferences)"
+            "1 day: Clarity's _clsk",
+            "1 year: Clarity's _clck and CLID, and PostHog's ph_[project key]_posthog",
+            "400 days: Google Analytics' _ga and _ga_[measurement ID]"
           ]
+        },
+        {
+          subtitle: "Local Storage",
+          content: "Stays until you clear it: PostHog's ph_[project key]_posthog entry and the vizantir.arcade.v1 game settings entry."
         }
       ]
     },
@@ -161,12 +143,11 @@ export default function CookiePolicy() {
       title: "Impact of Disabling Cookies",
       subsections: [
         {
-          content: "Disabling cookies may affect your website experience:",
+          content: "The public website works without cookies or browser storage. If you block them:",
           list: [
-            "Some features may not work properly",
-            "You may need to re-enter information repeatedly",
-            "Personalized content may not be available",
-            "We cannot remember your preferences"
+            "The site's games will not remember your sound setting or best scores",
+            "Analytics tools will treat each visit as a new visitor",
+            "Signed-in areas will not keep you signed in"
           ]
         }
       ]
@@ -175,21 +156,8 @@ export default function CookiePolicy() {
       title: "Data Protection and Privacy",
       subsections: [
         { subtitle: "Data Security", content: "We implement appropriate security measures to protect cookie data." },
-        { subtitle: "Data Retention", content: "Cookie data is retained only as long as necessary for the stated purposes." },
+        { subtitle: "Data Retention", content: "Cookies and storage entries last for the periods listed under Cookie Duration. Data that analytics providers collect is kept according to each provider's own retention policy." },
         { subtitle: "International Transfers", content: "Some third-party services may transfer data internationally in compliance with applicable privacy laws." }
-      ]
-    },
-    {
-      title: "Legal Compliance",
-      subsections: [
-        {
-          content: "This Cookie Policy complies with:",
-          list: [
-            "General Data Protection Regulation (GDPR)",
-            "California Consumer Privacy Act (CCPA)",
-            "Other applicable privacy laws"
-          ]
-        }
       ]
     },
     {
@@ -269,7 +237,7 @@ export default function CookiePolicy() {
             </motion.div>
           ))}
           <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, delay: 0.8 }} className="pt-8 border-t" style={{ borderColor: 'rgba(0,0,0,0.1)' }}>
-            <p className="text-sm text-meta">Last Updated: December 20, 2026</p>
+            <p className="text-sm text-meta">Last Updated: December 22, 2026</p>
           </motion.div>
         </div>
       </Section>

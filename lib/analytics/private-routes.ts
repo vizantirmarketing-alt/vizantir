@@ -9,6 +9,21 @@ export function isPrivatePath(pathname: string): boolean {
   return PRIVATE_PATH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))
 }
 
+/**
+ * The referrer to record: the given URL, unless it is a private page on this site.
+ * A private referrer (for example an /r/ report link the visitor came from) becomes
+ * an empty string.
+ */
+export function publicReferrer(referrer: string, origin: string): string {
+  if (!referrer) return ''
+  try {
+    const url = new URL(referrer)
+    return url.origin === origin && isPrivatePath(url.pathname) ? '' : referrer
+  } catch {
+    return ''
+  }
+}
+
 type RouteHandlers = {
   /** Runs before the URL changes to a private route. */
   enteringPrivate: () => void

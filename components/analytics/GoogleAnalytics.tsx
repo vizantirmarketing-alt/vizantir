@@ -4,8 +4,7 @@ import { Suspense, useEffect, useRef, useState } from 'react'
 import { usePathname, useSearchParams } from 'next/navigation'
 import Script from 'next/script'
 
-import { publicReferrer } from '@/lib/analytics/google'
-import { isPrivatePath } from '@/lib/analytics/private-routes'
+import { isPrivatePath, publicReferrer } from '@/lib/analytics/private-routes'
 import { clientEnv } from '@/lib/env/client'
 
 /*

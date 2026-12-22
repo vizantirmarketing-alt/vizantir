@@ -184,10 +184,8 @@ export default function PrivacyPolicy() {
         {
           subtitle: "Organizational Measures",
           list: [
-            "Staff training on privacy and security",
-            "Regular security audits and assessments",
-            "Incident response procedures",
-            "Data breach notification protocols"
+            "Access to client and inquiry data is limited to the people who need it",
+            "We review and update our security practices as our tools change"
           ]
         }
       ]
@@ -198,7 +196,7 @@ export default function PrivacyPolicy() {
         {
           content: "If you are located outside the United States, please note that we may transfer your information to and process it in the United States, where privacy laws may differ from your jurisdiction.",
           subtitle: "Transfer Safeguards",
-          list: ["Standard contractual clauses", "Privacy Shield frameworks (where applicable)", "Other legally recognized transfer mechanisms"]
+          list: ["When information is transferred to the United States, we rely on the safeguards our service providers use, such as the EU-U.S. Data Privacy Framework or standard contractual clauses, where those apply."]
         }
       ]
     },
@@ -214,11 +212,11 @@ export default function PrivacyPolicy() {
       title: "California Privacy Rights (CCPA)",
       subsections: [
         {
-          content: "If you are a California resident, you have additional rights:",
+          content: "If you are a California resident, you can ask us to tell you what personal information we hold about you, or to delete it, by contacting info@vizantir.com.",
           list: [
             "Right to Know: Request information about personal information collected, used, or shared",
             "Right to Delete: Request deletion of personal information we have collected",
-            "Right to Opt-Out: Opt out of the 'sale' of personal information to third parties",
+            "Right to Opt-Out: We do not sell personal information. To ask that your information not be shared with analytics providers, turn on Do Not Track and block cookies and site data for vizantir.com, or contact us.",
             "Non-Discrimination: We will not discriminate against you for exercising your privacy rights"
           ]
         }
@@ -238,7 +236,7 @@ export default function PrivacyPolicy() {
         },
         {
           subtitle: "Legal Basis for Processing",
-          list: ["Contract performance", "Legitimate business interests", "Legal compliance", "Your consent"]
+          list: ["Contract performance", "Legitimate business interests", "Legal compliance", "Your consent, where we ask for it (for example, when you send us an inquiry)"]
         }
       ]
     },
@@ -305,7 +303,7 @@ export default function PrivacyPolicy() {
             </motion.div>
           ))}
           <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, delay: 0.8 }} className="pt-8 border-t" style={{ borderColor: 'rgba(0,0,0,0.1)' }}>
-            <p className="text-sm text-meta">Last Updated: December 20, 2026</p>
+            <p className="text-sm text-meta">Last Updated: December 22, 2026</p>
           </motion.div>
         </div>
       </Section>
