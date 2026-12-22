@@ -66,9 +66,6 @@ const SMALLER_PROJECTS = {
 
 const CARE_CLIENT_DISCOUNT = DISCOUNTS.careClient.publicSentence
 
-const [essentialCare, websiteCare, growthCare] = carePricing
-const careFooterText = `After launch, an optional care retainer is available, starting at ${essentialCare.price} for ${essentialCare.name}, ${websiteCare.price} for ${websiteCare.name}, and ${growthCare.price} for ${growthCare.name}.`
-
 function getContentPlanDetail(tier: BlogTier): string {
   if (tier.postsPerMonth === 0) return 'One-time plan'
   return `Monthly plan · typical publishing cadence of ${tier.postsPerMonth} pieces`
@@ -478,9 +475,6 @@ function ProjectPricingSection() {
         <div className="mt-16">
           <PackageComparison />
         </div>
-        <p className="mx-auto mt-10 max-w-[48ch] text-pretty text-center text-sm text-muted-foreground">
-          {careFooterText}
-        </p>
       </PricingSection>
       <Section className="bg-[color-mix(in_oklab,var(--background),var(--foreground)_4%)] px-6 md:px-12 lg:px-20">
         <div className="mx-auto grid max-w-5xl gap-6 md:grid-cols-3 md:gap-12">

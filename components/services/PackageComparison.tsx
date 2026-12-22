@@ -1,31 +1,17 @@
-import {
-  PACKAGE_COMPARISON_COPY,
-  packageComparison,
-  type ComparisonCell,
-  type ComparisonStatus,
-  type PackageValue,
-} from '@/data/positioning'
-import { projectPricing } from '@/data/pricing'
-import { cn } from '@/lib/utils'
+import { PACKAGE_COMPARISON_COPY, packageComparison, type PackageValue } from '@/data/positioning'
+import { carePricing, formatUsd, projectPricing } from '@/data/pricing'
 
 const tiers = projectPricing.filter((tier) => tier.status === 'live')
 
-const statusClass: Record<ComparisonStatus, string> = {
-  Included: 'text-foreground',
-  Expanded: 'text-cobalt-text',
-  'Scoped separately': 'text-muted-foreground',
-  'Not included': 'text-muted-foreground',
-}
+const lowestCarePrice = Math.min(...carePricing.filter((tier) => tier.status === 'live').map((tier) => tier.priceMin))
+const footnote = PACKAGE_COMPARISON_COPY.footnote.replace('{carePrice}', formatUsd(lowestCarePrice))
 
-function cellDetail(cell: ComparisonCell, offerId: PackageValue['offerId']): string {
+function cellDetail(detail: string, offerId: PackageValue['offerId']): string {
   const tier = tiers.find((t) => t.id === offerId)
-  return tier ? cell.detail.replace('{support}', `${tier.supportDays} days of defect support`) : cell.detail
+  return tier ? detail.replace('{support}', `${tier.supportDays} days of defect support`) : detail
 }
 
-function Status({ status }: { status: ComparisonStatus }) {
-  // The label is text, so the state never depends on color alone.
-  return <span className={cn('block text-sm font-semibold', statusClass[status])}>{status}</span>
-}
+const CELL_TEXT = 'block text-pretty text-sm leading-relaxed text-foreground'
 
 /**
  * Package comparison. A real table from md up; stacked per area below md so
@@ -62,17 +48,11 @@ export function PackageComparison() {
               <th scope="row" className="py-4 pr-4 text-sm font-semibold text-foreground">
                 {row.area}
               </th>
-              {tiers.map((tier) => {
-                const cell = row.cells[tier.id]
-                return (
-                  <td key={tier.id} className="py-4 pr-4">
-                    <Status status={cell.status} />
-                    <span className="mt-1 block text-pretty text-sm leading-relaxed text-muted-foreground">
-                      {cellDetail(cell, tier.id)}
-                    </span>
-                  </td>
-                )
-              })}
+              {tiers.map((tier) => (
+                <td key={tier.id} className="py-4 pr-4">
+                  <span className={CELL_TEXT}>{cellDetail(row.cells[tier.id], tier.id)}</span>
+                </td>
+              ))}
             </tr>
           ))}
         </tbody>
@@ -83,26 +63,20 @@ export function PackageComparison() {
           <section key={row.area} aria-label={row.area} className="border-t border-border pt-4">
             <h4 className="mb-3 text-base font-semibold text-foreground">{row.area}</h4>
             <dl className="space-y-3">
-              {tiers.map((tier) => {
-                const cell = row.cells[tier.id]
-                return (
-                  <div key={tier.id} className="grid grid-cols-[7.5rem_1fr] gap-3">
-                    <dt className="text-sm font-medium text-foreground">{tier.name}</dt>
-                    <dd>
-                      <Status status={cell.status} />
-                      <span className="mt-0.5 block text-pretty text-sm leading-relaxed text-muted-foreground">
-                        {cellDetail(cell, tier.id)}
-                      </span>
-                    </dd>
-                  </div>
-                )
-              })}
+              {tiers.map((tier) => (
+                <div key={tier.id} className="grid grid-cols-[7.5rem_1fr] gap-3">
+                  <dt className="text-sm font-medium text-foreground">{tier.name}</dt>
+                  <dd>
+                    <span className={CELL_TEXT}>{cellDetail(row.cells[tier.id], tier.id)}</span>
+                  </dd>
+                </div>
+              ))}
             </dl>
           </section>
         ))}
       </div>
 
-      <p className="mt-6 max-w-[60ch] text-pretty text-sm text-muted-foreground">{PACKAGE_COMPARISON_COPY.footnote}</p>
+      <p className="mt-6 max-w-[60ch] text-pretty text-sm text-muted-foreground">{footnote}</p>
     </div>
   )
 }

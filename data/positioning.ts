@@ -265,16 +265,10 @@ export const SERVICES_HUB = {
     'We recommend work based on what the business needs. That might be a better website, steady improvement after launch, or the right connections between the tools you already use.',
 } as const
 
-export type ComparisonStatus = 'Included' | 'Expanded' | 'Scoped separately' | 'Not included'
-
-export type ComparisonCell = {
-  status: ComparisonStatus
-  detail: string
-}
-
 export type ComparisonRow = {
   area: string
-  cells: Record<PackageValue['offerId'], ComparisonCell>
+  /** Plain detail text per package. */
+  cells: Record<PackageValue['offerId'], string>
 }
 
 /**
@@ -285,63 +279,57 @@ export const packageComparison: readonly ComparisonRow[] = [
   {
     area: 'Strategy',
     cells: {
-      'website.essentials': { status: 'Included', detail: 'Discovery, competitor and customer analysis, content strategy' },
-      'website.growth': { status: 'Expanded', detail: 'Deeper segmentation and content architecture' },
-      'website.advanced': { status: 'Scoped separately', detail: 'Discovery sized to the system, paid where needed' },
+      'website.essentials': 'Discovery, competitor and customer analysis, content strategy',
+      'website.growth': 'Adds deeper segmentation and content architecture',
+      'website.advanced': 'Discovery sized to the system',
     },
   },
   {
     area: 'Pages and design',
     cells: {
-      'website.essentials': { status: 'Included', detail: 'Up to 8 pages and 4 layout types' },
-      'website.growth': { status: 'Expanded', detail: 'Up to 20 pages and 6 layout types' },
-      'website.advanced': { status: 'Scoped separately', detail: 'Set in the written scope' },
+      'website.essentials': 'Up to 8 pages, 4 layout types',
+      'website.growth': 'Up to 20 pages, 6 layout types',
+      'website.advanced': 'Set in the written scope',
     },
   },
   {
     area: 'Search foundation',
     cells: {
-      'website.essentials': {
-        status: 'Included',
-        detail: 'Keyword mapping, technical and on-page SEO, structured data',
-      },
-      'website.growth': { status: 'Expanded', detail: 'Deeper page intent mapping across more pages' },
-      'website.advanced': { status: 'Included', detail: 'Built into the system architecture' },
+      'website.essentials': 'Keyword mapping, technical and on-page SEO, structured data',
+      'website.growth': 'Intent mapping across more pages',
+      'website.advanced': 'Built into the system architecture',
     },
   },
   {
     area: 'Inquiry handling',
     cells: {
-      'website.essentials': { status: 'Included', detail: 'One inquiry flow with acknowledgment and notification' },
-      'website.growth': { status: 'Expanded', detail: 'Up to 2 inquiry flows' },
-      'website.advanced': { status: 'Scoped separately', detail: 'Designed around the workflow' },
+      'website.essentials': 'One inquiry flow with acknowledgment and notification',
+      'website.growth': 'Up to 2 inquiry flows',
+      'website.advanced': 'Designed around your workflow',
     },
   },
   {
     area: 'Integrations',
     cells: {
-      'website.essentials': { status: 'Not included', detail: 'Automation opportunities are assessed, not built' },
-      'website.growth': { status: 'Included', detail: 'One standard integration with one bounded workflow' },
-      'website.advanced': { status: 'Scoped separately', detail: 'Custom and multiple integrations' },
+      'website.essentials': 'Assessed, not built',
+      'website.growth': 'One standard integration with one bounded workflow',
+      'website.advanced': 'Custom and multiple integrations',
     },
   },
   {
     area: 'Measurement',
     cells: {
-      'website.essentials': {
-        status: 'Included',
-        detail: 'Analytics, up to 3 conversion events, Business Impact Report',
-      },
-      'website.growth': { status: 'Expanded', detail: 'Up to 5 conversion events, Business Impact Report' },
-      'website.advanced': { status: 'Scoped separately', detail: 'Defined with the system' },
+      'website.essentials': 'Analytics, up to 3 conversion events, Business Impact Report',
+      'website.growth': 'Up to 5 conversion events, Business Impact Report',
+      'website.advanced': 'Defined with the system',
     },
   },
   {
     area: 'Handoff and support',
     cells: {
-      'website.essentials': { status: 'Included', detail: 'Documentation, training, {support}' },
-      'website.growth': { status: 'Expanded', detail: 'Expanded documentation and training, {support}' },
-      'website.advanced': { status: 'Included', detail: 'Operational handoff, {support}' },
+      'website.essentials': 'Documentation, training, {support}',
+      'website.growth': 'Expanded documentation and training, {support}',
+      'website.advanced': 'Operational handoff, {support}',
     },
   },
 ] as const
@@ -350,8 +338,9 @@ export const PACKAGE_COMPARISON_COPY = {
   heading: 'Compare the packages',
   intro:
     'Every project includes custom design, Next.js development, technical SEO, analytics and full ownership of the finished site. Here is where the packages differ.',
+  /** "{carePrice}" is filled in by the component from the lowest live care tier in data/pricing.ts. */
   footnote:
-    'Analytics setup and the Business Impact Report are part of the project. Ongoing monthly reporting and improvement belong to Website Care.',
+    'Analytics setup and the Business Impact Report are part of every Essentials and Growth project. After launch, Website Care is optional, from {carePrice}/month.',
   scopeSummary: 'Full scope and what is scoped separately',
 } as const
 
