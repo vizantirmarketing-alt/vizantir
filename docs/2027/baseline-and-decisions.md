@@ -29,23 +29,38 @@ restructure. Later phases read it instead of re-deciding.
 
 ## Analytics and privacy review
 
-What loads today, for every visitor, with no consent step:
+What loads today, with no consent step (updated December 20, 2026):
 
-| Tool | Loaded by | Disclosed in /privacy | Disclosed in /cookies |
-|---|---|---|---|
-| Vercel Analytics | layout | yes | yes |
-| Google Analytics 4 | `components/analytics/GoogleAnalytics.tsx` | yes | yes |
-| Microsoft Clarity (session recordings, heatmaps) | `components/analytics/ClarityScript.tsx` | yes | yes |
-| PostHog (pageviews, page leave, dead click capture, surveys, web vitals) | `instrumentation-client.ts`, proxied through `/ingest` | **no** | **no** |
+| Tool | Loaded by | Routes | Disclosed in /privacy | Disclosed in /cookies |
+|---|---|---|---|---|
+| Vercel Analytics | layout | all | yes | yes |
+| Google Analytics 4 | `components/analytics/GoogleAnalytics.tsx` | public only | yes | yes |
+| Microsoft Clarity (session recordings, heatmaps) | `components/analytics/ClarityScript.tsx` | public only | yes | yes |
+| PostHog (pageviews, page leave, autocapture of clicks, heatmaps, web vitals, network timing) | `instrumentation-client.ts`, proxied through `/ingest` | public only | yes | yes |
 
-The privacy policy offers to "opt out of non-essential cookies and analytics where offered",
-but the site offers no opt-out control.
+PostHog features are set in the PostHog project, not in code. Live settings checked December
+20, 2026: autocapture, heatmaps, web vitals and network timing on; session recording,
+surveys, dead clicks and exception capture off; person profiles for identified users only
+(the site identifies no one).
 
-Remediation to decide before production publication (owner, with qualified review as needed):
+Approved and done (December 20, 2026):
 
-1. Disclose PostHog in `/privacy` and `/cookies`, or stop loading it. Minimum fix.
-2. Decide whether a consent control is required for the audiences served (session recording
-   tools draw the most scrutiny). Installing one is separate approved work.
+1. PostHog disclosed in `/privacy` and `/cookies`. Document only, no consent banner. The
+   `/cookies` text that described a consent banner the site never had is removed.
+2. PostHog and Clarity do not run on private routes: `/intel`, `/studio`, `/r/`, `/admin` and
+   `/schema-debug` (`lib/analytics/private-routes.ts`). PostHog is not started on a private
+   route and drops events (`before_send`) after client-side navigation into one. Clarity's
+   tag is not loaded on a private route and is stopped on navigation into one
+   (`lib/analytics/clarity.ts`). Both resume on public pages.
+3. PostHog init sets `respect_dnt: true`: with Do Not Track on, it sends nothing.
+4. Google Analytics 4 does not run on private routes either. gtag is not loaded until a
+   public page is reached, no page_view is sent for a private route, and Google's opt-out
+   flag (`ga-disable-<ID>`, `lib/analytics/google.ts`) blocks every other hit while the
+   current page is private. page_referrer is set on every page_view, and a private referrer
+   (for example an /r/ report link) is sent as none.
+
+Still open: whether a consent control is required for the audiences served (session recording
+tools draw the most scrutiny) is an owner decision; installing one is separate approved work.
 
 ## Approved decisions (owner, December 19, 2026)
 

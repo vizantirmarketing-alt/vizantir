@@ -1,13 +1,21 @@
 'use client'
 
+import { usePathname } from 'next/navigation'
 import Script from 'next/script'
 
+import { isPrivatePath } from '@/lib/analytics/private-routes'
 import { clientEnv } from '@/lib/env/client'
 
+/**
+ * Microsoft Clarity runs on the public site only. The tag is not loaded on a
+ * private route; moving into one after it has loaded is handled by
+ * stopClarity and resumeClarity (lib/analytics/clarity.ts).
+ */
 export function ClarityScript() {
   const projectId = clientEnv.NEXT_PUBLIC_CLARITY_PROJECT_ID
+  const pathname = usePathname()
 
-  if (projectId === undefined) {
+  if (projectId === undefined || isPrivatePath(pathname)) {
     return null
   }
 

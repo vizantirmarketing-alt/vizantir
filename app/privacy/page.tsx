@@ -56,6 +56,10 @@ export default function PrivacyPolicy() {
             "Google Analytics 4: pages viewed, traffic source, approximate location, device and browser details, and interactions such as form submissions. Google Analytics uses cookies to tell visits apart",
             "Microsoft Clarity: session recordings and heatmaps showing how visitors move through the site, including clicks, scrolling, mouse movement, and pages viewed"
           ]
+        },
+        {
+          subtitle: "PostHog Product Analytics",
+          content: "We use PostHog, Inc. to understand how the site is used. PostHog records the pages you view and when you leave them, the links and buttons you click (including their text, but not anything you type into forms), where you click and move your mouse on a page, page load and performance timing, the referring site and campaign tags, and your device, browser, and approximate location based on your IP address. It stores a random identifier in a cookie and in your browser's local storage so it can tell visits apart. We do not connect that identifier to your name or email address, and we do not use PostHog to record sessions. Requests go through our own domain (vizantir.com/ingest) to PostHog's US cloud, and the data is processed in the United States. PostHog keeps this data according to its own retention policy, described at posthog.com/privacy. PostHog runs only on our public website, not on client portals or internal tools. PostHog does not run when your browser sends a Do Not Track signal. You can also stop PostHog from recognizing you across visits by clearing or blocking cookies and site data for vizantir.com, and stop it from collecting usage data by blocking JavaScript or requests to vizantir.com/ingest."
         }
       ]
     },
@@ -106,7 +110,7 @@ export default function PrivacyPolicy() {
           subtitle: "Service Providers",
           content: "We may share information with trusted third parties who assist us:",
           list: [
-            "Analytics Providers: Vercel (Vercel Analytics), Google (Google Analytics 4), and Microsoft (Clarity session recordings and heatmaps)",
+            "Analytics Providers: Vercel (Vercel Analytics), Google (Google Analytics 4), Microsoft (Clarity session recordings and heatmaps), and PostHog (product analytics and heatmaps)",
             "Hosting and technical providers: Web hosting, deployment, security, and maintenance partners",
             "Communication Tools: Email and client communication systems",
             "Payment Processors: Secure payment handling services",
@@ -138,7 +142,7 @@ export default function PrivacyPolicy() {
           list: [
             "Client Data: Duration of business relationship plus 7 years",
             "Marketing Data: 3 years from last interaction",
-            "Website Analytics: Retained according to each analytics provider's policies (Vercel, Google, and Microsoft)",
+            "Website Analytics: Retained according to each analytics provider's policies (Vercel, Google, Microsoft, and PostHog)",
             "Communication Records: 3-7 years depending on type"
           ]
         }
@@ -161,7 +165,7 @@ export default function PrivacyPolicy() {
         },
         {
           subtitle: "Opt-Out and Consent",
-          list: ["Unsubscribe from marketing communications", "Withdraw consent for data processing", "Opt out of non-essential cookies and analytics where offered"]
+          list: ["Unsubscribe from marketing communications", "Withdraw consent for data processing", "Block or clear cookies and site data through your browser settings, and turn on your browser's Do Not Track setting to stop PostHog analytics"]
         }
       ]
     },
@@ -301,7 +305,7 @@ export default function PrivacyPolicy() {
             </motion.div>
           ))}
           <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, delay: 0.8 }} className="pt-8 border-t" style={{ borderColor: 'rgba(0,0,0,0.1)' }}>
-            <p className="text-sm text-meta">Last Updated: October 2, 2026</p>
+            <p className="text-sm text-meta">Last Updated: December 20, 2026</p>
           </motion.div>
         </div>
       </Section>

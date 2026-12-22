@@ -47,6 +47,7 @@ export default function CookiePolicy() {
             "Vercel Analytics: Aggregate traffic and web vitals metrics",
             "Google Analytics 4: Cookies that count visits and show which pages are viewed and how visitors found the site",
             "Microsoft Clarity: Cookies that support session recordings and heatmaps of clicks, scrolling, and mouse movement",
+            "PostHog: The ph_[project key]_posthog cookie holds a random visitor identifier and a session identifier that resets after 30 minutes of inactivity, and lasts 1 year from your last visit. A local storage entry with the same name keeps PostHog's other settings, such as the referring site and campaign tags, until you clear it. Two session storage entries, ph_[project key]_window_id and ph_[project key]_primary_window_exists, tell browser tabs apart and are removed when you close the tab",
             "Page Load Times: Monitors website performance",
             "Error Tracking: Identifies and fixes technical issues"
           ]
@@ -85,7 +86,8 @@ export default function CookiePolicy() {
           list: [
             "Vercel Analytics: Web analytics provided by our hosting platform",
             "Google Analytics 4: Website traffic and usage analytics provided by Google",
-            "Microsoft Clarity: Session recordings and heatmaps provided by Microsoft"
+            "Microsoft Clarity: Session recordings and heatmaps provided by Microsoft",
+            "PostHog: Product analytics and heatmaps provided by PostHog, processed in the United States"
           ]
         },
         {
@@ -145,18 +147,13 @@ export default function CookiePolicy() {
           content: "You can opt out of specific tracking:",
           list: [
             "Google Analytics: Google Analytics Opt-out Browser Add-on",
-            "Microsoft Clarity: Microsoft Privacy Dashboard"
+            "Microsoft Clarity: Microsoft Privacy Dashboard",
+            "PostHog: Honors your browser's Do Not Track setting, and can be blocked by clearing or blocking cookies and site data for vizantir.com"
           ]
         },
         {
-          subtitle: "Cookie Consent Management",
-          content: "We provide a cookie consent banner that allows you to:",
-          list: [
-            "Accept all cookies",
-            "Accept only essential cookies",
-            "Customize your cookie preferences",
-            "Withdraw consent at any time"
-          ]
+          subtitle: "Managing Cookies",
+          content: "You control cookies through your browser settings, and you can clear cookies and site data for vizantir.com at any time. The site honors your browser's Do Not Track setting for PostHog: when it is turned on, PostHog does not run."
         }
       ]
     },
@@ -272,7 +269,7 @@ export default function CookiePolicy() {
             </motion.div>
           ))}
           <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, delay: 0.8 }} className="pt-8 border-t" style={{ borderColor: 'rgba(0,0,0,0.1)' }}>
-            <p className="text-sm text-meta">Last Updated: October 2, 2026</p>
+            <p className="text-sm text-meta">Last Updated: December 20, 2026</p>
           </motion.div>
         </div>
       </Section>

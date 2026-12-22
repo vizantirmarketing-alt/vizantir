@@ -1,5 +1,7 @@
 import { track } from '@vercel/analytics'
 
+import { isPrivatePath } from '@/lib/analytics/private-routes'
+
 type AnalyticsPropertyValue = string | number | boolean | null | undefined
 type AnalyticsProperties = Record<string, AnalyticsPropertyValue>
 
@@ -55,9 +57,10 @@ function toGa4EventName(vercelEventName: string): string {
   return vercelEventName
 }
 
-/** Sends a custom event to GA4. No-op when `window.gtag` is not a function. */
+/** Sends a custom event to GA4. No-op when `window.gtag` is not a function or the page is private. */
 function sendToGa4(eventName: string, params?: AnalyticsProperties): void {
   if (typeof window === 'undefined') return
+  if (isPrivatePath(window.location.pathname)) return
 
   const gtag = (window as typeof window & { gtag?: GtagEventFn }).gtag
   if (typeof gtag !== 'function') return
